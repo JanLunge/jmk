@@ -28,6 +28,30 @@ pub enum Basic {
     Macro(u8),
     /// Handed to the firmware's plugin hooks via [`crate::Output::custom`].
     Custom(u16),
+    /// Bluetooth profiles and the choice between USB and Bluetooth; on a
+    /// keyboard without a radio it does nothing.
+    Wireless(Wireless),
+}
+
+/// What a [`Basic::Wireless`] key does when pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wireless {
+    /// Connect to the host paired in this profile, counted from 0, or pair
+    /// a new one there if it is empty. The host connected until now is let go.
+    Profile(u8),
+    NextProfile,
+    PreviousProfile,
+    /// Forget the host paired in the current profile, so that another can
+    /// pair there.
+    ForgetProfile,
+    /// Send keys over USB whenever a computer is connected there (the
+    /// default).
+    PreferUsb,
+    /// Send keys over Bluetooth while a host is connected, even with a
+    /// computer on USB, for instance one that only charges the keyboard.
+    PreferBluetooth,
+    /// Switch between the two above.
+    ToggleOutput,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

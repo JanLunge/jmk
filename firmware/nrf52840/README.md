@@ -45,13 +45,12 @@ tried and what is still open.
 - A code for the first pairing of the halves. Like a host pairing without
   a code, whichever board answers first is taken; afterwards a foreign
   board gets nowhere.
-- More than one bonded host, and choosing between hosts. The bond table in
-  flash has a slot per profile (`PROFILES` in `src/bonds.rs`), but there is
-  one profile.
-- A pairing mode. The keyboard advertises and accepts a pairing whenever it
-  has no connection, and the newest pairing replaces the stored bond. Anyone
-  in radio range can therefore pair while the keyboard's own host is away.
-  There is also no way to delete the bond other than pairing again.
+- Profiles shown anywhere: nothing tells which profile is in use, and the
+  configurator cannot list or forget the paired hosts. A host of another
+  profile keeps trying to connect, about once a second, and is turned away
+  each time.
+- The choice between USB and Bluetooth is not stored; after a restart USB
+  comes first again.
 - Battery measurement. `src/battery.rs` is the one place the level comes
   from; it returns 100 % until measuring is configurable per board.
 - Power saving while awake. The matrix is scanned every millisecond, the
@@ -175,6 +174,26 @@ configuration takes about 36 such slots, a factory reset about 72, and the
 firmware waits in place for them. That is why the watchdog allows 10 s
 where the RP2040 port allows 3 s.
 
+## Hosts and profiles
+
+The keyboard keeps a host in each of four profiles (`BLUETOOTH_PROFILES` in
+`jmk-proto`) and connects to the host of the profile in use, which is
+stored with the bonds and kept across restarts. Keys switch profiles
+(`Wireless::Profile`, `NextProfile`, `PreviousProfile`). An empty profile
+takes the next host that pairs. A profile with a host serves only that
+host: a stranger is not given keys to pair with and is dropped after 30 s,
+and a host of another profile is dropped as soon as it encrypts with its
+keys. `ForgetProfile` empties the profile in use so that another host can
+pair there; a host that pairs into a second profile leaves its first.
+
+Keys go over USB while a computer is configured there, else over
+Bluetooth. `PreferBluetooth` (or `ToggleOutput`) sends them over Bluetooth
+whenever a host is connected, for a computer that only charges the
+keyboard; the bring-up build starts that way.
+
+A bond table written by firmware before profiles is read as profile 1 and
+the other half, so neither has to pair again.
+
 ## Sleep
 
 After 15 minutes without a key, with every key released and no USB power,
@@ -256,6 +275,7 @@ On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
 | 9 | Advertises as "JMK Keyboard". |
 | 10 | macOS only: pairs without a code, lists a keyboard, keys arrive. Media keys untried. |
 | 11 | After a restart of the keyboard the Mac reconnects within 2 s. Host side untried. |
+| 12 | Profiles: the Mac, paired before the update, came back as profile 1. Switching to an empty profile let it go; its attempts to come back, about one a second, were each refused; the profile-1 key brought it back within seconds, twice. Pairing a second host and forgetting a profile untried. |
 | 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
 | 15 | macOS shows 100 %. |
 | 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. Main half swapped: encrypted again within 2 s with the stored keys, the roles kept over a restart; a change of main half holds the link for 2.0 s. |
@@ -276,7 +296,7 @@ as the bus is down, and that kept everything else from running
 (`crates/jmk-embassy/src/usb.rs`); and saving polled the flash driver in a
 tight loop, which made the driver panic (`block_on` in `src/flash.rs`).
 
-Still open: steps 8, 12, 13, 16, 18, a cable in 17, the other operating
+Still open: steps 8, the rest of 12, 13, 16, 18, a cable in 17, the other operating
 systems in step 10, `jmk flash`, and lock-key lights following a computer
 connected by Bluetooth.
 
@@ -322,8 +342,10 @@ press of reset) before starting.
 11. **Reconnecting.** Switch the host's Bluetooth off and on; power-cycle
     the keyboard. Both must reconnect without pairing again (bond in flash,
     and for hosts with private addresses the resolving list).
-12. **Pairing again.** Remove the keyboard on the host and pair again; pair
-    a second host and confirm it replaced the first.
+12. **Profiles.** Pair a second host into an empty profile; switch back and
+    forth with profile keys, each host connecting only in its own profile.
+    Forget a profile and pair another host there. Remove the keyboard on a
+    host, forget its profile, and pair again.
 13. **Routing.** With a Bluetooth host connected, plug into a computer:
     keys go to USB only. Unplug: they go to Bluetooth again. Hold a key
     while plugging in; it must not stay stuck on the Bluetooth host after

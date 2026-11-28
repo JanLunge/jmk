@@ -4,7 +4,7 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, RADIO_PROTOCOL } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -247,6 +247,9 @@ export function radioLink(hardware: HardwareConfig): { main: boolean } | undefin
 /** The board can talk to another half by Bluetooth: an nRF52840, or a virtual board with a radio. */
 export const hasRadio = (session: Session) =>
   session.info.protocol >= RADIO_PROTOCOL && (session.info.mcu === 'Nrf52840' || !!session.demo?.radio)
+
+/** The board has a radio and firmware with keys for Bluetooth profiles. */
+export const hasWirelessKeys = (session: Session) => hasRadio(session) && session.info.protocol >= WIRELESS_PROTOCOL
 
 /**
  * Make the other half of a Bluetooth split the main one, the half computers

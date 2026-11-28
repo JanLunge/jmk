@@ -1,5 +1,5 @@
 use jmk_core::keycode::{self as kc, mods};
-use jmk_core::{Action, Basic, Combo, ComboOptions, Engine, HoldTapFlavor, HoldTapProfile, KeyboardReport, Keymap, MacroStep, Output};
+use jmk_core::{Action, Basic, Combo, ComboOptions, Engine, HoldTapFlavor, HoldTapProfile, KeyboardReport, Keymap, MacroStep, Output, Wireless};
 
 struct Map {
     layers: Vec<Vec<Action>>,
@@ -48,6 +48,9 @@ impl Output for Log {
     }
     fn custom(&mut self, id: u16, pressed: bool) {
         self.0.push(format!("custom {id} {pressed}"));
+    }
+    fn wireless(&mut self, command: Wireless) {
+        self.0.push(format!("wireless {command:?}"));
     }
 }
 
@@ -299,6 +302,20 @@ fn consumer_and_custom_actions() {
     rig.press(1, 2);
     rig.release(1, 3);
     assert_eq!(rig.out(), ["consumer e9", "consumer 0", "custom 7 true", "custom 7 false"]);
+}
+
+#[test]
+fn wireless_actions_fire_once_on_press() {
+    let tap_profile = Action::HoldTap { hold: Basic::Wireless(Wireless::ForgetProfile), tap: Basic::Wireless(Wireless::Profile(2)), profile: 0 };
+    let mut rig = Rig::new(vec![vec![basic(Basic::Wireless(Wireless::NextProfile)), tap_profile]]);
+    rig.press(0, 0);
+    rig.release(0, 1);
+    rig.press(1, 10);
+    rig.release(1, 20);
+    rig.press(1, 100);
+    rig.tick(400);
+    rig.release(1, 410);
+    assert_eq!(rig.out(), ["wireless NextProfile", "wireless Profile(2)", "wireless ForgetProfile"]);
 }
 
 fn combo(keys: &[u16], action: Action) -> Combo {

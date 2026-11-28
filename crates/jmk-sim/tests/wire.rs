@@ -19,7 +19,7 @@
 //! The diff of `wire.txt` should then show added words at line ends and new
 //! lines, nothing else.
 
-use jmk_core::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep};
+use jmk_core::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep, Wireless};
 use jmk_proto::{
     ColorOrder, Contact, DeviceMessage, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Info, KeyGeometry, Led, LightZone,
     LightingConfig, LinkConfig, MatrixConfig, Mcu, Meta, Request, Response, SplitConfig, SplitStatus, SplitSync,
@@ -77,7 +77,7 @@ fn types() -> Vec<(&'static str, Shape)> {
         Info, Mcu, HardwareConfig, MatrixConfig, DiodeDirection, EncoderConfig, SplitConfig, LinkConfig,
         SplitStatus, SplitSync, Contact, LightingConfig, LightZone, Led, ColorOrder, Effect, KeyGeometry, Meta,
         // The keymap.
-        Action, Basic, HoldTapProfile, HoldTapFlavor, Combo, ComboOptions, MacroStep,
+        Action, Basic, Wireless, HoldTapProfile, HoldTapFlavor, Combo, ComboOptions, MacroStep,
     ]
 }
 

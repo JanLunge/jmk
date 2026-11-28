@@ -28,7 +28,7 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::Driver;
 use embassy_nrf::wdt::{self, HaltConfig, Watchdog, WatchdogHandle};
 use embassy_nrf::{bind_interrupts, pac, rng, usb};
-use jmk_core::{KeyboardReport, Output};
+use jmk_core::{KeyboardReport, Output, Wireless};
 use jmk_device::{Board, Config, Device, Storage};
 use jmk_embassy::queue::{ConfigQueues, HidQueues};
 use jmk_embassy::usb::Usb;
@@ -73,16 +73,21 @@ struct RoutedOutput<'a> {
     usb: &'a HidQueues,
     ble: &'a HidQueues,
     over_usb: bool,
+    /// Send over Bluetooth while a host is connected there, even with a
+    /// computer on USB ([`Wireless::PreferBluetooth`]).
+    prefer_bluetooth: bool,
 }
 
 impl<'a> RoutedOutput<'a> {
+    fn new(usb: &'a HidQueues, ble: &'a HidQueues) -> Self {
+        // The bring-up build is for trying Bluetooth on a board that gets
+        // its power from the computer's USB port.
+        Self { usb, ble, over_usb: false, prefer_bluetooth: cfg!(feature = "bringup") }
+    }
+
     fn route(&mut self) -> &'a HidQueues {
         let queues = |over_usb| if over_usb { self.usb } else { self.ble };
-        let over_usb = jmk_embassy::usb::configured();
-        // For trying Bluetooth on a board that gets its power from the
-        // computer's USB port.
-        #[cfg(feature = "bringup")]
-        let over_usb = over_usb && !ble::connected();
+        let over_usb = jmk_embassy::usb::configured() && !(self.prefer_bluetooth && ble::connected());
         if over_usb != self.over_usb {
             // Keys held on the transport being left would stay down there.
             let mut left = queues(self.over_usb);
@@ -101,6 +106,17 @@ impl Output for RoutedOutput<'_> {
 
     fn consumer(&mut self, usage: u16) {
         self.route().consumer(usage);
+    }
+
+    fn wireless(&mut self, command: Wireless) {
+        match command {
+            Wireless::PreferUsb => self.prefer_bluetooth = false,
+            Wireless::PreferBluetooth => self.prefer_bluetooth = true,
+            Wireless::ToggleOutput => self.prefer_bluetooth = !self.prefer_bluetooth,
+            Wireless::Profile(_) | Wireless::NextProfile | Wireless::PreviousProfile | Wireless::ForgetProfile => {
+                ble::command(command)
+            }
+        }
     }
 }
 
@@ -154,7 +170,7 @@ async fn main(_spawner: Spawner) {
 
     let run = jmk_embassy::run::run(
         &mut device,
-        RoutedOutput { usb: &usb_reports, ble: &ble_reports, over_usb: false },
+        RoutedOutput::new(&usb_reports, &ble_reports),
         &link_queues,
         &config_queues,
         &wiring,

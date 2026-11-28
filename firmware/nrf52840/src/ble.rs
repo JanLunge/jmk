@@ -1,9 +1,16 @@
 //! Bluetooth LE: the keyboard as a HID-over-GATT peripheral, and the link
 //! between the halves of a split without a cable.
 //!
-//! One host connects at a time. The keyboard advertises whenever it has no
-//! connection; any host may pair then, and the newest pairing replaces the
-//! stored bond.
+//! # Hosts
+//!
+//! The keyboard keeps a host for each of [`PROFILES`] profiles and serves
+//! the one of the profile in use, one connection at a time. It advertises
+//! whenever that host is not connected. Into an empty profile any host may
+//! pair, and stays there. Once a profile has its host, only that host gets
+//! keys: a stranger that pairs, and a host of another profile, are dropped.
+//! To pair another host there, forget the profile first
+//! ([`Wireless::ForgetProfile`]). Switching profiles lets the connected
+//! host go.
 //!
 //! # The link between halves
 //!
@@ -40,8 +47,10 @@ use nrf_sdc::SoftdeviceController;
 use jmk_embassy::usb::{report_map, MANUFACTURER, PID, PRODUCT, REPORT_MAP_SIZE, VID};
 use trouble_host::prelude::*;
 
+use jmk_core::Wireless;
+
 use crate::battery;
-use crate::bonds::Bonds;
+use crate::bonds::{Bonds, PROFILES};
 
 /// A host, and the other half of a split.
 const CONNECTIONS_MAX: usize = 2;
@@ -53,6 +62,10 @@ const L2CAP_CHANNELS_MAX: usize = 7;
 const BONDS_MAX: usize = crate::bonds::PROFILES + 2;
 /// How long the halves get to encrypt their link after connecting.
 const LINK_SECURITY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a host gets to show it is the profile's own, or to pair into
+/// an empty one, before the connection is ended for the next to come. A
+/// person may be confirming a pairing on the host meanwhile.
+const HOST_SECURITY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const KEYBOARD_REPORT_ID: u8 = 1;
 const CONSUMER_REPORT_ID: u8 = 2;
@@ -75,6 +88,16 @@ pub enum Link {
     Main,
     /// Waits for the main half to connect.
     Other,
+}
+
+/// Profile commands from the keys, for the task that serves hosts.
+static COMMANDS: Signal<CriticalSectionRawMutex, Wireless> = Signal::new();
+
+/// Act on a key's profile command: [`Wireless::Profile`],
+/// [`Wireless::NextProfile`], [`Wireless::PreviousProfile`] or
+/// [`Wireless::ForgetProfile`]. The others are not for this module.
+pub fn command(command: Wireless) {
+    COMMANDS.signal(command);
 }
 
 /// Read by the task that serves hosts or the main half, and by the one
@@ -258,11 +281,14 @@ pub async fn run(
             let serve = async {
                 loop {
                     if part == Some(Link::Other) {
+                        // Keys are pressed on the main half's behalf; a
+                        // command left from before is not for later.
+                        COMMANDS.reset();
                         if serve_main_half(&stack, &mut peripheral, &server, bonds, link).await.is_err() {
                             Timer::after(Duration::from_secs(1)).await;
                         }
-                    } else {
-                        serve_host(&stack, &mut peripheral, &server, bonds, reports).await;
+                    } else if let Some(command) = serve_host(&stack, &mut peripheral, &server, bonds, reports).await {
+                        apply(&stack, bonds, command);
                     }
                 }
             };
@@ -288,32 +314,135 @@ pub async fn run(
     join3(host, near, far).await;
 }
 
-/// Advertise as a keyboard and serve one host until it disconnects.
+/// Advertise as a keyboard and serve one host until it disconnects. Ends
+/// early, and lets the host go, for a profile command that changes which
+/// host to serve; it is returned to be carried out.
 async fn serve_host<'values>(
     stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &Server<'values>,
     bonds: &RefCell<Bonds<'_>>,
     reports: &HidQueues,
-) {
-    let Ok(connection) = advertise(peripheral, server).await else {
-        Timer::after(Duration::from_secs(1)).await;
-        return;
+) -> Option<Wireless> {
+    let commanded = async {
+        loop {
+            let command = COMMANDS.wait().await;
+            if changes_host(&bonds.borrow(), command) {
+                return command;
+            }
+        }
+    };
+    let serve = async {
+        let Ok(connection) = advertise(peripheral, server).await else {
+            Timer::after(Duration::from_secs(1)).await;
+            return None;
+        };
+        #[cfg(feature = "bringup")]
+        crate::bringup::note(format_args!(
+            "host {:?}, profile {}",
+            connection.raw().peer_address(),
+            bonds.borrow().active()
+        ));
+        // Keys are only handed out to a profile without a host. Without
+        // this a pairing would leave none to reconnect with.
+        let _ = connection.raw().set_bondable(bonds.borrow().active_host().is_none());
+        let trusted = Signal::<NoopRawMutex, ()>::new();
+        let serve = async {
+            if embassy_time::with_timeout(HOST_SECURITY_TIMEOUT, trusted.wait()).await.is_err() {
+                #[cfg(feature = "bringup")]
+                crate::bringup::note(format_args!("host not trusted in time"));
+                return;
+            }
+            // Whatever was typed while no host listened must not arrive now.
+            reports.clear();
+            CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
+            select(send_reports(server, &connection, reports), report_battery(server, &connection)).await;
+        };
+        let ended = select(handle_events(stack, server, &connection, bonds, &trusted), serve).await;
+        CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        if let Either::Second(()) = ended {
+            connection.raw().disconnect();
+        }
+        None
+    };
+    match select(serve, commanded).await {
+        Either::First(none) => none,
+        Either::Second(command) => {
+            // The connection, if there was one, ended with its future;
+            // make sure the host hears so at once.
+            CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+            Some(command)
+        }
+    }
+}
+
+/// Whether a profile command changes the host to serve.
+fn changes_host(bonds: &Bonds<'_>, command: Wireless) -> bool {
+    match command {
+        Wireless::Profile(profile) => (profile as usize) < PROFILES && profile as usize != bonds.active(),
+        Wireless::NextProfile | Wireless::PreviousProfile => PROFILES > 1,
+        Wireless::ForgetProfile => bonds.active_host().is_some(),
+        Wireless::PreferUsb | Wireless::PreferBluetooth | Wireless::ToggleOutput => false,
+    }
+}
+
+/// Carry out a profile command that [`changes_host`]. If flash fails, the
+/// change lasts until the next restart.
+fn apply(stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>, bonds: &RefCell<Bonds<'_>>, command: Wireless) {
+    let mut bonds = bonds.borrow_mut();
+    let active = bonds.active();
+    let _ = match command {
+        Wireless::Profile(profile) => bonds.set_active(profile as usize),
+        Wireless::NextProfile => bonds.set_active((active + 1) % PROFILES),
+        Wireless::PreviousProfile => bonds.set_active((active + PROFILES - 1) % PROFILES),
+        Wireless::ForgetProfile => {
+            if let Some(host) = bonds.active_host() {
+                let _ = stack.remove_bond_information(host.identity);
+            }
+            bonds.set_active_host(None)
+        }
+        Wireless::PreferUsb | Wireless::PreferBluetooth | Wireless::ToggleOutput => Ok(()),
     };
     #[cfg(feature = "bringup")]
-    crate::bringup::note(format_args!("host {:?}", connection.raw().peer_address()));
-    // Without this a pairing leaves no keys to reconnect with.
-    let _ = connection.raw().set_bondable(true);
-    // Whatever was typed while no host listened must not arrive now.
-    reports.clear();
-    CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
-    select3(
-        handle_events(stack, server, &connection, bonds),
-        send_reports(server, &connection, reports),
-        report_battery(server, &connection),
-    )
-    .await;
-    CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+    crate::bringup::note(format_args!("{:?}: profile {} now", command, bonds.active()));
+}
+
+/// Judge a host's security event: whether it is the host of the profile in
+/// use, or just paired into it while it was empty.
+fn judge_host(
+    stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
+    bonds: &RefCell<Bonds<'_>>,
+    event: &GattConnectionEvent<'_, '_, DefaultPacketPool>,
+) -> Trust {
+    let mut bonds = bonds.borrow_mut();
+    let own = |bond: &BondInformation| bonds.active_host().is_some_and(|host| host.identity.match_identity(&bond.identity));
+    match event {
+        // Reconnected with the keys of an earlier pairing.
+        GattConnectionEvent::Encrypted { bond: Some(used), .. } => {
+            if own(used) {
+                Trust::Granted
+            } else {
+                // The host of another profile.
+                Trust::Refused
+            }
+        }
+        GattConnectionEvent::PairingComplete { bond: Some(bond), .. } => {
+            if bonds.active_host().is_none() || own(bond) {
+                // If flash fails the bond lasts until the next restart.
+                let _ = bonds.set_active_host(Some(bond.clone()));
+                Trust::Granted
+            } else {
+                // Keys are not handed out then, so this should not come;
+                // if it does, they are not kept.
+                let _ = stack.remove_bond_information(bond.identity);
+                Trust::Refused
+            }
+        }
+        // A pairing without keys decides nothing: the stack reports one
+        // too when the profile's host encrypts with its keys, and a
+        // stranger that pairs so is never granted and times out.
+        _ => Trust::Open,
+    }
 }
 
 /// What a security event on the link means for it.
@@ -692,15 +821,32 @@ async fn advertise<'values, 'server>(
     Ok(connection.with_attribute_server(server)?)
 }
 
-/// Answer the host until it disconnects, and keep the bond of a pairing.
+/// Answer the host until it disconnects or is refused, and say when it
+/// has shown to be the profile's own.
 async fn handle_events(
     stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &Server<'_>,
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
     bonds: &RefCell<Bonds<'_>>,
+    trusted: &Signal<NoopRawMutex, ()>,
 ) {
+    let mut granted = false;
     loop {
-        match connection.next().await {
+        let event = connection.next().await;
+        match judge_host(stack, bonds, &event) {
+            Trust::Granted => {
+                granted = true;
+                trusted.signal(());
+            }
+            Trust::Refused => {
+                #[cfg(feature = "bringup")]
+                crate::bringup::note(format_args!("host refused"));
+                connection.raw().disconnect();
+                return;
+            }
+            Trust::Open => {}
+        }
+        match event {
             GattConnectionEvent::Disconnected { reason } => {
                 #[cfg(feature = "bringup")]
                 crate::bringup::note(format_args!("host gone: {:?}", reason));
@@ -711,26 +857,13 @@ async fn handle_events(
             GattConnectionEvent::PairingFailed(error) => {
                 crate::bringup::note(format_args!("pairing failed: {:?}", error));
             }
-            GattConnectionEvent::PairingComplete { bond: Some(bond), .. } => {
-                // One profile for now: the new host takes the place of the
-                // previous one, in the stack and in flash.
-                let mut bonds = bonds.borrow_mut();
-                if let Some(previous) = &bonds.profiles()[0] {
-                    if !previous.identity.match_identity(&bond.identity) {
-                        let _ = stack.remove_bond_information(previous.identity);
-                    }
-                }
-                // If flash fails the bond lasts until the next restart and
-                // the host has to pair again.
-                let _ = bonds.set(0, bond);
-            }
             GattConnectionEvent::Gatt { event } => {
                 // Reads and writes are served from the attribute table.
                 // The lock keys' state is passed on to the indicator
                 // lights; a suspend through the control point is not acted
                 // on.
                 if let GattEvent::Write(write) = &event {
-                    if write.handle() == server.hid.keyboard_output.handle {
+                    if granted && write.handle() == server.hid.keyboard_output.handle {
                         write.with_data(|_, bytes| bytes.first().copied().map(jmk_embassy::usb::set_locks));
                     }
                 }

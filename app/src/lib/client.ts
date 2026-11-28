@@ -42,6 +42,10 @@ export const SCAN_PROTOCOL = 15
 export const PEER_PROTOCOL = 16
 /** Firmware whose halves can talk by Bluetooth, with a main half to choose. */
 export const RADIO_PROTOCOL = 17
+/** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth. */
+export const WIRELESS_PROTOCOL = 18
+/** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
+export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
 
 export class KeyboardError extends Error {}

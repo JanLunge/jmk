@@ -14,8 +14,12 @@ use serde::{Deserialize, Serialize};
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
-/// 17 [`LinkConfig::Ble`] with a main half.
-pub const PROTOCOL_VERSION: u16 = 17;
+/// 17 [`LinkConfig::Ble`] with a main half; 18 [`jmk_core::Basic::Wireless`].
+pub const PROTOCOL_VERSION: u16 = 18;
+
+/// Hosts a keyboard with a radio stays paired with, one per profile; see
+/// [`jmk_core::Wireless`].
+pub const BLUETOOTH_PROFILES: u8 = 4;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware

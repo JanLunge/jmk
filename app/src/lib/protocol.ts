@@ -17,6 +17,17 @@ export type Basic =
   | { OneShotMods: number }
   | { Macro: number }
   | { Custom: number }
+  | { Wireless: Wireless }
+
+/** Bluetooth profiles and the choice between USB and Bluetooth (crates/jmk-core, `Wireless`). */
+export type Wireless =
+  | { Profile: number }
+  | 'NextProfile'
+  | 'PreviousProfile'
+  | 'ForgetProfile'
+  | 'PreferUsb'
+  | 'PreferBluetooth'
+  | 'ToggleOutput'
 
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
 

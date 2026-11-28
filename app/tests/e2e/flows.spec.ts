@@ -168,6 +168,8 @@ test('layers and hold-tap', async ({ page }) => {
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
   await page.click('[data-test=tab-layers]')
   await page.click('[data-test=layer-hold-1]')
+  // No radio, no Bluetooth keys.
+  await expect(page.locator('[data-test=tab-bluetooth]')).toHaveCount(0)
 
   await tap(page, 1) // base layer: b
   await hold(page, 0)
@@ -1244,4 +1246,14 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   await tap(page, 0)
   await tap(page, 17)
   await expect(typed(page)).toHaveText('ar')
+
+  // A board with a radio offers keys for Bluetooth profiles.
+  await page.click('[data-test=nav-keymap]')
+  await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.click('[data-test=tab-bluetooth]')
+  await page.click('[data-test=bt-profile-1]')
+  await expect(page.locator('[data-test=action-description]')).toContainText('Bluetooth profile 2')
+  await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('BT2')
+  await page.click('[data-test=bt-ToggleOutput]')
+  await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('USB⇄BT')
 })
