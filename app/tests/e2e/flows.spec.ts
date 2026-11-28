@@ -811,6 +811,19 @@ test('layout editor: a rectangle selects several keys to move and resize togethe
   const after = [await boxOf(0), await boxOf(1), await boxOf(2)]
   expect(after[2].y - after[0].y).toBeLessThan(-10)
   expect(Math.abs(after[0].y - after[1].y)).toBeLessThan(2)
+
+  // Starting on a key outside that selection moves only the newly selected key.
+  const third = after[2]
+  await page.mouse.move(third.x + third.width / 2, third.y + third.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(third.x + third.width / 2, third.y + third.height * 5, { steps: 5 })
+  await page.mouse.up()
+  await expect(canvas.locator('.key.selected')).toHaveCount(1)
+  await expect(canvas.locator('[data-pos="2"]')).toHaveClass(/\bselected\b/)
+  const moved = [await boxOf(0), await boxOf(1), await boxOf(2)]
+  expect(moved[2].y - moved[0].y).toBeGreaterThan(10)
+  expect(Math.abs(moved[0].y - moved[1].y)).toBeLessThan(2)
+
   // A click on the background clears the selection.
   const frame = (await canvas.boundingBox())!
   await page.mouse.click(frame.x + 6, frame.y + 6)

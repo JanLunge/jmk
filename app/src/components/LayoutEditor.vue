@@ -103,14 +103,24 @@ let dragging: { move: (event: PointerEvent) => void } | undefined
 
 /** A key of the keyboard picture was pressed: select it, and move what is selected along with the pointer. */
 function down(pos: number, event: PointerEvent) {
+  if (event.button !== 0) return
   const at = place(pos)
-  if (event.shiftKey || event.metaKey || event.ctrlKey) selection.value = picked.value.includes(at) ? picked.value.filter((each) => each !== at) : [...picked.value, at]
-  else if (!picked.value.includes(at)) selection.value = [at]
+  const current = picked.value
+  const alreadyPicked = current.includes(at)
+  const additive = event.shiftKey || event.metaKey || event.ctrlKey
+  if (additive && alreadyPicked) {
+    selection.value = current.filter((each) => each !== at)
+    return
+  }
+  // The parent passes the updated selection back on the next render. Start
+  // the drag with the positions we just chose, even before that happens.
+  const positions = alreadyPicked ? current : additive ? [...current, at] : [at]
+  if (positions !== current) selection.value = positions
   // Where the pointer is, in the picture's own units.
   const svg = (event.target as SVGElement).ownerSVGElement!
   const world = (now: PointerEvent) => new DOMPoint(now.clientX, now.clientY).matrixTransform(svg.getScreenCTM()!.inverse())
   const start = world(event)
-  const origin = picked.value.map((each) => ({ key: draft.value[each], x: draft.value[each].x, y: draft.value[each].y }))
+  const origin = positions.map((each) => ({ key: draft.value[each], x: draft.value[each].x, y: draft.value[each].y }))
   const snap = (value: number) => Math.round(value / SNAP) * SNAP
   const move = (now: PointerEvent) => {
     const to = world(now)
