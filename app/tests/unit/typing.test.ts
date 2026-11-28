@@ -67,6 +67,15 @@ describe('keys read from a virtual keyboard', () => {
     expect(reader.read(report([])).map((stroke) => [stroke.key, stroke.down])).toEqual([['k5', false]])
   })
 
+  it('makes no strokes of a mouse report, and keeps the keys it holds', () => {
+    const reader = new ReportReader()
+    reader.read(report([A]))
+    const click: HostEvent = { Mouse: { buttons: 1, x: 3, y: 0, wheel: 0, pan: 0 } }
+    expect(reader.read(click)).toEqual([])
+    // Still held: letting go of A is its release, not a fresh press.
+    expect(reader.read(report([])).map((stroke) => [stroke.key, stroke.down])).toEqual([['k4', false]])
+  })
+
   it('names keys that print nothing, and knows Backspace, Tab, Esc and Enter', () => {
     const reader = new ReportReader()
     const names = [0x2a, 0x2b, 0x29, 0x28, 0x52, 0x2c].map((usage) => {
