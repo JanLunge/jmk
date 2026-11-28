@@ -17,6 +17,11 @@ fn family_id(name: &str) -> Option<u32> {
         // RP2350 refuses the RP2040 family.
         "rp2350" => Some(0xE48B_FF59),
         "nrf52840" => Some(0xADA5_2840),
+        // MoErgo's bootloader takes only its own half's family, so an image
+        // meant for one half cannot land on the other (the family IDs in
+        // ZMK's glove80_lh_defconfig and the RMK port's README).
+        "glove80-left" => Some(0x9807_B007),
+        "glove80-right" => Some(0x9808_B007),
         _ => None,
     }
 }
@@ -24,7 +29,7 @@ fn family_id(name: &str) -> Option<u32> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let [_, family, input, output] = args.as_slice() else {
-        eprintln!("usage: jmk-uf2 <rp2040|rp2350|nrf52840> <firmware.elf> <firmware.uf2>");
+        eprintln!("usage: jmk-uf2 <rp2040|rp2350|nrf52840|glove80-left|glove80-right> <firmware.elf> <firmware.uf2>");
         return ExitCode::FAILURE;
     };
     let Some(family) = family_id(family) else {

@@ -31,6 +31,11 @@ embedded-storage = "0.3"
 # internal RC oscillator. Only for boards that have the crystal; see
 # `mod lfclk` in src/main.rs.
 lfxo = []
+# Link the image behind an S140 SoftDevice of this major version that stays
+# in flash, instead of over it; see build.rs. For the Glove80, whose
+# bootloader starts the firmware there.
+behind-s140-6 = []
+behind-s140-7 = []
 # Bring-up on new hardware: progress in the Bluetooth name, and back to the
 # bootloader after a while without USB. See src/bringup.rs.
 bringup = []

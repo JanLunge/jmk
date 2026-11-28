@@ -17,7 +17,7 @@ use jmk_device::STORAGE_SIZE;
 use nrf_mpsl::{FlashError, MultiprotocolServiceLayer};
 
 const PAGE: u32 = 4096;
-/// Where the firmware image ends; must match FLASH in memory.x. The
+/// Where the firmware image ends; must match FLASH in memory.in.x. The
 /// bootloader starts at 0xF4000 and keeps the 40 KiB below it across
 /// firmware updates (README.md, "Memory map").
 pub const CONFIG_OFFSET: u32 = 0x000E_A000;
