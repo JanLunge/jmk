@@ -26,18 +26,21 @@ tried and what is still open.
   everything is released on the one being left.
 - Wired split: the same serial link as on the RP2040, on any two free pins
   (UARTE0, 115200 baud).
-- Split over Bluetooth (`LinkConfig::Ble`), a first version that is **not
-  secure yet**: see "The link between halves" in `src/ble.rs`. The half
-  with the keymap's first positions (offset 0) is the one hosts pair with
-  and connects to the other half; the other half advertises the link and
-  does not show up as a keyboard over Bluetooth. The link is neither
-  paired nor encrypted, and the first half takes the first board it hears.
+- Split over Bluetooth (`LinkConfig::Ble`); see "The link between halves"
+  in `src/ble.rs`. The half with the keymap's first positions (offset 0)
+  is the one hosts pair with, and it connects to the other half; the other
+  half advertises the link and does not show up as a keyboard. The halves
+  pair on first contact, keep each other's keys in the bond region, and
+  from then on talk only to each other, encrypted. Switching the split off
+  in the configuration forgets the other half; both halves have to do that
+  before they pair with a different board.
 - A watchdog (10 s) that resets the chip if the main loop stops.
 
 ## What is not implemented
 
-- Pairing and encryption between the halves of a Bluetooth split, and
-  remembering which board is the other half.
+- A code for the first pairing of the halves. Like a host pairing without
+  a code, whichever board answers first is taken; afterwards a foreign
+  board gets nowhere.
 - More than one bonded host, and choosing between hosts. The bond table in
   flash has a slot per profile (`PROFILES` in `src/bonds.rs`), but there is
   one profile.
@@ -204,8 +207,8 @@ crates).
 ## Bringing up a new board
 
 `cargo build --release --features bringup` is for a first start without a
-debugger (`src/bringup.rs`). It writes what happens to the flash page at
-`0xE9000`: the points of the start-up it passed, a panic's message, a hard
+debugger (`src/bringup.rs`). It writes what happens since the last start to four flash
+pages from `0xA9000`: the points of the start-up it passed, a panic's message, a hard
 fault, and, after six seconds without a computer configuring it over USB,
 the processor's state and the stack of the code that was running. After a
 panic, a fault or such a hang it restarts into the UF2 bootloader, whose
@@ -234,16 +237,16 @@ On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
 | 11 | After a restart of the keyboard the Mac reconnects within 2 s. Host side untried. |
 | 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
 | 15 | macOS shows 100 %. |
-| 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. |
+| 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. |
 
 The nice!nano clone (SoftDevice S140 6.1.1 before) starts and answers the
 same way; flashing either board through `Reboot { bootloader: true }` and
 the drive takes about a second.
 
-Open question from these tests: after several restarts of the keyboard the
-Mac stopped reconnecting by itself, with and without a split configured,
-while a connection started from the Mac still worked at once. Not yet known
-whether that is macOS backing off or a fault here.
+After many restarts in a row the Mac stopped reconnecting by itself, with
+and without a split. Once it was connected from its own side again, three
+restarts in a row each reconnected within 2 to 4 s: macOS backing off from
+a keyboard that kept vanishing, not a fault here.
 
 Two faults stopped the first start, both fixed: the loops reading from USB
 retried at once when a read failed, which on this chip it does for as long

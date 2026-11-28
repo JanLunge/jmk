@@ -1,5 +1,6 @@
 //! Bluetooth bonds in flash: for each host profile, the keys that let a
-//! paired host reconnect.
+//! paired host reconnect, and those of the other half of a split linked
+//! over Bluetooth.
 //!
 //! Like the configuration, the table is written to two flash pages in turn,
 //! so a power cut during a save leaves the previous table intact. A page
@@ -21,13 +22,18 @@ const PAGE_SIZE: u32 = BONDS_SIZE / 2;
 const MAGIC: u32 = 0x424B_4D4A; // "JMKB"
 const HEADER: usize = 12;
 const SLOT: usize = 44;
-const TABLE: usize = HEADER + PROFILES * SLOT;
+/// The host profiles, then the other half of a split.
+const SLOTS: usize = PROFILES + 1;
+const PARTNER: usize = PROFILES;
+const TABLE: usize = HEADER + SLOTS * SLOT;
+/// A table written before the other half had a slot ends here.
+const HOSTS_ONLY: usize = HEADER + PROFILES * SLOT;
 
 const _: () = assert!(TABLE <= PAGE_SIZE as usize && TABLE % 4 == 0);
 
 pub struct Bonds<'a> {
     flash: &'a Flash,
-    profiles: [Option<BondInformation>; PROFILES],
+    slots: [Option<BondInformation>; SLOTS],
     /// Page and sequence number of the newest valid table.
     current: Option<(u32, u32)>,
 }
@@ -43,37 +49,54 @@ impl<'a> Bonds<'a> {
             }
             let word = |i: usize| u32::from_le_bytes(table[i..i + 4].try_into().unwrap());
             let (magic, seq, crc) = (word(0), word(4), word(8));
-            let valid = magic == MAGIC && crc == crc32(&table[HEADER..]);
+            let valid = magic == MAGIC && (crc == crc32(&table[HEADER..]) || crc == crc32(&table[HEADER..HOSTS_ONLY]));
             if valid && newest.as_ref().is_none_or(|(_, newest_seq, _)| seq > *newest_seq) {
                 newest = Some((page, seq, table));
             }
         }
-        let mut profiles = [const { None }; PROFILES];
+        let mut slots = [const { None }; SLOTS];
         let Some((page, seq, table)) = newest else {
-            return Self { flash, profiles, current: None };
+            return Self { flash, slots, current: None };
         };
-        for (profile, slot) in profiles.iter_mut().zip(table[HEADER..].chunks_exact(SLOT)) {
-            *profile = decode(slot.try_into().unwrap());
+        // Behind an older table the flash is erased, which reads as an
+        // unused slot.
+        for (bond, slot) in slots.iter_mut().zip(table[HEADER..].chunks_exact(SLOT)) {
+            *bond = decode(slot.try_into().unwrap());
         }
-        Self { flash, profiles, current: Some((page, seq)) }
+        Self { flash, slots, current: Some((page, seq)) }
     }
 
-    pub fn profiles(&self) -> &[Option<BondInformation>; PROFILES] {
-        &self.profiles
+    pub fn profiles(&self) -> &[Option<BondInformation>] {
+        &self.slots[..PROFILES]
+    }
+
+    /// The other half of a split linked over Bluetooth, once paired.
+    pub fn partner(&self) -> Option<&BondInformation> {
+        self.slots[PARTNER].as_ref()
+    }
+
+    /// Remember the other half, or forget it, and write the table to flash.
+    pub fn set_partner(&mut self, bond: Option<BondInformation>) -> Result<(), FlashError> {
+        self.slots[PARTNER] = bond;
+        self.write()
     }
 
     /// Store a profile's bond and write the table to flash. This blocks
     /// for as long as erasing one page takes (about 0.1 s, longer while a
     /// connection is active).
     pub fn set(&mut self, profile: usize, bond: BondInformation) -> Result<(), FlashError> {
-        self.profiles[profile] = Some(bond);
+        self.slots[profile] = Some(bond);
+        self.write()
+    }
+
+    fn write(&mut self) -> Result<(), FlashError> {
         let (page, seq) = match self.current {
             Some((page, seq)) => (1 - page, seq.wrapping_add(1)),
             None => (0, 1),
         };
         let mut table = [0u8; TABLE];
-        for (profile, slot) in self.profiles.iter().zip(table[HEADER..].chunks_exact_mut(SLOT)) {
-            if let Some(bond) = profile {
+        for (bond, slot) in self.slots.iter().zip(table[HEADER..].chunks_exact_mut(SLOT)) {
+            if let Some(bond) = bond {
                 encode(bond, slot.try_into().unwrap());
             }
         }

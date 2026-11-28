@@ -1,9 +1,9 @@
 //! Help for the first start on a board without a debugger (`--features
 //! bringup`). Not for a keyboard in use.
 //!
-//! What happens is written as 32-bit words to the last flash page of the
-//! firmware's own region, which the UF2 bootloader hands out again in
-//! CURRENT.UF2. A panic, a hard fault, or six seconds without a computer
+//! What happens since the last start is written as 32-bit words to four
+//! flash pages behind the image, which the UF2 bootloader hands out again
+//! in CURRENT.UF2. A panic, a hard fault, or six seconds without a computer
 //! configuring the keyboard over USB each leave a record and restart into
 //! the bootloader, so the next build can be copied without pressing reset.
 //! (The watchdog cannot do that: its reset clears the request.)
@@ -16,9 +16,11 @@ use embassy_nrf::{interrupt, pac};
 
 use crate::BOOTLOADER_UF2;
 
-/// The page before the saved configuration; the image is far smaller.
-const LOG: u32 = 0x000E_9000;
-const WORDS: u32 = 1024;
+/// Well behind the image, and inside what every bootloader tried so far
+/// hands back: 0.6.0 on a nice!nano clone stops at 0xAD000.
+const LOG: u32 = 0x000A_9000;
+const PAGES: u32 = 4;
+const WORDS: u32 = PAGES * 1024;
 
 pub const START: u32 = 0xB007_0000;
 pub const HANG: u32 = 0x57A1_1000;
@@ -54,6 +56,7 @@ pub fn log(word: u32) {
 
 /// Note that a numbered point in the start-up was passed.
 pub fn reached(point: u8) {
+    let point = point & 31;
     if REACHED.fetch_or(1 << point, Ordering::Relaxed) & (1 << point) == 0 {
         log(0x9000_0000 | point as u32);
     }
@@ -61,18 +64,18 @@ pub fn reached(point: u8) {
 
 /// Call first of all, before the radio scheduler owns the flash.
 pub fn started() {
-    let read = |index: u32| unsafe { core::ptr::read_volatile((LOG + 4 * index) as *const u32) };
-    let mut next = (0..WORDS).find(|&index| read(index) == u32::MAX).unwrap_or(WORDS);
-    if next + 200 > WORDS {
-        let nvmc = pac::NVMC;
-        nvmc.config().write(|w| w.set_wen(pac::nvmc::vals::Wen::Een));
+    // Start every run with an empty record; the last one was read from
+    // the bootloader, which does not start the firmware in between.
+    let nvmc = pac::NVMC;
+    nvmc.config().write(|w| w.set_wen(pac::nvmc::vals::Wen::Een));
+    nvmc_wait();
+    for page in 0..PAGES {
+        nvmc.erasepage().write_value(LOG + 4096 * page);
         nvmc_wait();
-        nvmc.erasepage().write_value(LOG);
-        nvmc_wait();
-        nvmc.config().write(|w| w.set_wen(pac::nvmc::vals::Wen::Ren));
-        nvmc_wait();
-        next = 0;
     }
+    nvmc.config().write(|w| w.set_wen(pac::nvmc::vals::Wen::Ren));
+    nvmc_wait();
+    let next = 0;
     NEXT.store(next, Ordering::Relaxed);
     let power = pac::POWER;
     log(START | (power.resetreas().read().0 & 0xFFFF));

@@ -13,10 +13,17 @@
 //! advertises the link service and connects to it. The other half
 //! advertises that service and nothing else over the radio.
 //!
-//! Not done yet, and needed before this is fit for use: the first half
-//! takes the first board it hears advertising the service, and the link is
-//! neither paired nor encrypted, so key presses of the second half can be
-//! read off the air and a foreign board can pose as one.
+//! The halves pair on first contact, without a code, and keep each other's
+//! keys in flash. From then on the link is encrypted with those keys, the
+//! first half connects to that one board only, and the second half serves
+//! that one board only: a board that cannot prove it holds the keys, or
+//! that asks to pair anew, is dropped. The moment of the first pairing is
+//! the weak spot, as with any pairing without a code: whoever answers
+//! first is taken. Switching the split off in the configuration forgets
+//! the other half, and switching it on again pairs anew; both halves have
+//! to do so.
+
+use core::cell::RefCell;
 
 use embassy_futures::join::join3;
 use embassy_futures::select::{select, select3, Either};
@@ -39,8 +46,11 @@ const CONNECTIONS_MAX: usize = 2;
 /// Signalling, attribute protocol and security manager for each
 /// connection, with one to spare.
 const L2CAP_CHANNELS_MAX: usize = 7;
-/// The stored bond plus the one a new pairing adds before the old is dropped.
-const BONDS_MAX: usize = crate::bonds::PROFILES + 1;
+/// The stored host bonds, the other half of a split, and the one a new
+/// pairing adds before the old is dropped.
+const BONDS_MAX: usize = crate::bonds::PROFILES + 2;
+/// How long the halves get to encrypt their link after connecting.
+const LINK_SECURITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const KEYBOARD_REPORT_ID: u8 = 1;
 const CONSUMER_REPORT_ID: u8 = 2;
@@ -128,9 +138,9 @@ struct HidService {
 /// ends means nothing.
 #[gatt_service(uuid = Uuid::new_long(LINK_SERVICE))]
 struct LinkService {
-    #[characteristic(uuid = Uuid::new_long(LINK_TO_SECOND), write_without_response)]
+    #[characteristic(uuid = Uuid::new_long(LINK_TO_SECOND), write_without_response, permissions(encrypted))]
     to_second: Vec<u8, LINK_CHUNK>,
-    #[characteristic(uuid = Uuid::new_long(LINK_TO_FIRST), notify)]
+    #[characteristic(uuid = Uuid::new_long(LINK_TO_FIRST), notify, permissions(encrypted))]
     to_first: Vec<u8, LINK_CHUNK>,
 }
 
@@ -195,7 +205,7 @@ fn advertises_link(mut data: &[u8]) -> bool {
 pub async fn run(
     controller: SoftdeviceController<'_>,
     address: [u8; 6],
-    mut bonds: Bonds<'_>,
+    bonds: Bonds<'_>,
     reports: &HidQueues,
     link: &LinkQueues,
 ) {
@@ -204,10 +214,11 @@ pub async fn run(
     let stack = trouble_host::new(controller, &mut resources)
         .set_random_address(Address::random(address))
         .build();
-    for bond in bonds.profiles().iter().flatten() {
-        // Cannot fail: the table has room for every profile.
+    for bond in bonds.profiles().iter().flatten().chain(bonds.partner()) {
+        // Cannot fail: the table has room for all of them.
         let _ = stack.add_bond_information(bond.clone());
     }
+    let bonds = &RefCell::new(bonds);
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name: PRODUCT,
         appearance: &appearance::human_interface_device::KEYBOARD,
@@ -233,15 +244,23 @@ pub async fn run(
     // half to the first.
     let near = async {
         loop {
-            let as_second = near_link.try_get() == Some(Link::Second);
+            let part = near_link.try_get();
+            if part == Some(Link::None) {
+                // The split was switched off: forget the other half.
+                let partner = bonds.borrow().partner().cloned();
+                if let Some(partner) = partner {
+                    let _ = stack.remove_bond_information(partner.identity);
+                    let _ = bonds.borrow_mut().set_partner(None);
+                }
+            }
             let serve = async {
                 loop {
-                    if as_second {
-                        if serve_first_half(&mut peripheral, &server, link).await.is_err() {
+                    if part == Some(Link::Second) {
+                        if serve_first_half(&stack, &mut peripheral, &server, bonds, link).await.is_err() {
                             Timer::after(Duration::from_secs(1)).await;
                         }
                     } else {
-                        serve_host(&stack, &mut peripheral, &server, &mut bonds, reports).await;
+                        serve_host(&stack, &mut peripheral, &server, bonds, reports).await;
                     }
                 }
             };
@@ -257,7 +276,7 @@ pub async fn run(
                     core::future::pending::<()>().await;
                 }
                 loop {
-                    let _ = reach_second_half(&stack, &mut central, &found, link).await;
+                    let _ = reach_second_half(&stack, &mut central, &found, bonds, link).await;
                     Timer::after(Duration::from_millis(500)).await;
                 }
             };
@@ -272,7 +291,7 @@ async fn serve_host<'values>(
     stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &Server<'values>,
-    bonds: &mut Bonds<'_>,
+    bonds: &RefCell<Bonds<'_>>,
     reports: &HidQueues,
 ) {
     let Ok(connection) = advertise(peripheral, server).await else {
@@ -295,11 +314,69 @@ async fn serve_host<'values>(
     CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// What a security event on the link means for it.
+enum Trust {
+    /// The other board proved it is the other half, or just became it.
+    Granted,
+    /// The other board is not the other half: end the connection.
+    Refused,
+    /// Nothing that decides it.
+    Open,
+}
+
+/// Judge a pairing that just completed on the link. The first one that
+/// leaves keys makes the other board the other half. A later one that
+/// leaves keys comes from a board without ours, whatever address it uses.
+/// One that leaves none decides nothing: the stack reports it too when the
+/// halves meet again and encrypt with their keys, and a stranger gets no
+/// further with it.
+fn judge_pairing(bonds: &RefCell<Bonds<'_>>, bond: Option<BondInformation>) -> Trust {
+    let has_partner = bonds.borrow().partner().is_some();
+    #[cfg(feature = "bringup")]
+    crate::bringup::note(format_args!("paired: had partner {}, got keys {}", has_partner, bond.is_some()));
+    match (has_partner, bond) {
+        (false, Some(bond)) => match bonds.borrow_mut().set_partner(Some(bond)) {
+            Ok(()) => Trust::Granted,
+            Err(_) => Trust::Refused,
+        },
+        (true, Some(_)) => Trust::Refused,
+        (_, None) => Trust::Open,
+    }
+}
+
+/// After a connection on the link: a board that paired without becoming
+/// the other half may have pushed the other half's keys out of the stack.
+fn restore_partner(stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>, bonds: &RefCell<Bonds<'_>>) {
+    if let Some(partner) = bonds.borrow().partner() {
+        let _ = stack.add_bond_information(partner.clone());
+    }
+}
+
+/// As the second half: judge a link that became encrypted. There the
+/// event names the keys of an earlier pairing that were used.
+fn judge_encryption(bonds: &RefCell<Bonds<'_>>, bond: Option<BondInformation>) -> Trust {
+    #[cfg(feature = "bringup")]
+    crate::bringup::note(format_args!(
+        "encrypted: partner {:?}, with keys of {:?}",
+        bonds.borrow().partner().map(|b| b.identity.addr),
+        bond.as_ref().map(|b| b.identity.addr)
+    ));
+    match (bonds.borrow().partner(), bond) {
+        (Some(partner), Some(bond)) if partner.identity.match_identity(&bond.identity) => Trust::Granted,
+        // Encrypted by a pairing just now: that event decides.
+        (_, None) => Trust::Open,
+        // A bonded host, say, that found this service.
+        _ => Trust::Refused,
+    }
+}
+
 /// As the second half: advertise the link service and move the link's
 /// bytes for as long as the first half stays connected.
 async fn serve_first_half<'values>(
+    stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &Server<'values>,
+    bonds: &RefCell<Bonds<'_>>,
     link: &LinkQueues,
 ) -> Result<(), ()> {
     let mut data = [0; 31];
@@ -319,36 +396,94 @@ async fn serve_first_half<'values>(
         .await
         .map_err(|_| ())?;
     let connection = advertiser.accept().await.map_err(|_| ())?.with_attribute_server(server).map_err(|_| ())?;
+    #[cfg(feature = "bringup")]
+    crate::bringup::note(format_args!("second: first half {:?}", connection.raw().peer_address()));
+    // Keys are only handed out while there is no other half yet.
+    let _ = connection.raw().set_bondable(bonds.borrow().partner().is_none());
+    let trusted = Signal::<NoopRawMutex, ()>::new();
+    // The stack remembers a bonded peer's subscription from its last
+    // connection, so sending could start before the first half, maybe
+    // just restarted, has set itself up; it then never did, and the link
+    // dropped. It writes only once it has subscribed: wait for that.
+    let listening = Signal::<NoopRawMutex, ()>::new();
     let receive = async {
+        let mut granted = false;
+        #[cfg(feature = "bringup")]
+        let mut heard = false;
         loop {
-            match connection.next().await {
-                GattConnectionEvent::Disconnected { .. } => return,
+            let trust = match connection.next().await {
+                GattConnectionEvent::Disconnected { reason } => {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("second: gone {:?}", reason));
+                    let _ = reason;
+                    return;
+                }
+                GattConnectionEvent::PairingComplete { bond, .. } => judge_pairing(bonds, bond),
+                GattConnectionEvent::Encrypted { bond, .. } => judge_encryption(bonds, bond),
+                #[cfg(feature = "bringup")]
+                GattConnectionEvent::PairingFailed(error) => {
+                    crate::bringup::note(format_args!("second: pairing failed {:?}", error));
+                    Trust::Open
+                }
+                GattConnectionEvent::BondLost => {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("second: bond lost"));
+                    Trust::Refused
+                }
                 GattConnectionEvent::Gatt { event } => {
                     if let GattEvent::Write(write) = &event {
-                        if write.handle() == server.link.to_second.handle {
+                        if granted && write.handle() == server.link.to_second.handle {
                             write.with_data(|_, bytes| link.deliver(bytes));
+                            listening.signal(());
+                            #[cfg(feature = "bringup")]
+                            if !core::mem::replace(&mut heard, true) {
+                                crate::bringup::note(format_args!("second: first bytes in"));
+                            }
                         }
                     }
                     if let Ok(reply) = event.accept() {
                         reply.send().await;
                     }
+                    Trust::Open
                 }
-                _ => {}
+                _ => Trust::Open,
+            };
+            match trust {
+                Trust::Granted => {
+                    granted = true;
+                    trusted.signal(());
+                }
+                Trust::Refused => return,
+                Trust::Open => {}
             }
         }
     };
     let send = async {
+        // A board that does not get there in time is dropped.
+        if embassy_time::with_timeout(LINK_SECURITY_TIMEOUT, trusted.wait()).await.is_err() {
+            return;
+        }
+        listening.wait().await;
         let mut buf = [0u8; LINK_CHUNK];
+        #[cfg(feature = "bringup")]
+        let mut said = true;
         loop {
             let len = link.outgoing(&mut buf).await;
             // Fails while the first half has not subscribed yet; the bytes
             // are lost then and the firmware repeats its state.
             if let Ok(chunk) = Vec::from_slice(&buf[..len]) {
-                let _ = server.link.to_first.notify(&connection, &chunk, true).await;
+                let _sent = server.link.to_first.notify(&connection, &chunk, true).await;
+                #[cfg(feature = "bringup")]
+                if _sent.is_ok() != said {
+                    said = _sent.is_ok();
+                    crate::bringup::note(format_args!("second: sending {:?}", _sent));
+                }
             }
         }
     };
     select(receive, send).await;
+    connection.raw().disconnect();
+    restore_partner(stack, bonds);
     Ok(())
 }
 
@@ -358,10 +493,17 @@ async fn reach_second_half<'d>(
     stack: &Stack<'_, SoftdeviceController<'d>, DefaultPacketPool>,
     central: &mut Central<'_, SoftdeviceController<'d>, DefaultPacketPool>,
     found: &Found,
+    bonds: &RefCell<Bonds<'_>>,
     link: &LinkQueues,
 ) -> Result<(), ()> {
     found.0.reset();
-    let second = {
+    restore_partner(stack, bonds);
+    let partner = bonds.borrow().partner().map(|partner| partner.identity.addr);
+    let second = if let Some(partner) = partner {
+        // The halves use fixed addresses, so the other half is known by
+        // its own; whether a board there really is it shows below.
+        partner
+    } else {
         let mut scanner = Scanner::new(central);
         let listen = ScanConfig {
             active: false,
@@ -408,6 +550,56 @@ async fn reach_second_half<'d>(
         }
     };
     mark(23);
+    // Encrypt, with the keys of the other half or by pairing with a board
+    // that is to become it, before a byte of the link moves.
+    let _ = connection.set_bondable(partner.is_none());
+    let secure = async {
+        // With the other half's keys in the stack it encrypts with them,
+        // and says "bond lost" before it would pair anew. Without them it
+        // would pair with whoever is there: make sure of them first.
+        if partner.is_some() && !connection.is_bonded_peer() {
+            return Err(());
+        }
+        connection.request_security().map_err(|_| ())?;
+        loop {
+            let trust = match connection.next().await {
+                ConnectionEvent::Disconnected { reason } => {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("first: gone {:?}", reason));
+                    let _ = reason;
+                    Trust::Refused
+                }
+                ConnectionEvent::PairingFailed(error) => {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("first: pairing failed {:?}", error));
+                    let _ = error;
+                    Trust::Refused
+                }
+                ConnectionEvent::BondLost => {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("first: bond lost"));
+                    Trust::Refused
+                }
+                ConnectionEvent::PairingComplete { bond, .. } => judge_pairing(bonds, bond),
+                // On this side the event does not say which keys were
+                // used; see above for why they were the other half's.
+                ConnectionEvent::Encrypted { .. } if partner.is_some() => Trust::Granted,
+                _ => Trust::Open,
+            };
+            match trust {
+                Trust::Granted => return Ok(()),
+                Trust::Refused => return Err(()),
+                Trust::Open => {}
+            }
+        }
+    };
+    if !matches!(embassy_time::with_timeout(LINK_SECURITY_TIMEOUT, secure).await, Ok(Ok(()))) {
+        mark(31);
+        connection.disconnect();
+        restore_partner(stack, bonds);
+        return Err(());
+    }
+    mark(15);
     let client = GattClient::<_, DefaultPacketPool, 4>::new(stack, &connection).await.map_err(|_| mark(29))?;
     mark(24);
     let exchange = async {
@@ -422,26 +614,49 @@ async fn reach_second_half<'d>(
         mark(26);
         let send = async {
             let mut buf = [0u8; LINK_CHUNK];
+            #[cfg(feature = "bringup")]
+            let mut wrote = false;
             loop {
                 let len = link.outgoing(&mut buf).await;
-                if client.write_characteristic_without_response(&to_second, &buf[..len]).await.is_err() {
+                if let Err(_error) = client.write_characteristic_without_response(&to_second, &buf[..len]).await {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("first: send {:?}", _error));
                     return;
+                }
+                #[cfg(feature = "bringup")]
+                if !core::mem::replace(&mut wrote, true) {
+                    crate::bringup::note(format_args!("first: first bytes out"));
                 }
             }
         };
         let receive = async {
+            #[cfg(feature = "bringup")]
+            let mut heard = false;
             loop {
                 link.deliver(incoming.next().await.as_ref());
+                #[cfg(feature = "bringup")]
+                if !core::mem::replace(&mut heard, true) {
+                    crate::bringup::note(format_args!("first: first bytes in"));
+                }
             }
         };
-        let gone = async { while !matches!(connection.next().await, ConnectionEvent::Disconnected { .. }) {} };
+        // A pairing now could only be an attempt to swap the keys.
+        let gone = async {
+            while !matches!(
+                connection.next().await,
+                ConnectionEvent::Disconnected { .. } | ConnectionEvent::PairingComplete { .. }
+            ) {}
+        };
         select3(send, receive, gone).await;
         Ok::<(), ()>(())
     };
-    match select(client.task(), exchange).await {
+    let result = match select(client.task(), exchange).await {
         Either::First(_) => Err(()),
         Either::Second(result) => result,
-    }
+    };
+    connection.disconnect();
+    restore_partner(stack, bonds);
+    result
 }
 
 async fn advertise<'values, 'server>(
@@ -479,7 +694,7 @@ async fn advertise<'values, 'server>(
 async fn handle_events(
     stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
-    bonds: &mut Bonds<'_>,
+    bonds: &RefCell<Bonds<'_>>,
 ) {
     loop {
         match connection.next().await {
@@ -496,6 +711,7 @@ async fn handle_events(
             GattConnectionEvent::PairingComplete { bond: Some(bond), .. } => {
                 // One profile for now: the new host takes the place of the
                 // previous one, in the stack and in flash.
+                let mut bonds = bonds.borrow_mut();
                 if let Some(previous) = &bonds.profiles()[0] {
                     if !previous.identity.match_identity(&bond.identity) {
                         let _ = stack.remove_bond_information(previous.identity);
