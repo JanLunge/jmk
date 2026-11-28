@@ -308,7 +308,7 @@ async fn serve_host<'values>(
     reports.clear();
     CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
     select3(
-        handle_events(stack, &connection, bonds),
+        handle_events(stack, server, &connection, bonds),
         send_reports(server, &connection, reports),
         report_battery(server, &connection),
     )
@@ -695,6 +695,7 @@ async fn advertise<'values, 'server>(
 /// Answer the host until it disconnects, and keep the bond of a pairing.
 async fn handle_events(
     stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
+    server: &Server<'_>,
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
     bonds: &RefCell<Bonds<'_>>,
 ) {
@@ -725,8 +726,14 @@ async fn handle_events(
             }
             GattConnectionEvent::Gatt { event } => {
                 // Reads and writes are served from the attribute table.
-                // Nothing acts on a written value yet (lock-key LEDs,
-                // suspend).
+                // The lock keys' state is passed on to the indicator
+                // lights; a suspend through the control point is not acted
+                // on.
+                if let GattEvent::Write(write) = &event {
+                    if write.handle() == server.hid.keyboard_output.handle {
+                        write.with_data(|_, bytes| bytes.first().copied().map(jmk_embassy::usb::set_locks));
+                    }
+                }
                 if let Ok(reply) = event.accept() {
                     reply.send().await;
                 }

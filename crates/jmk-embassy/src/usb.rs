@@ -100,6 +100,12 @@ pub fn locks() -> u8 {
     LOCKS.load(Ordering::Relaxed)
 }
 
+/// The lock keys as a computer reported them over another transport than
+/// USB (Bluetooth): the newest report counts, from wherever it came.
+pub fn set_locks(locks: u8) {
+    LOCKS.store(locks, Ordering::Relaxed);
+}
+
 struct BusState;
 
 impl Handler for BusState {

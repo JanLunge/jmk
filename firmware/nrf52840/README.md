@@ -58,8 +58,7 @@ tried and what is still open.
   is kept running for USB at all times, and the DC/DC converters are off.
   Expect a battery to last days, not months.
 - The configurator channel over Bluetooth, boot protocol over Bluetooth,
-  the lock keys over Bluetooth (a caps lock light
-  only follows a computer on USB), passkey pairing.
+  passkey pairing.
 - Flashing from the command line: `jmk flash` writes to the drive that
   appears on the keyboard's USB port, as it does for an RP2040, but has
   not been tried with this bootloader yet.
@@ -259,7 +258,8 @@ as the bus is down, and that kept everything else from running
 tight loop, which made the driver panic (`block_on` in `src/flash.rs`).
 
 Still open: steps 8, 12, 13, 16, 18, a cable in 17, the other operating
-systems in step 10, and `jmk flash`.
+systems in step 10, `jmk flash`, and lock-key lights following a computer
+connected by Bluetooth.
 
 ## The checks
 
