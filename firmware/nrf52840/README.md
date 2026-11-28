@@ -54,9 +54,13 @@ tried and what is still open.
   There is also no way to delete the bond other than pairing again.
 - Battery measurement. `src/battery.rs` is the one place the level comes
   from; it returns 100 % until measuring is configurable per board.
-- Power saving. The matrix is scanned every millisecond, the 32 MHz crystal
-  is kept running for USB at all times, and the DC/DC converters are off.
-  Expect a battery to last days, not months.
+- Power saving while awake. The matrix is scanned every millisecond, the
+  32 MHz crystal is kept running for USB at all times, and the DC/DC
+  converters are off. The keyboard does switch itself off when idle (see
+  "Sleep" below), so a battery lasts as long as it is not typed on for days.
+- Sleep for matrices read both ways, for keys that read high when pressed,
+  and for wiring that idles its driven lines high: such keyboards stay awake
+  (`WakePlan` in `jmk-device`).
 - The configurator channel over Bluetooth, boot protocol over Bluetooth,
   passkey pairing.
 - Flashing from the command line: `jmk flash` writes to the drive that
@@ -171,6 +175,20 @@ configuration takes about 36 such slots, a factory reset about 72, and the
 firmware waits in place for them. That is why the watchdog allows 10 s
 where the RP2040 port allows 3 s.
 
+## Sleep
+
+After 15 minutes without a key, with every key released and no USB power,
+the chip switches off (System OFF, a few µA). The wiring decides how it
+wakes: the lines the matrix drives are held low, and the lines it reads get
+a pull-up and wake the chip when one is pulled low, so any key wakes it.
+Waking is a restart, which takes a moment: the key that woke it types only
+if it is still held once the board runs, and a Bluetooth host reconnects
+within about 2 s. Knobs do not wake it.
+
+`--features sleep-soon` shortens the wait to 20 s and sleeps on USB too, to
+try this without waiting; the board then also leaves the computer's USB
+list while it sleeps.
+
 ## Low-frequency clock
 
 A build-time choice, in `Cargo.toml` and `mod lfclk` in `src/main.rs`:
@@ -241,6 +259,7 @@ On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
 | 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
 | 15 | macOS shows 100 %. |
 | 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. Main half swapped: encrypted again within 2 s with the stored keys, the roles kept over a restart; a change of main half holds the link for 2.0 s. |
+| 19 | `sleep-soon` build, one-key matrix on P0.02/P0.03: off 20 s after the last key, still off an hour later; bridging the key woke it and keys typed over Bluetooth again. Battery current untried. |
 
 The nice!nano clone (SoftDevice S140 6.1.1 before) starts and answers the
 same way; flashing either board through `Reboot { bootloader: true }` and
@@ -320,3 +339,6 @@ press of reset) before starting.
     with and without a Bluetooth host connected.
 18. **Crystal build.** `--features lfxo` on a board that has the 32.768 kHz
     crystal.
+19. **Sleep.** With the `sleep-soon` build the board switches off 20 s after
+    the last key; any key wakes it and the Bluetooth host reconnects. On a
+    battery, measure the current while off: it should be a few µA.

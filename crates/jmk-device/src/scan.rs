@@ -1,5 +1,6 @@
 //! Debounced key scanning for the wiring described by a [`HardwareConfig`].
 
+use heapless::Vec;
 use jmk_proto::{DiodeDirection, EncoderConfig, HardwareConfig, MatrixConfig, Pin, ScanConfig, MAX_ENCODERS, MAX_KEYS};
 
 use crate::pins::{Pins, Pull};
@@ -66,6 +67,11 @@ impl Scanner {
         for (state, encoder) in self.encoders.iter_mut().zip(&hardware.encoders) {
             state.last = read_encoder(encoder, pins);
         }
+    }
+
+    /// Some key is down, as far as the debounced state goes.
+    pub fn any_pressed(&self) -> bool {
+        self.pressed.iter().any(|pressed| *pressed)
     }
 
     /// Scan once. Must be called every millisecond; debounce time counts scans.
@@ -218,4 +224,84 @@ pub fn idle_pins(hardware: &HardwareConfig, more: &[MatrixConfig], pins: &mut im
 
 fn read_encoder(encoder: &EncoderConfig, pins: &mut impl Pins) -> u8 {
     (pins.read(encoder.a) as u8) << 1 | pins.read(encoder.b) as u8
+}
+
+/// How to set the pins before the chip switches off, so that a key press
+/// wakes it: pins to hold low, and pins to watch for going low or high. A
+/// pin the chip cannot watch is not listed; a port whose chip watches all of
+/// them treats the plan as complete.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WakePlan {
+    pub drive_low: Vec<Pin, 64>,
+    pub wake_low: Vec<Pin, 64>,
+    pub wake_high: Vec<Pin, 64>,
+}
+
+/// The pins that make any key wake the chip, or `None` where one state of
+/// the pins cannot catch every key: a matrix read both ways (a switch's
+/// diode points one way or the other), keys that read closed at rest, and
+/// sensors that get their power through the matrix lines. Knobs do not
+/// wake it: they can rest on either level.
+pub fn wake_plan(hardware: &HardwareConfig, more: &[MatrixConfig], scan: &ScanConfig) -> Option<WakePlan> {
+    if !scan.inverted.is_empty() || scan.drive_idle_high {
+        return None;
+    }
+    let mut plan = WakePlan::default();
+    let mut any = false;
+    for part in hardware.wiring(more) {
+        // A held line is driven the whole time, the scan pulls one at a
+        // time; the read lines have pull-ups as during the scan.
+        let (held, watched_low, watched_high): (&[Pin], &[Pin], &[Pin]) = match part {
+            MatrixConfig::None => continue,
+            MatrixConfig::Direct { pins, active_high: false } => (&[], pins, &[]),
+            MatrixConfig::Direct { pins, active_high: true } => (&[], &[], pins),
+            MatrixConfig::Matrix { rows, cols, diodes: DiodeDirection::Col2Row } => (rows, cols, &[]),
+            MatrixConfig::Matrix { rows, cols, diodes: DiodeDirection::Row2Col } => (cols, rows, &[]),
+            MatrixConfig::Matrix { diodes: DiodeDirection::Both, .. } => return None,
+        };
+        any = true;
+        for (list, pins) in [(&mut plan.drive_low, held), (&mut plan.wake_low, watched_low), (&mut plan.wake_high, watched_high)] {
+            for pin in pins {
+                if !list.contains(pin) {
+                    list.push(*pin).ok()?;
+                }
+            }
+        }
+    }
+    any.then_some(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jmk_proto::DiodeDirection::*;
+
+    fn matrix(rows: &[Pin], cols: &[Pin], diodes: DiodeDirection) -> HardwareConfig {
+        let matrix = MatrixConfig::Matrix { rows: rows.iter().copied().collect(), cols: cols.iter().copied().collect(), diodes };
+        HardwareConfig { matrix, ..Default::default() }
+    }
+
+    #[test]
+    fn a_matrix_holds_the_driven_lines_low_and_watches_the_others() {
+        let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Col2Row), &[], &ScanConfig::default()).unwrap();
+        assert_eq!((&plan.drive_low[..], &plan.wake_low[..], &plan.wake_high[..]), (&[1, 2][..], &[3, 4, 5][..], &[][..]));
+        let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Row2Col), &[], &ScanConfig::default()).unwrap();
+        assert_eq!((&plan.drive_low[..], &plan.wake_low[..]), (&[3, 4, 5][..], &[1, 2][..]));
+    }
+
+    #[test]
+    fn keys_on_pins_of_their_own_are_watched_for_their_pressed_level() {
+        let more = [MatrixConfig::Direct { pins: [8, 9].into_iter().collect(), active_high: true }];
+        let plan = wake_plan(&matrix(&[1], &[3], Col2Row), &more, &ScanConfig::default()).unwrap();
+        assert_eq!((&plan.wake_low[..], &plan.wake_high[..]), (&[3][..], &[8, 9][..]));
+    }
+
+    #[test]
+    fn no_plan_where_one_state_of_the_pins_misses_keys() {
+        let usual = ScanConfig::default();
+        assert_eq!(wake_plan(&matrix(&[1], &[3], Both), &[], &usual), None);
+        let sensors = ScanConfig { inverted: [0].into_iter().collect(), ..Default::default() };
+        assert_eq!(wake_plan(&matrix(&[1], &[3], Col2Row), &[], &sensors), None);
+        assert_eq!(wake_plan(&HardwareConfig::default(), &[], &usual), None, "no keys, nothing to wake by");
+    }
 }

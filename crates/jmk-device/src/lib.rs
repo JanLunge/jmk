@@ -20,4 +20,5 @@ pub use config::Config;
 pub use device::{Board, Device};
 pub use link::Link;
 pub use pins::{Pins, Pull};
+pub use scan::WakePlan;
 pub use storage::{Storage, STORAGE_SIZE};

@@ -17,6 +17,7 @@ mod bringup;
 mod flash;
 mod link;
 mod pins;
+mod power;
 
 use embassy_executor::Spawner;
 use embassy_futures::join::join5;
@@ -169,6 +170,7 @@ async fn main(_spawner: Spawner) {
         },
         || jmk_embassy::usb::listening() || ble::connected(),
         reboot,
+        Some(jmk_embassy::run::Sleep { after_ms: power::SLEEP_AFTER_MS, allowed: power::may_sleep, enter: power::sleep }),
     );
     let usb = async {
         #[cfg(feature = "bringup")]

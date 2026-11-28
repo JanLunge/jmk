@@ -94,6 +94,8 @@ pub struct Device<'a, P, F> {
     peer_watch: bool,
     /// Since when the other half is not heard.
     peer_lost: Option<Millis>,
+    /// When a key last went down or up, on this half or the other one.
+    active_at: Millis,
 }
 
 impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
@@ -138,7 +140,24 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer: Peer::new(),
             peer_watch: false,
             peer_lost: None,
+            active_at: 0,
         }
+    }
+
+    /// How long no key has gone down or up, on this half or the other one.
+    pub fn idle_ms(&self) -> Millis {
+        self.now.saturating_sub(self.active_at)
+    }
+
+    /// No key of this board is down.
+    pub fn keys_released(&self) -> bool {
+        !self.scanner.any_pressed()
+    }
+
+    /// How to set the pins so that a key wakes the chip from sleep, if the
+    /// wiring allows it; see [`WakePlan`](crate::WakePlan).
+    pub fn wake_plan(&self) -> Option<crate::WakePlan> {
+        crate::scan::wake_plan(&self.config.hardware, &self.config.more_wiring, &self.config.scan)
     }
 
     /// The configuration in force, e.g. for the port to set up the split link.
@@ -168,7 +187,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// `link` leads to the other half; pass `&mut ()` if there is none.
     pub fn poll(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, mut event: impl FnMut(Event)) {
         self.now = now;
-        let Self { scanner, config, engine, pins, watch_keys, reported_layers, split, lights, leading, digest, peer_watch, .. } = self;
+        let Self { scanner, config, engine, pins, watch_keys, reported_layers, split, lights, leading, digest, peer_watch, active_at, .. } = self;
         let (stored_digest, force) = (self.stored_digest, self.force);
         let (host, uid) = (self.host, self.board.uid);
         // What the indicator lights go by; on the half that does not type,
@@ -200,6 +219,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                         return;
                     }
                     let pos = pos as u16;
+                    *active_at = now;
                     if pressed {
                         lights.key_pressed(&config.lighting, pos);
                     }

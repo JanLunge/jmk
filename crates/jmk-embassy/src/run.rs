@@ -5,12 +5,24 @@ use embassy_futures::yield_now;
 use embassy_time::{Duration, Instant, Ticker};
 use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
-use jmk_device::{Device, Link, Pins};
+use jmk_core::Millis;
+use jmk_device::{Device, Link, Pins, WakePlan};
 use jmk_proto::frame::{self, Assembler};
 use jmk_proto::{DeviceMessage, Error, Request, Response};
 
 use crate::queue::ConfigQueues;
 use crate::wiring::Wiring;
+
+/// When a port may switch the chip off to save its battery.
+pub struct Sleep {
+    /// After this long without a key going down or up on either half.
+    pub after_ms: Millis,
+    /// Whether it may now, e.g. not while it gets power over USB.
+    pub allowed: fn() -> bool,
+    /// Set the pins as the plan says and switch off; a key wakes the chip
+    /// with a reset. Not called for wiring that cannot wake it.
+    pub enter: fn(&WakePlan) -> !,
+}
 
 /// Run the keyboard forever.
 ///
@@ -19,7 +31,8 @@ use crate::wiring::Wiring;
 /// the board. Saving to flash blocks one pass for a few hundred
 /// milliseconds; the timeout must allow for that. `reboot` gets true for the
 /// bootloader. `host` says whether a computer is listening right now; of two
-/// connected halves the one with a computer types.
+/// connected halves the one with a computer types. With `sleep` the chip
+/// switches off when idle.
 ///
 /// The port's tasks for the cable and the lights must run next to this one
 /// in the same `join`, and follow `wiring` as described there.
@@ -32,6 +45,7 @@ pub async fn run<P: Pins, F: NorFlash>(
     mut feed_watchdog: impl FnMut(),
     host: impl Fn() -> bool,
     reboot: fn(bool) -> !,
+    sleep: Option<Sleep>,
 ) -> ! {
     let send = |message: &DeviceMessage| {
         // If the configurator is not reading, messages are dropped and it
@@ -63,6 +77,13 @@ pub async fn run<P: Pins, F: NorFlash>(
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
                         reboot(bootloader);
+                    }
+                }
+                if let Some(sleep) = &sleep {
+                    if device.idle_ms() >= sleep.after_ms && device.keys_released() && (sleep.allowed)() {
+                        if let Some(plan) = device.wake_plan() {
+                            (sleep.enter)(&plan);
+                        }
                     }
                 }
             }

@@ -36,6 +36,9 @@ lfxo = []
 # bootloader starts the firmware there.
 behind-s140-6 = []
 behind-s140-7 = []
+# Switch off after 20 s without a key, even on USB power, to try sleeping
+# and waking on a desk. Not for a keyboard in use.
+sleep-soon = []
 # Bring-up on new hardware: progress in the Bluetooth name, and back to the
 # bootloader after a while without USB. See src/bringup.rs.
 bringup = []
