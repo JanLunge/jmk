@@ -14,6 +14,8 @@ export interface DemoHalf {
   link?: { tx: Pin; rx: Pin }
   /** A chain of RGB lights soldered to a pin. */
   lights?: { pin: Pin; count: number }
+  /** The controller has a radio, as an nRF52840 has: the halves need no cable and run on a battery. */
+  radio?: boolean
 }
 
 export interface Demo {
@@ -52,6 +54,9 @@ function splitHalf(label: string, mirrored: boolean): DemoHalf {
   })
   return { label, wiring: { switches: grid.wires, encoders: [] }, keys, link: { tx: 0, rx: 1 } }
 }
+
+/** The same half on a controller with a radio and a battery instead of a cable. */
+const wireless = ({ link: _, ...half }: DemoHalf): DemoHalf => ({ ...half, radio: true })
 
 export const DEMOS: Demo[] = [
   {
@@ -107,5 +112,11 @@ export const DEMOS: Demo[] = [
     name: 'Split keyboard',
     blurb: 'Two halves of seventeen keys joined by a cable. Each half has its own controller. Split support is experimental.',
     halves: [splitHalf('Left half', false), splitHalf('Right half', true)],
+  },
+  {
+    id: 'wireless',
+    name: 'Wireless split',
+    blurb: 'The same two halves without a cable: each has a controller with a radio and a battery, and they talk by Bluetooth.',
+    halves: [wireless(splitHalf('Left half', false)), wireless(splitHalf('Right half', true))],
   },
 ]

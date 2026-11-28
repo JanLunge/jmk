@@ -8,14 +8,16 @@
 //! # The link between halves
 //!
 //! The halves exchange the same bytes as over a cable, through a service
-//! with one characteristic per direction. The half that holds the keymap's
-//! first positions is the one hosts pair with. It looks for a board that
+//! with one characteristic per direction. The main half, chosen in the
+//! configuration, is the one hosts pair with. It looks for a board that
 //! advertises the link service and connects to it. The other half
-//! advertises that service and nothing else over the radio.
+//! advertises that service and nothing else over the radio. Swapping the
+//! roles keeps the keys the halves share; hosts pair with the new main
+//! half anew, as it is another radio to them.
 //!
 //! The halves pair on first contact, without a code, and keep each other's
 //! keys in flash. From then on the link is encrypted with those keys, the
-//! first half connects to that one board only, and the second half serves
+//! main half connects to that one board only, and the other half serves
 //! that one board only: a board that cannot prove it holds the keys, or
 //! that asks to pair anew, is dropped. The moment of the first pairing is
 //! the weak spot, as with any pairing without a code: whoever answers
@@ -69,14 +71,14 @@ pub fn connected() -> bool {
 pub enum Link {
     /// No such link is configured.
     None,
-    /// Holds the keymap's first positions: connects to the other half.
-    First,
-    /// Waits for the first half to connect.
-    Second,
+    /// Serves hosts and connects to the other half.
+    Main,
+    /// Waits for the main half to connect.
+    Other,
 }
 
-/// Read by the task that serves hosts or the first half, and by the one
-/// that connects to the second half.
+/// Read by the task that serves hosts or the main half, and by the one
+/// that connects to the other half.
 static LINK: Watch<CriticalSectionRawMutex, Link, 2> = Watch::new();
 
 /// Take up this part in the link from now on.
@@ -87,8 +89,8 @@ pub fn set_link(link: Link) {
 /// The link service and its characteristics ("JMK" and a number, then
 /// random digits), as they go over the air: lowest byte first.
 const LINK_SERVICE: [u8; 16] = 0x4a4d4b01_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
-const LINK_TO_SECOND: [u8; 16] = 0x4a4d4b02_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
-const LINK_TO_FIRST: [u8; 16] = 0x4a4d4b03_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
+const LINK_TO_OTHER: [u8; 16] = 0x4a4d4b02_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
+const LINK_TO_MAIN: [u8; 16] = 0x4a4d4b03_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
 /// Bytes per packet: what fits without negotiating a larger one.
 const LINK_CHUNK: usize = 20;
 
@@ -138,10 +140,10 @@ struct HidService {
 /// ends means nothing.
 #[gatt_service(uuid = Uuid::new_long(LINK_SERVICE))]
 struct LinkService {
-    #[characteristic(uuid = Uuid::new_long(LINK_TO_SECOND), write_without_response, permissions(encrypted))]
-    to_second: Vec<u8, LINK_CHUNK>,
-    #[characteristic(uuid = Uuid::new_long(LINK_TO_FIRST), notify, permissions(encrypted))]
-    to_first: Vec<u8, LINK_CHUNK>,
+    #[characteristic(uuid = Uuid::new_long(LINK_TO_OTHER), write_without_response, permissions(encrypted))]
+    to_other: Vec<u8, LINK_CHUNK>,
+    #[characteristic(uuid = Uuid::new_long(LINK_TO_MAIN), notify, permissions(encrypted))]
+    to_main: Vec<u8, LINK_CHUNK>,
 }
 
 #[gatt_service(uuid = service::BATTERY)]
@@ -166,7 +168,7 @@ fn mark(_point: u8) {
     crate::bringup::reached(_point);
 }
 
-/// Hears the second half advertising while the first half scans.
+/// Hears the other half advertising while the main half scans.
 struct Found(Signal<NoopRawMutex, Address>);
 
 impl EventHandler for Found {
@@ -240,8 +242,8 @@ pub async fn run(
             Timer::after(Duration::from_secs(1)).await;
         }
     };
-    // What this board is to others: a keyboard to a host, or the second
-    // half to the first.
+    // What this board is to others: a keyboard to a host, or the other
+    // half to the main one.
     let near = async {
         loop {
             let part = near_link.try_get();
@@ -255,8 +257,8 @@ pub async fn run(
             }
             let serve = async {
                 loop {
-                    if part == Some(Link::Second) {
-                        if serve_first_half(&stack, &mut peripheral, &server, bonds, link).await.is_err() {
+                    if part == Some(Link::Other) {
+                        if serve_main_half(&stack, &mut peripheral, &server, bonds, link).await.is_err() {
                             Timer::after(Duration::from_secs(1)).await;
                         }
                     } else {
@@ -267,16 +269,16 @@ pub async fn run(
             select(serve, near_link.changed()).await;
         }
     };
-    // The first half's connection to the second.
+    // The main half's connection to the other.
     let far = async {
         loop {
-            let as_first = far_link.try_get() == Some(Link::First);
+            let as_main = far_link.try_get() == Some(Link::Main);
             let reach = async {
-                if !as_first {
+                if !as_main {
                     core::future::pending::<()>().await;
                 }
                 loop {
-                    let _ = reach_second_half(&stack, &mut central, &found, bonds, link).await;
+                    let _ = reach_other_half(&stack, &mut central, &found, bonds, link).await;
                     Timer::after(Duration::from_millis(500)).await;
                 }
             };
@@ -352,7 +354,7 @@ fn restore_partner(stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool
     }
 }
 
-/// As the second half: judge a link that became encrypted. There the
+/// As the other half: judge a link that became encrypted. There the
 /// event names the keys of an earlier pairing that were used.
 fn judge_encryption(bonds: &RefCell<Bonds<'_>>, bond: Option<BondInformation>) -> Trust {
     #[cfg(feature = "bringup")]
@@ -370,9 +372,9 @@ fn judge_encryption(bonds: &RefCell<Bonds<'_>>, bond: Option<BondInformation>) -
     }
 }
 
-/// As the second half: advertise the link service and move the link's
-/// bytes for as long as the first half stays connected.
-async fn serve_first_half<'values>(
+/// As the other half: advertise the link service and move the link's
+/// bytes for as long as the main half stays connected.
+async fn serve_main_half<'values>(
     stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &Server<'values>,
@@ -397,12 +399,12 @@ async fn serve_first_half<'values>(
         .map_err(|_| ())?;
     let connection = advertiser.accept().await.map_err(|_| ())?.with_attribute_server(server).map_err(|_| ())?;
     #[cfg(feature = "bringup")]
-    crate::bringup::note(format_args!("second: first half {:?}", connection.raw().peer_address()));
+    crate::bringup::note(format_args!("other: main half {:?}", connection.raw().peer_address()));
     // Keys are only handed out while there is no other half yet.
     let _ = connection.raw().set_bondable(bonds.borrow().partner().is_none());
     let trusted = Signal::<NoopRawMutex, ()>::new();
     // The stack remembers a bonded peer's subscription from its last
-    // connection, so sending could start before the first half, maybe
+    // connection, so sending could start before the main half, maybe
     // just restarted, has set itself up; it then never did, and the link
     // dropped. It writes only once it has subscribed: wait for that.
     let listening = Signal::<NoopRawMutex, ()>::new();
@@ -414,7 +416,7 @@ async fn serve_first_half<'values>(
             let trust = match connection.next().await {
                 GattConnectionEvent::Disconnected { reason } => {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("second: gone {:?}", reason));
+                    crate::bringup::note(format_args!("other: gone {:?}", reason));
                     let _ = reason;
                     return;
                 }
@@ -422,22 +424,22 @@ async fn serve_first_half<'values>(
                 GattConnectionEvent::Encrypted { bond, .. } => judge_encryption(bonds, bond),
                 #[cfg(feature = "bringup")]
                 GattConnectionEvent::PairingFailed(error) => {
-                    crate::bringup::note(format_args!("second: pairing failed {:?}", error));
+                    crate::bringup::note(format_args!("other: pairing failed {:?}", error));
                     Trust::Open
                 }
                 GattConnectionEvent::BondLost => {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("second: bond lost"));
+                    crate::bringup::note(format_args!("other: bond lost"));
                     Trust::Refused
                 }
                 GattConnectionEvent::Gatt { event } => {
                     if let GattEvent::Write(write) = &event {
-                        if granted && write.handle() == server.link.to_second.handle {
+                        if granted && write.handle() == server.link.to_other.handle {
                             write.with_data(|_, bytes| link.deliver(bytes));
                             listening.signal(());
                             #[cfg(feature = "bringup")]
                             if !core::mem::replace(&mut heard, true) {
-                                crate::bringup::note(format_args!("second: first bytes in"));
+                                crate::bringup::note(format_args!("other: first bytes in"));
                             }
                         }
                     }
@@ -469,14 +471,14 @@ async fn serve_first_half<'values>(
         let mut said = true;
         loop {
             let len = link.outgoing(&mut buf).await;
-            // Fails while the first half has not subscribed yet; the bytes
+            // Fails while the main half has not subscribed yet; the bytes
             // are lost then and the firmware repeats its state.
             if let Ok(chunk) = Vec::from_slice(&buf[..len]) {
-                let _sent = server.link.to_first.notify(&connection, &chunk, true).await;
+                let _sent = server.link.to_main.notify(&connection, &chunk, true).await;
                 #[cfg(feature = "bringup")]
                 if _sent.is_ok() != said {
                     said = _sent.is_ok();
-                    crate::bringup::note(format_args!("second: sending {:?}", _sent));
+                    crate::bringup::note(format_args!("other: sending {:?}", _sent));
                 }
             }
         }
@@ -487,9 +489,9 @@ async fn serve_first_half<'values>(
     Ok(())
 }
 
-/// As the first half: find the second half, connect, and move the link's
+/// As the main half: find the other half, connect, and move the link's
 /// bytes until the connection ends.
-async fn reach_second_half<'d>(
+async fn reach_other_half<'d>(
     stack: &Stack<'_, SoftdeviceController<'d>, DefaultPacketPool>,
     central: &mut Central<'_, SoftdeviceController<'d>, DefaultPacketPool>,
     found: &Found,
@@ -499,7 +501,7 @@ async fn reach_second_half<'d>(
     found.0.reset();
     restore_partner(stack, bonds);
     let partner = bonds.borrow().partner().map(|partner| partner.identity.addr);
-    let second = if let Some(partner) = partner {
+    let other = if let Some(partner) = partner {
         // The halves use fixed addresses, so the other half is known by
         // its own; whether a board there really is it shows below.
         partner
@@ -516,12 +518,12 @@ async fn reach_second_half<'d>(
             crate::bringup::note(format_args!("scan: {:?}", _error));
         })?;
         mark(21);
-        let second = found.0.wait().await;
+        let other = found.0.wait().await;
         mark(22);
-        second
+        other
     };
     let config = ConnectConfig {
-        scan_config: ScanConfig { filter_accept_list: &[second], ..Default::default() },
+        scan_config: ScanConfig { filter_accept_list: &[other], ..Default::default() },
         // As often as Bluetooth allows: a key press waits for the next
         // connection event.
         connect_params: RequestedConnParams {
@@ -543,7 +545,7 @@ async fn reach_second_half<'d>(
                 attempts += 1;
                 if attempts == 10 {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("connect to {:?}: {:?}", second, _error));
+                    crate::bringup::note(format_args!("connect to {:?}: {:?}", other, _error));
                     return Err(());
                 }
             }
@@ -565,19 +567,19 @@ async fn reach_second_half<'d>(
             let trust = match connection.next().await {
                 ConnectionEvent::Disconnected { reason } => {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("first: gone {:?}", reason));
+                    crate::bringup::note(format_args!("main: gone {:?}", reason));
                     let _ = reason;
                     Trust::Refused
                 }
                 ConnectionEvent::PairingFailed(error) => {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("first: pairing failed {:?}", error));
+                    crate::bringup::note(format_args!("main: pairing failed {:?}", error));
                     let _ = error;
                     Trust::Refused
                 }
                 ConnectionEvent::BondLost => {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("first: bond lost"));
+                    crate::bringup::note(format_args!("main: bond lost"));
                     Trust::Refused
                 }
                 ConnectionEvent::PairingComplete { bond, .. } => judge_pairing(bonds, bond),
@@ -606,11 +608,11 @@ async fn reach_second_half<'d>(
         let services = client.services_by_uuid(&Uuid::new_long(LINK_SERVICE)).await.map_err(|_| ())?;
         let service = services.first().ok_or(())?;
         mark(25);
-        let to_second: Characteristic<[u8]> =
-            client.characteristic_by_uuid(service, &Uuid::new_long(LINK_TO_SECOND)).await.map_err(|_| ())?;
-        let to_first: Characteristic<[u8]> =
-            client.characteristic_by_uuid(service, &Uuid::new_long(LINK_TO_FIRST)).await.map_err(|_| ())?;
-        let mut incoming = client.subscribe(&to_first, false).await.map_err(|_| mark(30))?;
+        let to_other: Characteristic<[u8]> =
+            client.characteristic_by_uuid(service, &Uuid::new_long(LINK_TO_OTHER)).await.map_err(|_| ())?;
+        let to_main: Characteristic<[u8]> =
+            client.characteristic_by_uuid(service, &Uuid::new_long(LINK_TO_MAIN)).await.map_err(|_| ())?;
+        let mut incoming = client.subscribe(&to_main, false).await.map_err(|_| mark(30))?;
         mark(26);
         let send = async {
             let mut buf = [0u8; LINK_CHUNK];
@@ -618,14 +620,14 @@ async fn reach_second_half<'d>(
             let mut wrote = false;
             loop {
                 let len = link.outgoing(&mut buf).await;
-                if let Err(_error) = client.write_characteristic_without_response(&to_second, &buf[..len]).await {
+                if let Err(_error) = client.write_characteristic_without_response(&to_other, &buf[..len]).await {
                     #[cfg(feature = "bringup")]
-                    crate::bringup::note(format_args!("first: send {:?}", _error));
+                    crate::bringup::note(format_args!("main: send {:?}", _error));
                     return;
                 }
                 #[cfg(feature = "bringup")]
                 if !core::mem::replace(&mut wrote, true) {
-                    crate::bringup::note(format_args!("first: first bytes out"));
+                    crate::bringup::note(format_args!("main: first bytes out"));
                 }
             }
         };
@@ -636,7 +638,7 @@ async fn reach_second_half<'d>(
                 link.deliver(incoming.next().await.as_ref());
                 #[cfg(feature = "bringup")]
                 if !core::mem::replace(&mut heard, true) {
-                    crate::bringup::note(format_args!("first: first bytes in"));
+                    crate::bringup::note(format_args!("main: first bytes in"));
                 }
             }
         };

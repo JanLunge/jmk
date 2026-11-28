@@ -8,7 +8,7 @@ import { historyOf, redo, startHistory, undo } from '../lib/history'
 import { legend } from '../lib/keycodes'
 import { hasKey } from '../lib/layout'
 import { LIMITS } from '../lib/protocol'
-import { knobPositions, needsRestart, refresh, restart, role, setMeta, type Session } from '../lib/session'
+import { knobPositions, needsRestart, radioLink, refresh, restart, role, setMeta, type Session } from '../lib/session'
 import BehaviorsTab from './BehaviorsTab.vue'
 import HardwareTab from './HardwareTab.vue'
 import KeymapTab from './KeymapTab.vue'
@@ -207,13 +207,15 @@ async function keep(which: 'this' | 'other') {
   toast('Both halves hold the same keymap now')
 }
 
+/** How the half without USB is reached. */
+const across = computed(() => (radioLink(props.session.hardware) ? 'by Bluetooth' : 'through the cable'))
 /** One line on how the two halves are joined and which of them types. */
 const joined = computed(() => {
   const { split } = props.session
   const mine = sideOf(props.session)
   if (split.connected) {
     if (partnerOpen.value && cabled(props.session, partner.value!)) return `the ${split.leading ? mine : other.value} half types for both`
-    return `${mine} half on USB · ${other.value} half through the cable`
+    return `${mine} half on USB · ${other.value} half ${across.value}`
   }
   return partnerOpen.value ? 'halves apart · each types its own keys' : `the ${other.value} half is away`
 })
@@ -232,7 +234,7 @@ const facts = computed(() => {
   const { split, info } = props.session
   const mine = sideOf(props.session)
   const typing = (side: string) => (!split.connected ? ' · types its own keys' : (split.leading ? mine : other.value) === side ? ' · types for both' : '')
-  const where = (side: string) => (side === mine || partnerOpen.value ? 'on USB' : split.connected ? 'through the cable' : 'away')
+  const where = (side: string) => (side === mine || partnerOpen.value ? 'on USB' : split.connected ? across.value : 'away')
   const describe = (side: string) => (where(side) === 'away' ? 'away' : where(side) + typing(side))
   const keymap =
     `revision ${split.revision}` +

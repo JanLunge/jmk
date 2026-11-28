@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 /// 2 added the layer events and [`Request::HoldLow`]; 3 added lighting; 4 layer colours;
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
-/// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`].
-pub const PROTOCOL_VERSION: u16 = 16;
+/// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
+/// 17 [`LinkConfig::Ble`] with a main half.
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
@@ -134,8 +135,15 @@ pub struct EncoderConfig {
 pub enum LinkConfig {
     /// Serial cable, each side's `tx` wired to the other's `rx`.
     Uart { tx: Pin, rx: Pin },
-    /// Bluetooth between the halves (chips with a radio only).
-    Ble,
+    /// Bluetooth between the halves (chips with a radio only). The main half
+    /// is the one computers connect to over Bluetooth, and it connects to
+    /// the other half; exactly one of the two has `main` set. Which half
+    /// holds the first positions has nothing to do with it.
+    ///
+    /// Up to protocol 16 this kind carried nothing. No firmware accepted it
+    /// then and no configurator sent it, so nothing stored or sent before
+    /// can hold the old form.
+    Ble { main: bool },
     /// Serial over a single wire that joins the same kind of pin on both
     /// halves. The halves take turns: nobody holds the wire high, so two
     /// talking at once cannot harm each other.

@@ -40,6 +40,8 @@ export const isUsualScan = (scan: ScanConfig) => !scan.inverted.length && !scan.
 export const SCAN_PROTOCOL = 15
 /** Firmware that passes requests on to the other half over the cable. */
 export const PEER_PROTOCOL = 16
+/** Firmware whose halves can talk by Bluetooth, with a main half to choose. */
+export const RADIO_PROTOCOL = 17
 let nextChannel = 1
 
 export class KeyboardError extends Error {}

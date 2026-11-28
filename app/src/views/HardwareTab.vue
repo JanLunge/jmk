@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
-import { attempt, toast } from '../lib/app'
+import { attempt, partnerOf, toast } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
@@ -11,10 +11,29 @@ import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../li
 import { SCAN_PROTOCOL } from '../lib/client'
 import { switchCount, wiringParts } from '../lib/definition'
 import { MAX_SETTLE_US, NO_SCAN, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, linkPins, refresh, role, setHardware, splitOffset, type Session } from '../lib/session'
+import { addKey, linkPins, radioLink, refresh, role, setHardware, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { VirtualTransport } from '../lib/transport'
 
 const props = defineProps<{ session: Session }>()
+
+// --- The halves of a Bluetooth split --------------------------------------------
+/** This half talks to the other one by Bluetooth: whether it is the main half. */
+const radio = computed(() => radioLink(props.session.hardware))
+/** The other half, open in the app through its own USB cable or through this half. */
+const partner = computed(() => partnerOf(props.session))
+const swapping = ref(false)
+async function swapMain() {
+  const far = partner.value
+  if (!far) return
+  // The half on USB changes last: the other may be reached only through it.
+  const [near, other] = props.session.transport.kind === 'cable' ? [far, props.session] : [props.session, far]
+  swapping.value = true
+  await attempt(async () => {
+    await swapMainHalf(near, other)
+    toast(`${radioLink(props.session.hardware)?.main ? 'This' : 'The other'} half is the main one now. Pair your computers with it.`)
+  })
+  swapping.value = false
+}
 
 const info = props.session.info
 const hardware = computed(() => props.session.hardware)
@@ -213,6 +232,32 @@ async function updateFirmware() {
           <input type="range" min="1" max="30" :value="hardware.debounce_ms" data-test="debounce" @change="change({ debounce_ms: Number(($event.target as HTMLInputElement).value) })" />
         </label>
         <p class="muted small">Raise this if one press sometimes types a letter twice.</p>
+      </div>
+
+      <div v-if="radio" class="card col" data-test="radio-link">
+        <h2>Between the halves: Bluetooth</h2>
+        <p data-test="radio-role">
+          <template v-if="radio.main">
+            This half is the main one. Computers connect to it by Bluetooth, and the other half's keys reach them
+            through it.
+          </template>
+          <template v-else>
+            The other half is the main one. Computers connect to it by Bluetooth, and this half's keys reach them
+            through it.
+          </template>
+        </p>
+        <div v-if="partner && session.split.connected" class="row wrap">
+          <button class="btn small" :disabled="swapping" data-test="swap-main" @click="swapMain">
+            {{ swapping ? 'Swapping…' : radio.main ? 'Make the other half the main one' : 'Make this half the main one' }}
+          </button>
+        </div>
+        <p v-else class="muted small" data-test="swap-needs-both">
+          To swap them, both halves have to be on and talking to each other.
+        </p>
+        <p class="muted small">
+          Computers pair with the main half only, so after a swap pair them with the new main half. Each half keeps
+          its own pairings, for when you swap back.
+        </p>
       </div>
 
       <div v-if="canTuneScan && hardware.matrix !== 'None'" class="card col" data-test="sensor-keys">

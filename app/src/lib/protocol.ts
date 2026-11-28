@@ -58,8 +58,12 @@ export interface EncoderConfig {
   steps_per_detent: number
 }
 
-/** `Wire` is a cable with one data wire, on which the halves take turns. */
-export type LinkConfig = { Uart: { tx: Pin; rx: Pin } } | 'Ble' | { Wire: { pin: Pin } }
+/**
+ * `Wire` is a cable with one data wire, on which the halves take turns.
+ * `Ble` is no cable: the halves talk by Bluetooth, and the `main` one is
+ * the half computers connect to over Bluetooth.
+ */
+export type LinkConfig = { Uart: { tx: Pin; rx: Pin } } | { Ble: { main: boolean } } | { Wire: { pin: Pin } }
 /** `offset` is where this half's positions start in the keymap: 0 for the first half. */
 export type SplitConfig = 'None' | { Half: { link: LinkConfig; offset: number } }
 

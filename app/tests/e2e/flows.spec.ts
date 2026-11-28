@@ -1199,3 +1199,49 @@ test('linux: a keyboard the system keeps the app from is let in with one click',
   await page.click('[data-test=linux-allow]')
   await expect(notice).toHaveCount(0)
 })
+
+test('wireless split: the halves join by Bluetooth, the main half is chosen in the setup and swapped later', async ({ page }) => {
+  await page.goto('/')
+  await pickDemo(page, 'wireless')
+  await plugInNew(page)
+  // Two new boards with a radio need no cable search: they are joined by Bluetooth right away.
+  const heading = page.locator('[data-test=keys-heading]')
+  await expect(heading).toHaveText('Press any key under your left hand.', { timeout: 20_000 })
+  await expect(page.locator('[data-test=split-searching]')).toHaveCount(0)
+  await page.waitForTimeout(750)
+  await tap(page, 0)
+  // The main half is the left one unless chosen otherwise; here the right one is.
+  const main = page.locator('[data-test=toggle-main]')
+  await expect(main).toHaveText('Main half: left half')
+  await main.click()
+  await expect(main).toHaveText('Main half: right half')
+  await openShape(page)
+  await expect(page.locator('[data-test=radio-linked]')).toContainText('Computers connect to the main half by Bluetooth')
+  await expect(page.locator('[data-test=main-other]')).toBeChecked()
+  await page.click('[data-test=back]')
+
+  const count = await virtualKeys(page).count()
+  for (let key = 1; key < count; key++) await tap(page, key)
+  await expect(page.locator('[data-test=count]')).toContainText(`${count} keys`)
+  await page.click('[data-test=next]')
+  await skipArranging(page)
+  await expect(splitStatus(page)).toHaveAttribute('title', /types for both/, { timeout: 10_000 })
+  await giveLetters(page)
+
+  await page.click('[data-test=nav-hardware]')
+  const role = page.locator('[data-test=radio-role]')
+  await expect(role).toContainText('The other half is the main one')
+  // Swapped, and saved on both halves.
+  await page.click('[data-test=swap-main]')
+  await expect(toast(page, 'This half is the main one now')).toBeVisible({ timeout: 15_000 })
+  await expect(role).toContainText('This half is the main one')
+  await expect(page.locator('[data-test=save]')).toHaveText('Saved')
+
+  // With the left half's USB out it runs on its battery, and its keys still
+  // arrive, through the right half, once the halves have found each other again.
+  await page.click('[data-test=usb-0]')
+  await expect(splitStatus(page)).toHaveAttribute('title', /right half on USB · left half by Bluetooth/, { timeout: 15_000 })
+  await tap(page, 0)
+  await tap(page, 17)
+  await expect(typed(page)).toHaveText('ar')
+})

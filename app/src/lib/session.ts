@@ -4,7 +4,7 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, RADIO_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -73,6 +73,8 @@ export interface Session {
   usedLayer: Map<number, number>
   /** The cable pins found for this half by looking for the wires (see cable.ts). */
   cable?: { tx: Pin; rx: Pin }
+  /** The halves are to talk by Bluetooth, as chosen in this setup; and whether this one is the main half. */
+  radio?: { main: boolean }
   /** The cable setting the firmware started with; before protocol 9 a change needs a restart. */
   bootLink: string
   /** When the keyboard last reported a key going down or up (performance.now()). */
@@ -231,9 +233,37 @@ const NO_SPLIT: SplitStatus = { connected: false, remote_positions: 0, leading: 
  */
 export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undefined {
   const split = hardware.split
-  if (split === 'None' || split.Half.link === 'Ble') return undefined
+  if (split === 'None' || 'Ble' in split.Half.link) return undefined
   if ('Wire' in split.Half.link) return { tx: split.Half.link.Wire.pin, rx: split.Half.link.Wire.pin }
   return split.Half.link.Uart
+}
+
+/** A half set up to talk to the other one by Bluetooth: whether it is the main half. */
+export function radioLink(hardware: HardwareConfig): { main: boolean } | undefined {
+  const split = hardware.split
+  return split !== 'None' && 'Ble' in split.Half.link ? split.Half.link.Ble : undefined
+}
+
+/** The board can talk to another half by Bluetooth: an nRF52840, or a virtual board with a radio. */
+export const hasRadio = (session: Session) =>
+  session.info.protocol >= RADIO_PROTOCOL && (session.info.mcu === 'Nrf52840' || !!session.demo?.radio)
+
+/**
+ * Make the other half of a Bluetooth split the main one, the half computers
+ * connect to, and save both. `near` is the half on USB; `far` may be
+ * reached through it. The far half goes first: changing which half is main
+ * ends the link, and the firmware waits a moment before it does, so that
+ * the far half can still be saved over it.
+ */
+export async function swapMainHalf(near: Session, far: Session): Promise<void> {
+  const nearRole = radioLink(near.hardware)
+  const farRole = radioLink(far.hardware)
+  if (!nearRole || !farRole || nearRole.main === farRole.main) throw new Error('These are not the two halves of a Bluetooth split.')
+  for (const half of [far, near]) {
+    const split = half.hardware.split as { Half: { link: LinkConfig; offset: number } }
+    await setHardware(half, { ...half.hardware, split: { Half: { ...split.Half, link: { Ble: { main: !radioLink(half.hardware)!.main } } } } })
+    await save(half)
+  }
 }
 
 /** The link setting for cable pins, as [`linkPins`] gives them. */

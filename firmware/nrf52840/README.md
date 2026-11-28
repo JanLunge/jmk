@@ -26,14 +26,18 @@ tried and what is still open.
   everything is released on the one being left.
 - Wired split: the same serial link as on the RP2040, on any two free pins
   (UARTE0, 115200 baud).
-- Split over Bluetooth (`LinkConfig::Ble`); see "The link between halves"
-  in `src/ble.rs`. The half with the keymap's first positions (offset 0)
-  is the one hosts pair with, and it connects to the other half; the other
-  half advertises the link and does not show up as a keyboard. The halves
-  pair on first contact, keep each other's keys in the bond region, and
-  from then on talk only to each other, encrypted. Switching the split off
-  in the configuration forgets the other half; both halves have to do that
-  before they pair with a different board.
+- Split over Bluetooth (`LinkConfig::Ble { main }`); see "The link between
+  halves" in `src/ble.rs`. The main half, set in the configuration and
+  independent of which half holds the first keys, is the one hosts pair
+  with, and it connects to the other half; the other half advertises the
+  link and does not show up as a keyboard. The halves pair on first
+  contact, keep each other's keys in the bond region, and from then on
+  talk only to each other, encrypted. Switching the split off forgets the
+  other half; both halves have to do that before they pair with a
+  different board. A change of main half waits 2 s before it ends the link
+  (`src/link.rs`), so the configurator can save the far half over it first;
+  swapping the main half needs no new pairing between the halves, but
+  hosts pair with the new main half.
 - A watchdog (10 s) that resets the chip if the main loop stops.
 
 ## What is not implemented
@@ -237,7 +241,7 @@ On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
 | 11 | After a restart of the keyboard the Mac reconnects within 2 s. Host side untried. |
 | 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
 | 15 | macOS shows 100 %. |
-| 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. |
+| 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. Main half swapped: encrypted again within 2 s with the stored keys, the roles kept over a restart; a change of main half holds the link for 2.0 s. |
 
 The nice!nano clone (SoftDevice S140 6.1.1 before) starts and answers the
 same way; flashing either board through `Reboot { bootloader: true }` and

@@ -174,6 +174,11 @@ export class VirtualTransport implements Transport {
     bridge({ op: 'connect', a: a.id, b: b.id, wires })
   }
 
+  /** Give two halves a radio each, in range of each other, instead of a cable. */
+  static connectRadio(a: VirtualTransport, b: VirtualTransport) {
+    bridge({ op: 'connect', a: a.id, b: b.id, radio: true })
+  }
+
   async send(report: number[]): Promise<void> {
     if (this.unplugged || this.replaced) throw new Error('The keyboard is unplugged.')
     bridge({ op: 'send', id: this.id, report })

@@ -6,6 +6,7 @@
 //! followed while the keyboard runs.
 
 use embassy_futures::select::{select, Either};
+use embassy_time::{Duration, Timer};
 use embassy_nrf::buffered_uarte::{self, BufferedUarte};
 use embassy_nrf::gpio::AnyPin;
 use embassy_nrf::peripherals::{PPI_CH0, PPI_CH1, PPI_GROUP0, TIMER1, UARTE0};
@@ -20,10 +21,14 @@ bind_interrupts!(struct Irqs {
 
 const _: () = assert!(BAUD == 115_200);
 
+/// See `run`: long enough for a reply, a save (half a second while the
+/// radio is busy) and its reply to cross the link.
+const ROLE_CHANGE_GRACE: Duration = Duration::from_secs(2);
+
 pub fn supported(link: &LinkConfig) -> bool {
     match link {
         // Whether the pins exist and are free is checked with all others.
-        LinkConfig::Uart { .. } | LinkConfig::Ble => true,
+        LinkConfig::Uart { .. } | LinkConfig::Ble { .. } => true,
         // This chip's UART cannot send and listen on one pin.
         LinkConfig::Wire { .. } => false,
     }
@@ -38,8 +43,8 @@ pub async fn run(wiring: &Wiring, queues: &Queues) -> ! {
     loop {
         // Without a cable the radio carries the link; `ble` moves the bytes.
         crate::ble::set_link(match link {
-            Some(LinkConfig::Ble) if wiring.first_half() => crate::ble::Link::First,
-            Some(LinkConfig::Ble) => crate::ble::Link::Second,
+            Some(LinkConfig::Ble { main: true }) => crate::ble::Link::Main,
+            Some(LinkConfig::Ble { main: false }) => crate::ble::Link::Other,
             _ => crate::ble::Link::None,
         });
         let cable = async {
@@ -54,7 +59,15 @@ pub async fn run(wiring: &Wiring, queues: &Queues) -> ! {
         // Ends with a new setting. The UART is dropped with `cable`, and
         // that disconnects its pins.
         if let Either::Second(next) = select(cable, wiring.link()).await {
+            let new_role = matches!((link, next), (Some(LinkConfig::Ble { .. }), Some(LinkConfig::Ble { .. })));
             link = next;
+            if new_role {
+                // Only which half is the main one changed. That ends the
+                // connection, so the configurator gets a moment to save
+                // the change over it first: swapping the halves changes
+                // the far one first, through this link.
+                Timer::after(ROLE_CHANGE_GRACE).await;
+            }
         }
     }
 }

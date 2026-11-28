@@ -67,7 +67,7 @@ pub fn supported(link: &LinkConfig) -> bool {
             (UART0_TX.contains(tx) && UART0_RX.contains(rx)) || (UART1_TX.contains(tx) && UART1_RX.contains(rx))
         }
         LinkConfig::Wire { pin } => (*pin as usize) < WIRE_PINS,
-        LinkConfig::Ble => false,
+        LinkConfig::Ble { .. } => false,
     }
 }
 
