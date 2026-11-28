@@ -236,8 +236,9 @@ impl<D: Driver<'static>> Keyboard<D> {
             let mut buf = [0u8; 1];
             loop {
                 // Lock-key LED state, for the indicator lights.
-                if reader.read(&mut buf).await.is_ok() {
-                    LOCKS.store(buf[0], Ordering::Relaxed);
+                match reader.read(&mut buf).await {
+                    Ok(_) => LOCKS.store(buf[0], Ordering::Relaxed),
+                    Err(_) => reader.ready().await,
                 }
             }
         };
@@ -268,10 +269,16 @@ impl<D: Driver<'static>> ConfigChannel<D> {
         let receive = async {
             let mut buf = [0u8; REPORT_SIZE];
             loop {
-                if let Ok(len) = reader.read(&mut buf).await {
-                    let mut report = [0u8; REPORT_SIZE];
-                    report[..len].copy_from_slice(&buf[..len]);
-                    queues.from_host.send(report).await;
+                match reader.read(&mut buf).await {
+                    Ok(len) => {
+                        let mut report = [0u8; REPORT_SIZE];
+                        report[..len].copy_from_slice(&buf[..len]);
+                        queues.from_host.send(report).await;
+                    }
+                    // Some drivers (nRF) fail a read at once while the bus
+                    // is down instead of waiting. Retrying right away would
+                    // keep everything else from running, USB included.
+                    Err(_) => reader.ready().await,
                 }
             }
         };

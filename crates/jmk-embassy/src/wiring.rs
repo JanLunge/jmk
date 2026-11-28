@@ -8,16 +8,19 @@
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
-use jmk_proto::{LinkConfig, Pin};
+use core::cell::Cell;
+
+use jmk_proto::{LinkConfig, Pin, SplitConfig};
 
 pub struct Wiring {
     link: Signal<NoopRawMutex, Option<LinkConfig>>,
+    first_half: Cell<bool>,
     light: Signal<NoopRawMutex, Option<Pin>>,
 }
 
 impl Wiring {
     pub const fn new() -> Self {
-        Self { link: Signal::new(), light: Signal::new() }
+        Self { link: Signal::new(), light: Signal::new(), first_half: Cell::new(true) }
     }
 
     /// The cable between the halves as it is configured from now on. The
@@ -31,8 +34,16 @@ impl Wiring {
         self.light.wait().await
     }
 
-    pub(crate) fn set_link(&self, link: Option<LinkConfig>) {
-        self.link.signal(link);
+    /// Whether this board holds the keymap's first positions. Valid once
+    /// [`Wiring::link`] returned, and for a link without a cable it decides
+    /// which half calls the other.
+    pub fn first_half(&self) -> bool {
+        self.first_half.get()
+    }
+
+    pub(crate) fn set_split(&self, split: &SplitConfig) {
+        self.first_half.set(split.offset() == 0);
+        self.link.signal(split.link());
     }
 
     pub(crate) fn set_light(&self, pin: Option<Pin>) {

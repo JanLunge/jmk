@@ -13,8 +13,8 @@ cargo run -q -p jmk-uf2 -- rp2040 \
 (cd firmware/rp2350 && cargo build --release --no-default-features --features rp235xb && cargo build --release)
 cargo run -q -p jmk-uf2 -- rp2350 \
     firmware/rp2350/target/thumbv8m.main-none-eabihf/release/jmk-rp2350 target/jmk-rp2350.uf2
-# Builds only: no nRF52840 board has run this firmware yet.
-(cd firmware/nrf52840 && cargo build --release)
+# The bring-up variant is built too, so that it keeps compiling.
+(cd firmware/nrf52840 && cargo build --release --features bringup && cargo build --release)
 cargo run -q -p jmk-uf2 -- nrf52840 \
     firmware/nrf52840/target/thumbv7em-none-eabihf/release/jmk-nrf52840 target/jmk-nrf52840.uf2
 

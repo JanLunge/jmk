@@ -1,9 +1,10 @@
 # JMK on the nRF52840
 
-**Nothing in this crate has run on hardware.** It compiles and links, and it
-is written against the sources of the libraries and the bootloader it relies
-on, but no nRF52840 board was available. Treat every feature below as
-unverified until the checklist at the end has been worked through.
+Runs on a Seeed XIAO nRF52840 Sense (Adafruit bootloader 0.6.1 as shipped)
+and on a nice!nano clone (bootloader 0.6.0): USB, the configurator channel,
+saving, typing over Bluetooth to a Mac, and two boards as the halves of a
+split linked over Bluetooth. "Checked on hardware" below says what has been
+tried and what is still open.
 
 ## What is implemented
 
@@ -25,11 +26,18 @@ unverified until the checklist at the end has been worked through.
   everything is released on the one being left.
 - Wired split: the same serial link as on the RP2040, on any two free pins
   (UARTE0, 115200 baud).
+- Split over Bluetooth (`LinkConfig::Ble`), a first version that is **not
+  secure yet**: see "The link between halves" in `src/ble.rs`. The half
+  with the keymap's first positions (offset 0) is the one hosts pair with
+  and connects to the other half; the other half advertises the link and
+  does not show up as a keyboard over Bluetooth. The link is neither
+  paired nor encrypted, and the first half takes the first board it hears.
 - A watchdog (10 s) that resets the chip if the main loop stops.
 
 ## What is not implemented
 
-- Split halves over Bluetooth. `LinkConfig::Ble` is refused.
+- Pairing and encryption between the halves of a Bluetooth split, and
+  remembering which board is the other half.
 - More than one bonded host, and choosing between hosts. The bond table in
   flash has a slot per profile (`PROFILES` in `src/bonds.rs`), but there is
   one profile.
@@ -193,7 +201,60 @@ The Nordic SoftDevice Controller and MPSL libraries that get linked in are
 closed source and have their own licence (see the `nrf-sdc` and `nrf-mpsl`
 crates).
 
-## Unverified until tested on hardware
+## Bringing up a new board
+
+`cargo build --release --features bringup` is for a first start without a
+debugger (`src/bringup.rs`). It writes what happens to the flash page at
+`0xE9000`: the points of the start-up it passed, a panic's message, a hard
+fault, and, after six seconds without a computer configuring it over USB,
+the processor's state and the stack of the code that was running. After a
+panic, a fault or such a hang it restarts into the UF2 bootloader, whose
+`CURRENT.UF2` contains that page; the record ends up on the computer
+without pressing reset. A watchdog reset cannot do this: it clears the
+register that asks for the bootloader.
+
+This build also types over Bluetooth whenever a Bluetooth host is
+connected, even with USB plugged in, so that Bluetooth can be tried on a
+board powered from the computer.
+
+## Checked on hardware
+
+On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
+
+| Step | Result |
+| --- | --- |
+| 1, 2 | Starts from the UF2 file at `0x1000`, the SoftDevice (S140 7.3.0) overwritten; stays up. |
+| 3 | Answers as `Nrf52840` with usable pins `0x0000_FFFF_FFFB_FFFC`. |
+| 4 | One-key matrix on P0.02 and P0.03 types over USB. Port 1 pins and P0.09/P0.10 untried. |
+| 5 | Save 460 ms, factory reset 920 ms, both while advertising; back after a restart. |
+| 6 | Bootloader drive appears 3 s after the request and stays. |
+| 7 | Configuration kept across a firmware update. |
+| 9 | Advertises as "JMK Keyboard". |
+| 10 | macOS only: pairs without a code, lists a keyboard, keys arrive. Media keys untried. |
+| 11 | After a restart of the keyboard the Mac reconnects within 2 s. Host side untried. |
+| 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
+| 15 | macOS shows 100 %. |
+| 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. |
+
+The nice!nano clone (SoftDevice S140 6.1.1 before) starts and answers the
+same way; flashing either board through `Reboot { bootloader: true }` and
+the drive takes about a second.
+
+Open question from these tests: after several restarts of the keyboard the
+Mac stopped reconnecting by itself, with and without a split configured,
+while a connection started from the Mac still worked at once. Not yet known
+whether that is macOS backing off or a fault here.
+
+Two faults stopped the first start, both fixed: the loops reading from USB
+retried at once when a read failed, which on this chip it does for as long
+as the bus is down, and that kept everything else from running
+(`crates/jmk-embassy/src/usb.rs`); and saving polled the flash driver in a
+tight loop, which made the driver panic (`block_on` in `src/flash.rs`).
+
+Still open: steps 8, 12, 13, 16, 18, a cable in 17, the other operating
+systems in step 10, and `jmk flash`.
+
+## The checks
 
 In the order to test. Keep a second way into the bootloader at hand (double
 press of reset) before starting.

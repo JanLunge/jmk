@@ -15,9 +15,11 @@ embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executo
 embassy-nrf = { version = "0.11", features = ["nrf52840", "time-driver-rtc1", "nfc-pins-as-gpio", "unstable-pac"] }
 embassy-time = "0.5"
 embassy-futures = "0.1"
-nrf-sdc = { version = "0.4", default-features = false, features = ["nrf52840", "peripheral"] }
+embassy-sync = "0.8"
+heapless = "0.9"
+nrf-sdc = { version = "0.4", default-features = false, features = ["nrf52840", "peripheral", "central"] }
 nrf-mpsl = { version = "0.4", default-features = false, features = ["nrf52840", "critical-section-impl"] }
-trouble-host = { version = "0.8", default-features = false, features = ["peripheral", "gatt", "derive", "security", "default-packet-pool"] }
+trouble-host = { version = "0.8", default-features = false, features = ["peripheral", "central", "scan", "gatt", "derive", "security", "default-packet-pool"] }
 cortex-m-rt = { version = "0.7", features = ["set-vtor"] }
 panic-halt = "1"
 static_cell = "2"
@@ -29,6 +31,9 @@ embedded-storage = "0.3"
 # internal RC oscillator. Only for boards that have the crystal; see
 # `mod lfclk` in src/main.rs.
 lfxo = []
+# Bring-up on new hardware: progress in the Bluetooth name, and back to the
+# bootloader after a while without USB. See src/bringup.rs.
+bringup = []
 
 [profile.release]
 opt-level = "s"

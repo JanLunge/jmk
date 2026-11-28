@@ -5,13 +5,15 @@
 //! in common in `jmk-embassy`. This crate connects them to the chip: GPIO by
 //! number, flash, USB, the radio and the clocks.
 //!
-//! Nothing here has run on hardware yet; README.md lists what to test.
+//! README.md lists what has been checked on hardware and what has not.
 #![no_std]
 #![no_main]
 
 mod battery;
 mod ble;
 mod bonds;
+#[cfg(feature = "bringup")]
+mod bringup;
 mod flash;
 mod link;
 mod pins;
@@ -32,6 +34,7 @@ use jmk_embassy::usb::Usb;
 use jmk_proto::Mcu;
 use nrf_mpsl::{MultiprotocolServiceLayer, SessionMem};
 use nrf_sdc::SoftdeviceController;
+#[cfg(not(feature = "bringup"))]
 use panic_halt as _;
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -56,10 +59,9 @@ const APP_PRIORITY: Priority = Priority::P2;
 const PACKET_SIZE: u16 = 72;
 const PACKET_COUNT: u8 = 3;
 /// Memory for the Bluetooth controller, which refuses to start with too
-/// little. The size macros in its header (sdc.h) give about 2.1 KiB for one
-/// advertising set and one peripheral link with these buffers; the rest is
-/// margin, since the exact need cannot be checked without running it.
-const CONTROLLER_MEMORY: usize = 6144;
+/// little. 6 KiB was enough for one advertising set and one peripheral
+/// link; scanning and a central link came on top, sized with margin.
+const CONTROLLER_MEMORY: usize = 16384;
 
 static CONFIG: ConstStaticCell<Config> = ConstStaticCell::new(Config::new());
 static STORAGE_BUF: ConstStaticCell<[u8; 16 * 1024]> = ConstStaticCell::new([0; 16 * 1024]);
@@ -76,6 +78,10 @@ impl<'a> RoutedOutput<'a> {
     fn route(&mut self) -> &'a HidQueues {
         let queues = |over_usb| if over_usb { self.usb } else { self.ble };
         let over_usb = jmk_embassy::usb::configured();
+        // For trying Bluetooth on a board that gets its power from the
+        // computer's USB port.
+        #[cfg(feature = "bringup")]
+        let over_usb = over_usb && !ble::connected();
         if over_usb != self.over_usb {
             // Keys held on the transport being left would stay down there.
             let mut left = queues(self.over_usb);
@@ -102,7 +108,11 @@ async fn main(_spawner: Spawner) {
     let mut chip = ChipConfig::default();
     chip.time_interrupt_priority = APP_PRIORITY;
     chip.lfclk_source = lfclk::CHIP_SOURCE;
+    #[cfg(feature = "bringup")]
+    bringup::started();
     let p = embassy_nrf::init(chip);
+    #[cfg(feature = "bringup")]
+    bringup::reached(8);
     interrupt::USBD.set_priority(APP_PRIORITY);
     interrupt::RNG.set_priority(APP_PRIORITY);
     interrupt::UARTE0.set_priority(APP_PRIORITY);
@@ -118,6 +128,8 @@ async fn main(_spawner: Spawner) {
         MultiprotocolServiceLayer::with_timeslots(mpsl_peripherals, Irqs, lfclk::config(), SESSION.init(SessionMem::new()))
             .unwrap(),
     );
+    #[cfg(feature = "bringup")]
+    bringup::reached(9);
     static FLASH: StaticCell<flash::Flash> = StaticCell::new();
     let flash: &'static flash::Flash = FLASH.init(flash::Flash::new(mpsl, p.NVMC));
 
@@ -130,6 +142,8 @@ async fn main(_spawner: Spawner) {
     let board = Board { mcu: Mcu::Nrf52840, firmware: jmk_proto::FIRMWARE_VERSION, uid: device_id() };
     let mut device = Device::new(board, pins::NrfPins::new(), storage, CONFIG.take());
     let wiring = jmk_embassy::wiring::Wiring::new();
+    #[cfg(feature = "bringup")]
+    bringup::reached(10);
 
     // Saving erases flash in 10 ms time slots between radio events, 36 of
     // them for a save and 72 for a factory reset. With a connection that
@@ -143,18 +157,38 @@ async fn main(_spawner: Spawner) {
         &link_queues,
         &config_queues,
         &wiring,
-        || watchdog.iter_mut().for_each(WatchdogHandle::pet),
+        || {
+            #[cfg(feature = "bringup")]
+            {
+                bringup::reached(11);
+                if bringup::PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 20 {
+                    bringup::reached(12);
+                }
+            }
+            watchdog.iter_mut().for_each(WatchdogHandle::pet)
+        },
         || jmk_embassy::usb::listening() || ble::connected(),
         reboot,
     );
     let usb = async {
+        #[cfg(feature = "bringup")]
+        bringup::reached(0);
         // USB needs the crystal oscillator, which the radio scheduler
         // otherwise only runs around radio events. The request cannot fail:
         // it is the only one. Dropping the guard would release the crystal.
         let _crystal = mpsl.request_hfclk().await;
+        #[cfg(feature = "bringup")]
+        bringup::reached(if _crystal.is_ok() { 1 } else { 2 });
         let _ = nrf_mpsl::Hfclk::wait().await;
+        #[cfg(feature = "bringup")]
+        bringup::reached(3);
         let driver = Driver::new(p.USBD, Irqs, HardwareVbusDetect::new(Irqs));
-        Usb::new(driver).run(&usb_reports, &config_queues).await;
+        #[cfg(feature = "bringup")]
+        bringup::reached(5);
+        let usb = Usb::new(driver);
+        #[cfg(feature = "bringup")]
+        bringup::reached(6);
+        usb.run(&usb_reports, &config_queues).await;
     };
     let bluetooth = async {
         let controller_peripherals = nrf_sdc::Peripherals::new(
@@ -163,8 +197,12 @@ async fn main(_spawner: Spawner) {
         );
         let mut rng = rng::Rng::new(p.RNG, Irqs);
         let mut memory = nrf_sdc::Mem::<CONTROLLER_MEMORY>::new();
+        #[cfg(feature = "bringup")]
+        bringup::reached(16);
         if let Ok(controller) = controller(controller_peripherals, &mut rng, mpsl, &mut memory) {
-            ble::run(controller, bluetooth_address(), bonds::Bonds::load(flash), &ble_reports).await;
+            #[cfg(feature = "bringup")]
+            bringup::reached(17);
+            ble::run(controller, bluetooth_address(), bonds::Bonds::load(flash), &ble_reports, &link_queues).await;
         }
         // Without Bluetooth the keyboard still works over USB.
         core::future::pending::<()>().await;
@@ -206,7 +244,8 @@ mod lfclk {
     }
 }
 
-/// The Bluetooth controller for one connection as a peripheral.
+/// The Bluetooth controller: one connection as a peripheral, to a host or
+/// to the first half of a split, and one as a central, to the second half.
 fn controller<'d>(
     peripherals: nrf_sdc::Peripherals<'d>,
     rng: &'d mut rng::Rng<'static, embassy_nrf::mode::Async>,
@@ -216,6 +255,9 @@ fn controller<'d>(
     nrf_sdc::Builder::new()?
         .support_adv()
         .support_peripheral()
+        .support_scan()
+        .support_central()
+        .central_count(1)?
         // Resolving lists, so that a bonded host using private addresses is
         // recognised; the host stack syncs them whenever a bond is added.
         .support_le_privacy()

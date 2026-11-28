@@ -1,22 +1,44 @@
-//! Bluetooth LE: the keyboard as a HID-over-GATT peripheral.
+//! Bluetooth LE: the keyboard as a HID-over-GATT peripheral, and the link
+//! between the halves of a split without a cable.
 //!
 //! One host connects at a time. The keyboard advertises whenever it has no
 //! connection; any host may pair then, and the newest pairing replaces the
 //! stored bond.
+//!
+//! # The link between halves
+//!
+//! The halves exchange the same bytes as over a cable, through a service
+//! with one characteristic per direction. The half that holds the keymap's
+//! first positions is the one hosts pair with. It looks for a board that
+//! advertises the link service and connects to it. The other half
+//! advertises that service and nothing else over the radio.
+//!
+//! Not done yet, and needed before this is fit for use: the first half
+//! takes the first board it hears advertising the service, and the link is
+//! neither paired nor encrypted, so key presses of the second half can be
+//! read off the air and a foreign board can pose as one.
 
-use embassy_futures::join::join;
+use embassy_futures::join::join3;
 use embassy_futures::select::{select, select3, Either};
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::signal::Signal;
+use embassy_sync::watch::Watch;
 use embassy_time::{Duration, Timer};
+use heapless::Vec;
+use jmk_embassy::link::Queues as LinkQueues;
 use jmk_embassy::queue::HidQueues;
+use nrf_sdc::SoftdeviceController;
 use jmk_embassy::usb::{report_map, MANUFACTURER, PID, PRODUCT, REPORT_MAP_SIZE, VID};
 use trouble_host::prelude::*;
 
 use crate::battery;
 use crate::bonds::Bonds;
 
-const CONNECTIONS_MAX: usize = 1;
-/// Signalling, attribute protocol and security manager, with one to spare.
-const L2CAP_CHANNELS_MAX: usize = 4;
+/// A host, and the other half of a split.
+const CONNECTIONS_MAX: usize = 2;
+/// Signalling, attribute protocol and security manager for each
+/// connection, with one to spare.
+const L2CAP_CHANNELS_MAX: usize = 7;
 /// The stored bond plus the one a new pairing adds before the old is dropped.
 const BONDS_MAX: usize = crate::bonds::PROFILES + 1;
 
@@ -31,6 +53,34 @@ static CONNECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 pub fn connected() -> bool {
     CONNECTED.load(core::sync::atomic::Ordering::Relaxed)
 }
+
+/// The part this board has in a link over the radio.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// No such link is configured.
+    None,
+    /// Holds the keymap's first positions: connects to the other half.
+    First,
+    /// Waits for the first half to connect.
+    Second,
+}
+
+/// Read by the task that serves hosts or the first half, and by the one
+/// that connects to the second half.
+static LINK: Watch<CriticalSectionRawMutex, Link, 2> = Watch::new();
+
+/// Take up this part in the link from now on.
+pub fn set_link(link: Link) {
+    LINK.sender().send(link);
+}
+
+/// The link service and its characteristics ("JMK" and a number, then
+/// random digits), as they go over the air: lowest byte first.
+const LINK_SERVICE: [u8; 16] = 0x4a4d4b01_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
+const LINK_TO_SECOND: [u8; 16] = 0x4a4d4b02_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
+const LINK_TO_FIRST: [u8; 16] = 0x4a4d4b03_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le_bytes();
+/// Bytes per packet: what fits without negotiating a larger one.
+const LINK_CHUNK: usize = 20;
 
 static REPORT_MAP: [u8; REPORT_MAP_SIZE] = report_map(KEYBOARD_REPORT_ID, CONSUMER_REPORT_ID);
 
@@ -47,6 +97,7 @@ const PNP_ID: [u8; 7] = {
 struct Server {
     hid: HidService,
     battery: BatteryService,
+    link: LinkService,
     /// Read by hosts through the stack, never by this code.
     _device_information: DeviceInformationService,
 }
@@ -73,6 +124,16 @@ struct HidService {
     consumer_input: [u8; 2],
 }
 
+/// The cable's two directions. The bytes are a stream: where one packet
+/// ends means nothing.
+#[gatt_service(uuid = Uuid::new_long(LINK_SERVICE))]
+struct LinkService {
+    #[characteristic(uuid = Uuid::new_long(LINK_TO_SECOND), write_without_response)]
+    to_second: Vec<u8, LINK_CHUNK>,
+    #[characteristic(uuid = Uuid::new_long(LINK_TO_FIRST), notify)]
+    to_first: Vec<u8, LINK_CHUNK>,
+}
+
 #[gatt_service(uuid = service::BATTERY)]
 struct BatteryService {
     #[characteristic(uuid = characteristic::BATTERY_LEVEL, read, notify)]
@@ -89,12 +150,55 @@ struct DeviceInformationService {
     pnp_id: [u8; 7],
 }
 
+/// Note a point of the link's set-up in the bring-up record.
+fn mark(_point: u8) {
+    #[cfg(feature = "bringup")]
+    crate::bringup::reached(_point);
+}
+
+/// Hears the second half advertising while the first half scans.
+struct Found(Signal<NoopRawMutex, Address>);
+
+impl EventHandler for Found {
+    fn on_adv_reports(&self, reports: LeAdvReportsIter) {
+        for report in reports.flatten() {
+            if advertises_link(report.data) {
+                self.0.signal(Address { kind: report.addr_kind, addr: report.addr });
+            }
+        }
+    }
+}
+
+/// Whether advertising data lists the link service.
+fn advertises_link(mut data: &[u8]) -> bool {
+    while let [len, rest @ ..] = data {
+        let len = *len as usize;
+        if len == 0 || len > rest.len() {
+            return false;
+        }
+        let (field, next) = rest.split_at(len);
+        // Incomplete or complete list of 128-bit service UUIDs.
+        if matches!(field[0], 0x06 | 0x07) && field[1..].chunks(16).any(|uuid| uuid == LINK_SERVICE) {
+            return true;
+        }
+        data = next;
+    }
+    false
+}
+
 /// Run Bluetooth forever. Returns only if the stack cannot be set up; the
 /// keyboard then keeps working over USB.
 ///
 /// `address` must be a static random address. Reports queued in `reports`
-/// go to the connected host.
-pub async fn run<C: Controller>(controller: C, address: [u8; 6], mut bonds: Bonds<'_>, reports: &HidQueues) {
+/// go to the connected host, and `link` is the firmware's end of the link
+/// to the other half.
+pub async fn run(
+    controller: SoftdeviceController<'_>,
+    address: [u8; 6],
+    mut bonds: Bonds<'_>,
+    reports: &HidQueues,
+    link: &LinkQueues,
+) {
     let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, 1, BONDS_MAX> =
         HostResources::new();
     let stack = trouble_host::new(controller, &mut resources)
@@ -110,43 +214,240 @@ pub async fn run<C: Controller>(controller: C, address: [u8; 6], mut bonds: Bond
     })) else {
         return;
     };
+    #[cfg(feature = "bringup")]
+    crate::bringup::reached(18);
     let mut runner = stack.runner();
     let mut peripheral = stack.peripheral();
+    let mut central = stack.central();
+    let found = Found(Signal::new());
+    let (Some(mut near_link), Some(mut far_link)) = (LINK.receiver(), LINK.receiver()) else { return };
 
     let host = async {
         loop {
             // Ends on a controller error; start over rather than stop.
-            let _ = runner.run().await;
+            let _ = runner.run_with_handler(&found).await;
             Timer::after(Duration::from_secs(1)).await;
         }
     };
-    let keyboard = async {
+    // What this board is to others: a keyboard to a host, or the second
+    // half to the first.
+    let near = async {
         loop {
-            let Ok(connection) = advertise(&mut peripheral, &server).await else {
-                Timer::after(Duration::from_secs(1)).await;
-                continue;
+            let as_second = near_link.try_get() == Some(Link::Second);
+            let serve = async {
+                loop {
+                    if as_second {
+                        if serve_first_half(&mut peripheral, &server, link).await.is_err() {
+                            Timer::after(Duration::from_secs(1)).await;
+                        }
+                    } else {
+                        serve_host(&stack, &mut peripheral, &server, &mut bonds, reports).await;
+                    }
+                }
             };
-            // Without this a pairing leaves no keys to reconnect with.
-            let _ = connection.raw().set_bondable(true);
-            // Whatever was typed while no host listened must not arrive now.
-            reports.clear();
-            CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
-            select3(
-                handle_events(&stack, &connection, &mut bonds),
-                send_reports(&server, &connection, reports),
-                report_battery(&server, &connection),
-            )
-            .await;
-            CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+            select(serve, near_link.changed()).await;
         }
     };
-    join(host, keyboard).await;
+    // The first half's connection to the second.
+    let far = async {
+        loop {
+            let as_first = far_link.try_get() == Some(Link::First);
+            let reach = async {
+                if !as_first {
+                    core::future::pending::<()>().await;
+                }
+                loop {
+                    let _ = reach_second_half(&stack, &mut central, &found, link).await;
+                    Timer::after(Duration::from_millis(500)).await;
+                }
+            };
+            select(reach, far_link.changed()).await;
+        }
+    };
+    join3(host, near, far).await;
 }
 
-async fn advertise<'values, 'server, C: Controller>(
-    peripheral: &mut Peripheral<'values, C, DefaultPacketPool>,
+/// Advertise as a keyboard and serve one host until it disconnects.
+async fn serve_host<'values>(
+    stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
+    peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
+    server: &Server<'values>,
+    bonds: &mut Bonds<'_>,
+    reports: &HidQueues,
+) {
+    let Ok(connection) = advertise(peripheral, server).await else {
+        Timer::after(Duration::from_secs(1)).await;
+        return;
+    };
+    #[cfg(feature = "bringup")]
+    crate::bringup::note(format_args!("host {:?}", connection.raw().peer_address()));
+    // Without this a pairing leaves no keys to reconnect with.
+    let _ = connection.raw().set_bondable(true);
+    // Whatever was typed while no host listened must not arrive now.
+    reports.clear();
+    CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
+    select3(
+        handle_events(stack, &connection, bonds),
+        send_reports(server, &connection, reports),
+        report_battery(server, &connection),
+    )
+    .await;
+    CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// As the second half: advertise the link service and move the link's
+/// bytes for as long as the first half stays connected.
+async fn serve_first_half<'values>(
+    peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
+    server: &Server<'values>,
+    link: &LinkQueues,
+) -> Result<(), ()> {
+    let mut data = [0; 31];
+    let len = AdStructure::encode_slice(
+        &[
+            AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
+            AdStructure::CompleteServiceUuids128(&[LINK_SERVICE]),
+        ],
+        &mut data,
+    )
+    .map_err(|_| ())?;
+    let advertiser = peripheral
+        .advertise(
+            &Default::default(),
+            Advertisement::ConnectableScannableUndirected { adv_data: &data[..len], scan_data: &[] },
+        )
+        .await
+        .map_err(|_| ())?;
+    let connection = advertiser.accept().await.map_err(|_| ())?.with_attribute_server(server).map_err(|_| ())?;
+    let receive = async {
+        loop {
+            match connection.next().await {
+                GattConnectionEvent::Disconnected { .. } => return,
+                GattConnectionEvent::Gatt { event } => {
+                    if let GattEvent::Write(write) = &event {
+                        if write.handle() == server.link.to_second.handle {
+                            write.with_data(|_, bytes| link.deliver(bytes));
+                        }
+                    }
+                    if let Ok(reply) = event.accept() {
+                        reply.send().await;
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    let send = async {
+        let mut buf = [0u8; LINK_CHUNK];
+        loop {
+            let len = link.outgoing(&mut buf).await;
+            // Fails while the first half has not subscribed yet; the bytes
+            // are lost then and the firmware repeats its state.
+            if let Ok(chunk) = Vec::from_slice(&buf[..len]) {
+                let _ = server.link.to_first.notify(&connection, &chunk, true).await;
+            }
+        }
+    };
+    select(receive, send).await;
+    Ok(())
+}
+
+/// As the first half: find the second half, connect, and move the link's
+/// bytes until the connection ends.
+async fn reach_second_half<'d>(
+    stack: &Stack<'_, SoftdeviceController<'d>, DefaultPacketPool>,
+    central: &mut Central<'_, SoftdeviceController<'d>, DefaultPacketPool>,
+    found: &Found,
+    link: &LinkQueues,
+) -> Result<(), ()> {
+    found.0.reset();
+    let second = {
+        let mut scanner = Scanner::new(central);
+        let listen = ScanConfig {
+            active: false,
+            interval: Duration::from_millis(60),
+            window: Duration::from_millis(30),
+            ..Default::default()
+        };
+        let _scanning = scanner.scan(&listen).await.map_err(|_error| {
+            #[cfg(feature = "bringup")]
+            crate::bringup::note(format_args!("scan: {:?}", _error));
+        })?;
+        mark(21);
+        let second = found.0.wait().await;
+        mark(22);
+        second
+    };
+    let config = ConnectConfig {
+        scan_config: ScanConfig { filter_accept_list: &[second], ..Default::default() },
+        // As often as Bluetooth allows: a key press waits for the next
+        // connection event.
+        connect_params: RequestedConnParams {
+            min_connection_interval: Duration::from_micros(7500),
+            max_connection_interval: Duration::from_micros(7500),
+            max_latency: 0,
+            supervision_timeout: Duration::from_secs(2),
+            ..Default::default()
+        },
+    };
+    // Scanning stops a moment after the scan above is let go, and until
+    // then the controller refuses to connect ("command disallowed").
+    let mut attempts = 0;
+    let connection = loop {
+        Timer::after(Duration::from_millis(50)).await;
+        match central.connect(&config).await {
+            Ok(connection) => break connection,
+            Err(_error) => {
+                attempts += 1;
+                if attempts == 10 {
+                    #[cfg(feature = "bringup")]
+                    crate::bringup::note(format_args!("connect to {:?}: {:?}", second, _error));
+                    return Err(());
+                }
+            }
+        }
+    };
+    mark(23);
+    let client = GattClient::<_, DefaultPacketPool, 4>::new(stack, &connection).await.map_err(|_| mark(29))?;
+    mark(24);
+    let exchange = async {
+        let services = client.services_by_uuid(&Uuid::new_long(LINK_SERVICE)).await.map_err(|_| ())?;
+        let service = services.first().ok_or(())?;
+        mark(25);
+        let to_second: Characteristic<[u8]> =
+            client.characteristic_by_uuid(service, &Uuid::new_long(LINK_TO_SECOND)).await.map_err(|_| ())?;
+        let to_first: Characteristic<[u8]> =
+            client.characteristic_by_uuid(service, &Uuid::new_long(LINK_TO_FIRST)).await.map_err(|_| ())?;
+        let mut incoming = client.subscribe(&to_first, false).await.map_err(|_| mark(30))?;
+        mark(26);
+        let send = async {
+            let mut buf = [0u8; LINK_CHUNK];
+            loop {
+                let len = link.outgoing(&mut buf).await;
+                if client.write_characteristic_without_response(&to_second, &buf[..len]).await.is_err() {
+                    return;
+                }
+            }
+        };
+        let receive = async {
+            loop {
+                link.deliver(incoming.next().await.as_ref());
+            }
+        };
+        let gone = async { while !matches!(connection.next().await, ConnectionEvent::Disconnected { .. }) {} };
+        select3(send, receive, gone).await;
+        Ok::<(), ()>(())
+    };
+    match select(client.task(), exchange).await {
+        Either::First(_) => Err(()),
+        Either::Second(result) => result,
+    }
+}
+
+async fn advertise<'values, 'server>(
+    peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &'server Server<'values>,
-) -> Result<GattConnection<'values, 'server, DefaultPacketPool>, BleHostError<C::Error>> {
+) -> Result<GattConnection<'values, 'server, DefaultPacketPool>, BleHostError<nrf_sdc::Error>> {
     let mut data = [0; 31];
     let len = AdStructure::encode_slice(
         &[
@@ -160,24 +461,38 @@ async fn advertise<'values, 'server, C: Controller>(
         ],
         &mut data,
     )?;
+    #[cfg(feature = "bringup")]
+    crate::bringup::reached(19);
     let advertiser = peripheral
         .advertise(
             &Default::default(),
             Advertisement::ConnectableScannableUndirected { adv_data: &data[..len], scan_data: &[] },
         )
         .await?;
-    Ok(advertiser.accept().await?.with_attribute_server(server)?)
+    #[cfg(feature = "bringup")]
+    crate::bringup::reached(20);
+    let connection = advertiser.accept().await?;
+    Ok(connection.with_attribute_server(server)?)
 }
 
 /// Answer the host until it disconnects, and keep the bond of a pairing.
-async fn handle_events<C: Controller>(
-    stack: &Stack<'_, C, DefaultPacketPool>,
+async fn handle_events(
+    stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
     bonds: &mut Bonds<'_>,
 ) {
     loop {
         match connection.next().await {
-            GattConnectionEvent::Disconnected { .. } => return,
+            GattConnectionEvent::Disconnected { reason } => {
+                #[cfg(feature = "bringup")]
+                crate::bringup::note(format_args!("host gone: {:?}", reason));
+                let _ = reason;
+                return;
+            }
+            #[cfg(feature = "bringup")]
+            GattConnectionEvent::PairingFailed(error) => {
+                crate::bringup::note(format_args!("pairing failed: {:?}", error));
+            }
             GattConnectionEvent::PairingComplete { bond: Some(bond), .. } => {
                 // One profile for now: the new host takes the place of the
                 // previous one, in the stack and in flash.

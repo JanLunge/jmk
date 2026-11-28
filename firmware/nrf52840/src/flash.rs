@@ -7,7 +7,8 @@
 use core::cell::RefCell;
 use core::future::Future;
 use core::pin::pin;
-use core::task::{Context, Poll, Waker};
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use embassy_nrf::peripherals::NVMC;
 use embassy_nrf::Peri;
@@ -34,23 +35,48 @@ impl Flash {
     }
 }
 
+/// Set when the flash driver has news for the operation in [`block_on`].
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
+fn flag_waker() -> Waker {
+    const VTABLE: RawWakerVTable = RawWakerVTable::new(
+        |_| RawWaker::new(core::ptr::null(), &VTABLE),
+        |_| WOKEN.store(true, Ordering::Release),
+        |_| WOKEN.store(true, Ordering::Release),
+        |_| {},
+    );
+    // SAFETY: the waker carries no data and only sets a flag.
+    unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
+}
+
 /// Run a flash operation to its end without returning to the executor.
 ///
 /// Time slots are granted in MPSL's own interrupts, but only after its
 /// low-priority processing has run. That normally happens in a task of the
 /// executor this call is blocking, so it is done here instead.
+///
+/// The operation is polled only when the driver woke it. Polling in a tight
+/// loop panics: the driver's state is behind a `RefCell` that a poll
+/// borrows, and the time slot's start borrows it from an interrupt. The
+/// driver masks one interrupt for that, which is not enough when polls
+/// follow each other without a gap (seen on a XIAO nRF52840: "RefCell
+/// already borrowed" on the first save).
 fn block_on<T>(operation: impl Future<Output = T>) -> T {
     let mut operation = pin!(operation);
-    let mut context = Context::from_waker(Waker::noop());
+    let waker = flag_waker();
+    let mut context = Context::from_waker(&waker);
     loop {
+        WOKEN.store(false, Ordering::Release);
         if let Poll::Ready(result) = operation.as_mut().poll(&mut context) {
             return result;
         }
-        // SAFETY: MPSL is initialised, since a `Flash` exists. This must not
-        // run concurrently with itself; the only other caller is the MPSL
-        // task on the same thread-mode executor, which cannot run while this
-        // loop does.
-        unsafe { nrf_mpsl::raw::mpsl_low_priority_process() };
+        while !WOKEN.load(Ordering::Acquire) {
+            // SAFETY: MPSL is initialised, since a `Flash` exists. This must
+            // not run concurrently with itself; the only other caller is the
+            // MPSL task on the same thread-mode executor, which cannot run
+            // while this loop does.
+            unsafe { nrf_mpsl::raw::mpsl_low_priority_process() };
+        }
     }
 }
 

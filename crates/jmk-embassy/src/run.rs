@@ -43,9 +43,9 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut assembler = Assembler::new();
     let mut reboot_at: Option<(Instant, bool)> = None;
-    wiring.set_link(device.hardware().split.link());
+    wiring.set_split(&device.hardware().split);
     wiring.set_light(device.lighting().pin);
-    let mut wired = (device.hardware().split.link(), device.lighting().pin);
+    let mut wired = (device.hardware().split, device.lighting().pin);
     loop {
         feed_watchdog();
         // If a pass overruns its millisecond the ticker is ready again at
@@ -77,10 +77,10 @@ pub async fn run<P: Pins, F: NorFlash>(
         }
         // A request changes these, from the computer or passed on by the
         // other half over the cable.
-        let now = (device.hardware().split.link(), device.lighting().pin);
+        let now = (device.hardware().split, device.lighting().pin);
         if now != wired {
             if now.0 != wired.0 {
-                wiring.set_link(now.0);
+                wiring.set_split(&now.0);
             }
             if now.1 != wired.1 {
                 wiring.set_light(now.1);

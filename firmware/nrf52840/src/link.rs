@@ -1,4 +1,5 @@
-//! The serial cable between two halves of a split keyboard.
+//! The link between two halves of a split keyboard: a serial cable, or the
+//! radio (see `ble.rs`).
 //!
 //! The nRF52840 can route its UART to any pin, so the pin pair from the
 //! configuration is used as it is. A changed link configuration is
@@ -22,10 +23,9 @@ const _: () = assert!(BAUD == 115_200);
 pub fn supported(link: &LinkConfig) -> bool {
     match link {
         // Whether the pins exist and are free is checked with all others.
-        LinkConfig::Uart { .. } => true,
-        // Bluetooth between the halves is not implemented, and this
-        // chip's UART cannot send and listen on one pin.
-        LinkConfig::Ble | LinkConfig::Wire { .. } => false,
+        LinkConfig::Uart { .. } | LinkConfig::Ble => true,
+        // This chip's UART cannot send and listen on one pin.
+        LinkConfig::Wire { .. } => false,
     }
 }
 
@@ -36,6 +36,12 @@ pub async fn run(wiring: &Wiring, queues: &Queues) -> ! {
     let mut bufs = ([0u8; 128], [0u8; 128]);
     let mut link = wiring.link().await;
     loop {
+        // Without a cable the radio carries the link; `ble` moves the bytes.
+        crate::ble::set_link(match link {
+            Some(LinkConfig::Ble) if wiring.first_half() => crate::ble::Link::First,
+            Some(LinkConfig::Ble) => crate::ble::Link::Second,
+            _ => crate::ble::Link::None,
+        });
         let cable = async {
             match link.and_then(|link| open(&link, &mut bufs)) {
                 Some(uart) => {
