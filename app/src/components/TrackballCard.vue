@@ -3,21 +3,26 @@
 // it does and how fast. Every change goes to the keyboard at once, like the
 // rest of the Hardware tab, and is kept by Save.
 import { computed } from 'vue'
-import { attempt } from '../lib/app'
+import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
 import type { Pin, PointingConfig, SensorWiring } from '../lib/protocol'
-import { setPointing, type Session } from '../lib/session'
+import { pinsInUse, setPointing, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
 
 const info = props.session.info
 const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
-const pins = computed(() => wirablePins(board.value, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
 
 const status = computed(() => props.session.pointing)
 const config = computed(() => status.value?.config)
 const sensor = computed(() => config.value?.sensor ?? null)
+/** Pins the sensor can go on: those nothing else uses, and its own. */
+const pins = computed(() => {
+  const used = pinsInUse(props.session)
+  Object.values(sensor.value ?? {}).forEach((pin) => used.delete(pin))
+  return wirablePins(board.value, info.usable_pins).filter((pin) => !used.has(pin))
+})
 
 /** The Svalboard's trackball connector, which many RP2040 boards copy. */
 const SVALBOARD_PINS: SensorWiring = { sck: 26, mosi: 27, miso: 24, cs: 25 }
@@ -42,6 +47,7 @@ function turnOn(on: boolean) {
   if (!on) return change({ sensor: null })
   const fits = Object.values(SVALBOARD_PINS).every((pin) => pins.value.includes(pin))
   const first = pins.value.slice(0, 4)
+  if (first.length < 4) return toast(`A trackball needs 4 free pins; this board has ${first.length}.`, 'error')
   const wiring = fits ? SVALBOARD_PINS : { sck: first[0], mosi: first[1], miso: first[2], cs: first[3] }
   return change({ sensor: wiring })
 }
