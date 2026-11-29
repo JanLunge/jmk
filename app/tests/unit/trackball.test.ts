@@ -66,6 +66,6 @@ describe('trackballs', () => {
       expect(describeBasic(each.basic)).toBe(each.name)
       expect(legend({ Basic: each.basic }).main).toBe(each.label)
     }
-    expect(describeBasic({ Pointing: 'AxisLock' })).toContain('one axis')
+    expect(describeBasic({ Pointing: 'AxisLock' })).toBe('Scroll axis lock')
   })
 })
