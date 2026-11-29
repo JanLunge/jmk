@@ -214,8 +214,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     let _ = changes.push(change);
                 });
 
-                // While the other half types, this one only reports its keys
-                // and lights up for those of both.
+                // While the other half types, this one does not run the
+                // keymap, but it still lights up for the keys of both and
+                // shows a configurator both, whichever half that has open.
                 let leads = *leading;
                 let watch_peer = *peer_watch;
                 let mut for_peer: Vec<Event, 16> = Vec::new();
@@ -231,7 +232,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     if leads {
                         engine.key_event(config, out, pos, pressed, now);
                     }
-                    if *watch_keys && (own || leads) {
+                    if *watch_keys {
                         event(Event::Key { pos, pressed });
                     }
                     if watch_peer && own {

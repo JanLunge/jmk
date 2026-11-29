@@ -1107,6 +1107,13 @@ fn a_watching_configurator_sees_positions_of_the_whole_keyboard() {
     let key = Event::Key { pos: 4, pressed: true };
     assert!(left.events().contains(&key));
     assert!(right.events().contains(&key));
+    // The half that does not type shows the typing half's keys as well, for
+    // a configurator that has that half open.
+    left.kb.set_key(0, true);
+    run_both(&mut left, &mut right, 10);
+    let key = Event::Key { pos: 0, pressed: true };
+    assert!(left.events().contains(&key));
+    assert!(right.events().contains(&key), "the other half's key shows on this half too");
 }
 
 #[test]
