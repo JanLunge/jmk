@@ -179,6 +179,12 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.motion.1 = self.motion.1.saturating_add(y);
     }
 
+    /// Whether the computer reads the wheel and the horizontal wheel in
+    /// steps of 1/120 of a notch (high-resolution scrolling).
+    pub fn set_fine_wheel(&mut self, fine: (bool, bool)) {
+        self.cursor.set_fine(fine);
+    }
+
     /// The sensor the port found on the configured pins, if any.
     pub fn set_sensor(&mut self, found: Option<SensorModel>) {
         self.sensor = found;

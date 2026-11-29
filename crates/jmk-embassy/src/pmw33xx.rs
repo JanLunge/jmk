@@ -13,7 +13,7 @@
 use core::convert::Infallible;
 
 use embassy_futures::select::{select, Either};
-use embassy_time::{Duration, Ticker, Timer};
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use jmk_proto::{SensorModel, SensorWiring};
 
 use crate::wiring::{SensorSetting, Wiring};
@@ -59,7 +59,7 @@ async fn drive<B: SensorBus>(wiring: &Wiring, open: &mut impl FnMut(SensorWiring
         let found = start(&mut bus, cpi).await;
         wiring.set_found(found);
         if found.is_some() {
-            follow(&mut bus, wiring).await;
+            follow(&mut bus, wiring, cpi).await;
         }
         Timer::after_secs(1).await;
     }
@@ -92,12 +92,15 @@ async fn start(bus: &mut impl SensorBus, cpi: u16) -> Option<SensorModel> {
 
 /// Read the movement once a millisecond and hand it to the main loop.
 /// Returns if the sensor stops answering sensibly.
-async fn follow(bus: &mut impl SensorBus, wiring: &Wiring) {
+async fn follow(bus: &mut impl SensorBus, wiring: &Wiring, cpi: u16) {
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut in_burst = false;
     let mut odd = 0u16;
+    let mut last = Instant::now();
     loop {
         ticker.next().await;
+        let since = last.elapsed().as_millis() as i32;
+        last = Instant::now();
         if !in_burst {
             // Any value starts burst mode; it lasts until another register
             // is written.
@@ -114,7 +117,12 @@ async fn follow(bus: &mut impl SensorBus, wiring: &Wiring) {
         bus.select(false);
         Timer::after_micros(1).await;
         match read_burst(&burst) {
-            Burst::Moved(x, y) => wiring.moved(x, y),
+            Burst::Moved(x, y) if plausible(x, y, cpi, since) => wiring.moved(x, y),
+            // A misread burst: one bad byte makes a leap, often the wrong way.
+            Burst::Moved(..) => {
+                in_burst = false;
+                continue;
+            }
             Burst::Still => {}
             Burst::Odd => {
                 // Burst mode sometimes goes wrong; it is started again. A
@@ -196,6 +204,14 @@ fn read_burst(burst: &[u8; 6]) -> Burst {
     Burst::Moved(x as i32, y as i32)
 }
 
+/// Whether a ball could have moved this far in `ms` milliseconds: at most
+/// about 6 m/s of its surface, which no hand reaches.
+fn plausible(x: i32, y: i32, cpi: u16, ms: i32) -> bool {
+    // 6 m/s is 236 inches a second, about a quarter of the CPI per ms.
+    let limit = (cpi as i32 / 4).max(64) * ms.max(1);
+    x.abs() <= limit && y.abs() <= limit
+}
+
 const _: () = assert!(DELTA_X_L == MOTION + 1);
 
 #[cfg(test)]
@@ -222,6 +238,15 @@ mod tests {
         assert_eq!(set(SensorModel::Pmw3389, 10), [(RESOLUTION_H, 0), (RESOLUTION_L, 0)]);
         assert_eq!(set(SensorModel::Pmw3360, 850), [(RESOLUTION_H, 7)]);
         assert_eq!(set(SensorModel::Pmw3360, 20_000), [(RESOLUTION_H, 119)]);
+    }
+
+    #[test]
+    fn a_leap_no_hand_makes_is_not_believed() {
+        assert!(plausible(150, -150, 800, 1));
+        assert!(!plausible(0, -300, 800, 1));
+        // After a pause the sensor has added up more.
+        assert!(plausible(0, -300, 800, 2));
+        assert!(!plausible(-20_000, 0, 16_000, 1));
     }
 
     #[test]

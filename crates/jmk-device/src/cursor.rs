@@ -27,6 +27,9 @@ const RIGHT: u8 = Direction::Right.bit();
 
 /// A slow pointer moves this much of the way.
 const SLOW: i32 = 4;
+/// Fine wheel steps to a notch, as the mouse descriptor's Resolution
+/// Multiplier says.
+const FINE: i32 = 120;
 
 /// Moving or turning the wheel, which repeats while its keys are held.
 #[derive(Clone, Copy, Default)]
@@ -58,16 +61,24 @@ pub(crate) struct Cursor {
     moving: Repeat,
     wheel: Repeat,
     /// Trackball movement not reported yet: for the pointer in quarters of
-    /// a count (see `SLOW`), for the wheel in sensor counts.
+    /// a count (see `SLOW`), for the wheel in 1/120 counts (see `FINE`).
     pointer: (i32, i32),
     turned: (i32, i32),
-    /// Sensor counts per wheel step of the ball that last scrolled.
+    /// Sensor counts per notch of the ball that last scrolled.
     counts: i32,
+    /// The computer takes the wheel, and the horizontal one, in steps of
+    /// 1/120 of a notch.
+    fine: (bool, bool),
 }
 
 impl Cursor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the computer reads the wheels in fine steps; see `FINE`.
+    pub fn set_fine(&mut self, fine: (bool, bool)) {
+        self.fine = fine;
     }
 
     /// A trackball moved the pointer, right and down positive. A slow
@@ -78,16 +89,17 @@ impl Cursor {
         self.pointer.1 += y * scale;
     }
 
-    /// A trackball turned the wheel: one step per `counts` of movement.
-    /// Rolling it up scrolls up, to the right scrolls right.
+    /// A trackball turned the wheel: one notch per `counts` of movement,
+    /// sent in 120 fine steps where the computer takes them. Rolling it up
+    /// scrolls up, to the right scrolls right.
     pub fn scroll(&mut self, x: i32, y: i32, counts: u8) {
         let counts = counts.max(1) as i32;
         if counts != self.counts {
             self.turned = (0, 0);
             self.counts = counts;
         }
-        self.turned.0 += x;
-        self.turned.1 += y;
+        self.turned.0 += x * FINE;
+        self.turned.1 += y * FINE;
     }
 
     /// Call every millisecond with what the engine holds.
@@ -98,10 +110,13 @@ impl Cursor {
         let (x, y) = (x.clamp(i16::MIN as i32, i16::MAX as i32), y.clamp(i16::MIN as i32, i16::MAX as i32));
         self.pointer.0 -= x * SLOW;
         self.pointer.1 -= y * SLOW;
-        let pan = (self.turned.0 / self.counts.max(1)).clamp(-127, 127);
-        let up = (-self.turned.1 / self.counts.max(1)).clamp(-127, 127);
-        self.turned.0 -= pan * self.counts.max(1);
-        self.turned.1 += up * self.counts.max(1);
+        // A step is a notch, or 1/120 of one.
+        let step = |fine: bool| self.counts.max(1) * if fine { 1 } else { FINE };
+        let (pan_step, up_step) = (step(self.fine.1), step(self.fine.0));
+        let pan = (self.turned.0 / pan_step).clamp(-127, 127);
+        let up = (-self.turned.1 / up_step).clamp(-127, 127);
+        self.turned.0 -= pan * pan_step;
+        self.turned.1 += up * up_step;
         report.x = x as i16;
         report.y = y as i16;
         report.wheel = up as i8;
@@ -113,8 +128,10 @@ impl Cursor {
         }
         let wheel_wait = |held| if held == 0 { WHEEL_DELAY_MS } else { WHEEL_INTERVAL_MS };
         if self.wheel.due(keys.wheel != 0, now, wheel_wait).is_some() {
-            report.wheel = report.wheel.saturating_add(axis(keys.wheel, UP, DOWN) as i8);
-            report.pan = report.pan.saturating_add(axis(keys.wheel, RIGHT, LEFT) as i8);
+            // A wheel key turns a whole notch either way.
+            let notch = |fine: bool| if fine { FINE } else { 1 };
+            report.wheel = report.wheel.saturating_add((axis(keys.wheel, UP, DOWN) * notch(self.fine.0)) as i8);
+            report.pan = report.pan.saturating_add((axis(keys.wheel, RIGHT, LEFT) * notch(self.fine.1)) as i8);
         }
         let moved = report.x != 0 || report.y != 0 || report.wheel != 0 || report.pan != 0;
         if moved || report.buttons != self.buttons {
@@ -212,5 +229,43 @@ mod tests {
         let mut cursor = Cursor::new();
         let reports = run(&mut cursor, MouseKeys { buttons: 1, moving: DOWN, ..Default::default() }, 0, 1);
         assert_eq!(reports, [MouseReport { buttons: 1, y: MOVE_START as i16, ..Default::default() }]);
+    }
+
+    #[test]
+    fn a_ball_turns_the_wheel_a_notch_per_counts_and_keeps_the_rest() {
+        let mut cursor = Cursor::new();
+        // Rolled up 50 counts at 20 a notch: two notches up, 10 counts kept.
+        cursor.scroll(0, -50, 20);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 0, 2), [MouseReport { wheel: 2, ..Default::default() }]);
+        cursor.scroll(0, -10, 20);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 2, 3), [MouseReport { wheel: 1, ..Default::default() }]);
+        cursor.scroll(45, 0, 20);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 3, 4), [MouseReport { pan: 2, ..Default::default() }]);
+    }
+
+    #[test]
+    fn with_fine_wheels_a_ball_scrolls_in_120ths_of_a_notch() {
+        let mut cursor = Cursor::new();
+        cursor.set_fine((true, false));
+        // 5 counts at 20 a notch is a quarter notch: 30 fine steps.
+        cursor.scroll(5, -5, 20);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 0, 2), [MouseReport { wheel: 30, ..Default::default() }]);
+        // The horizontal wheel was not asked for fine steps: nothing yet.
+        cursor.scroll(15, 0, 20);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 2, 3), [MouseReport { pan: 1, ..Default::default() }]);
+        // A wheel key still turns a whole notch.
+        let up = MouseKeys { wheel: UP, ..Default::default() };
+        assert_eq!(run(&mut cursor, up, 3, 4), [MouseReport { wheel: 120, ..Default::default() }]);
+    }
+
+    #[test]
+    fn a_slow_pointer_goes_a_quarter_of_the_way_without_losing_any() {
+        let mut cursor = Cursor::new();
+        cursor.point(10, -3, false);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 0, 2), [MouseReport { x: 10, y: -3, ..Default::default() }]);
+        cursor.point(6, 0, true);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 2, 3), [MouseReport { x: 1, ..Default::default() }]);
+        cursor.point(2, 0, true);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 3, 4), [MouseReport { x: 1, ..Default::default() }]);
     }
 }

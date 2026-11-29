@@ -39,6 +39,9 @@ impl Bus {
 impl SensorBus for Bus {
     fn select(&mut self, on: bool) {
         self.cs.set_level(if on { Level::Low } else { Level::High });
+        // The sensor wants 120 ns between chip select and the first clock
+        // edge, and as long after the last one; QMK waits a microsecond.
+        cortex_m::asm::delay(2 * HALF_PERIOD);
     }
 
     fn exchange(&mut self, byte: u8) -> u8 {

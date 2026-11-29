@@ -62,6 +62,7 @@ pub async fn run<P: Pins, F: NorFlash>(
                 let now = Instant::now();
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
+                device.set_fine_wheel(crate::usb::fine_wheel());
                 let (x, y) = wiring.take_motion();
                 device.add_motion(x, y);
                 device.set_sensor(wiring.found());
