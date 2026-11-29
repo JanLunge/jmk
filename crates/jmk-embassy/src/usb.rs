@@ -307,6 +307,23 @@ impl RequestHandler for MouseFeature {
     }
 }
 
+/// Takes the lock keys from a computer that sends them as a request on the
+/// control pipe (SET_REPORT) instead of on the keyboard's own endpoint;
+/// both are allowed, and computers differ in which they use.
+struct KeyboardLocks;
+
+impl RequestHandler for KeyboardLocks {
+    fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
+        match (id, data.first()) {
+            (ReportId::Out(_), Some(&locks)) => {
+                LOCKS.store(locks, Ordering::Relaxed);
+                OutResponse::Accepted
+            }
+            _ => OutResponse::Rejected,
+        }
+    }
+}
+
 struct BusState;
 
 impl Handler for BusState {
@@ -358,6 +375,7 @@ impl<D: Driver<'static>> Usb<D> {
         static CONFIG_STATE: StaticCell<State> = StaticCell::new();
         static MOUSE_STATE: StaticCell<State> = StaticCell::new();
         static MOUSE_FEATURE: StaticCell<MouseFeature> = StaticCell::new();
+        static KEYBOARD_LOCKS: StaticCell<KeyboardLocks> = StaticCell::new();
         static BUS_STATE: StaticCell<BusState> = StaticCell::new();
 
         let mut config = Config::new(VID, PID);
@@ -386,7 +404,7 @@ impl<D: Driver<'static>> Usb<D> {
             KEYBOARD_STATE.init(State::new()),
             HidConfig {
                 report_descriptor: KEYBOARD_DESCRIPTOR,
-                request_handler: None,
+                request_handler: Some(KEYBOARD_LOCKS.init(KeyboardLocks)),
                 poll_ms: 1,
                 max_packet_size: 8,
                 hid_subclass: HidSubclass::Boot,
@@ -587,5 +605,16 @@ mod tests {
         assert_eq!(fine_wheel(), (true, false));
         assert_eq!(feature.set_report(ReportId::Out(0), &[1]), OutResponse::Rejected);
         FINE_WHEEL.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn the_lock_keys_also_come_as_a_control_request() {
+        let mut keyboard = KeyboardLocks;
+        assert_eq!(keyboard.set_report(ReportId::Out(0), &[0b010]), OutResponse::Accepted);
+        assert_eq!(locks(), 0b010);
+        assert_eq!(keyboard.set_report(ReportId::Feature(0), &[0b001]), OutResponse::Rejected);
+        assert_eq!(keyboard.set_report(ReportId::Out(0), &[]), OutResponse::Rejected);
+        assert_eq!(locks(), 0b010);
+        LOCKS.store(0, Ordering::Relaxed);
     }
 }

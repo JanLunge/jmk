@@ -47,6 +47,11 @@ struct State {
     /// looked at them yet.
     lights: Vec<[u8; 3]>,
     lights_fresh: bool,
+    /// The pin the light driver sends on, as the port's driver follows the
+    /// configuration, and what each chain shows: a chain keeps the colours
+    /// it was last sent, a shorter picture changes only its first lights.
+    chain_pin: Option<Pin>,
+    chains: std::collections::BTreeMap<Pin, Vec<[u8; 3]>>,
     /// The board has a radio, so the halves of a split may talk over it.
     radio: bool,
     /// What the battery of a board with a radio reads, once measuring is set.
@@ -65,6 +70,8 @@ impl SimPins {
             cable: Vec::new(),
             lights: Vec::new(),
             lights_fresh: false,
+            chain_pin: None,
+            chains: Default::default(),
             radio: false,
             battery_percent: 76,
         })))
@@ -101,6 +108,20 @@ impl SimPins {
     /// The colours on the light chain, as sent (in the chain's colour order).
     pub fn lights(&self) -> Vec<[u8; 3]> {
         self.0.borrow().lights.clone()
+    }
+
+    /// What the lights of a chain on this pin show now.
+    pub fn chain(&self, pin: Pin) -> Vec<[u8; 3]> {
+        self.0.borrow().chains.get(&pin).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn chain_pin(&self) -> Option<Pin> {
+        self.0.borrow().chain_pin
+    }
+
+    /// The light driver lets go of its pin and sends on this one from now.
+    pub(crate) fn set_chain_pin(&self, pin: Option<Pin>) {
+        self.0.borrow_mut().chain_pin = pin;
     }
 
     /// The colours on the light chain if they were sent since the last call.
@@ -226,6 +247,13 @@ impl Pins for SimPins {
         let mut state = self.0.borrow_mut();
         state.lights = colors.to_vec();
         state.lights_fresh = true;
+        if let Some(pin) = state.chain_pin {
+            let chain = state.chains.entry(pin).or_default();
+            if chain.len() < colors.len() {
+                chain.resize(colors.len(), [0; 3]);
+            }
+            chain[..colors.len()].copy_from_slice(colors);
+        }
     }
 
     fn settle(&mut self) {

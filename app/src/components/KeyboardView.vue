@@ -4,7 +4,7 @@
 import { computed, ref } from 'vue'
 import { carriesKey } from '../lib/drag'
 import type { Legend } from '../lib/keycodes'
-import { bounds, hasKey, knobKey, labelBox, outline, UNIT, type Bounds } from '../lib/layout'
+import { bounds, hasKey, isStepped, knobKey, labelBox, outline, parts, UNIT, type Bounds } from '../lib/layout'
 import type { KeyGeometry } from '../lib/protocol'
 
 const props = withDefaults(
@@ -30,6 +30,8 @@ const props = withDefaults(
     knobs?: number[]
     /** RGB lights to draw, in layout units. `under` lights sit beneath the keys and glow out. */
     lights?: { x: number; y: number; color: string; under: boolean; marked?: boolean }[]
+    /** The lights can be clicked and dragged: onto a key, or anywhere else. */
+    movableLights?: boolean
     /** Largest key size in pixels; the drawing shrinks to fit its box. */
     maxUnit?: number
     /** The part of the picture to show, when it must hold still while keys are moved. Otherwise what the keys cover. */
@@ -44,7 +46,54 @@ const emit = defineEmits<{
   down: [pos: number, event: PointerEvent]
   up: [pos: number, event: PointerEvent]
   drop: [pos: number, event: DragEvent]
+  /** A light was clicked without being moved. */
+  light: [index: number]
+  /** A light was dragged and let go: over the key at `pos`, if any, at `x`, `y` in layout units. */
+  moveLight: [index: number, to: { pos?: number; x: number; y: number }]
 }>()
+
+// --- Dragging lights ---------------------------------------------------------------
+const svg = ref<SVGSVGElement>()
+/** The light being dragged, where it is now and the key under it. */
+const dragging = ref<{ index: number; x: number; y: number; moved: boolean; over?: number; startX: number; startY: number }>()
+function toLayout(event: PointerEvent): { x: number; y: number } {
+  const matrix = svg.value?.getScreenCTM()?.inverse()
+  if (!matrix) return { x: 0, y: 0 }
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix)
+  return { x: point.x, y: point.y }
+}
+/** The key under the pointer, not counting the light being dragged. */
+function keyAt(event: PointerEvent): number | undefined {
+  for (const element of document.elementsFromPoint(event.clientX, event.clientY)) {
+    const key = element.closest('[data-pos]')
+    if (key && svg.value?.contains(key)) return Number(key.getAttribute('data-pos'))
+  }
+  return undefined
+}
+function grabLight(index: number, event: PointerEvent) {
+  if (!props.movableLights) return
+  event.preventDefault()
+  ;(event.target as Element).setPointerCapture?.(event.pointerId)
+  const at = toLayout(event)
+  dragging.value = { index, ...at, startX: event.clientX, startY: event.clientY, moved: false }
+}
+function dragLight(event: PointerEvent) {
+  const drag = dragging.value
+  if (!drag) return
+  const moved = drag.moved || Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4
+  dragging.value = { ...drag, ...toLayout(event), moved, over: moved ? keyAt(event) : undefined }
+}
+function dropLight(event: PointerEvent) {
+  const drag = dragging.value
+  if (!drag) return
+  dragging.value = undefined
+  if (!drag.moved) return emit('light', drag.index)
+  emit('moveLight', drag.index, { pos: keyAt(event), ...toLayout(event) })
+}
+/** The lights as drawn: the dragged one follows the pointer. */
+const shownLights = computed(() =>
+  (props.lights ?? []).map((light, index) => (dragging.value?.index === index && dragging.value.moved ? { ...light, x: dragging.value.x, y: dragging.value.y, marked: true } : light)),
+)
 
 /** The key something dragged is hovering over. */
 const dropAt = ref<number>()
@@ -84,6 +133,10 @@ const isKnob = (pos: number) => !!props.knobs?.includes(pos)
 const presses = computed(() => new Map((props.knobs ?? []).map((pos) => [pos, knobKey(props.layout, props.knobs!, pos)])))
 const underKnob = computed(() => new Set(presses.value.values()))
 
+/** How far a cap's top face sits inside its edge, and a stepped key's lower step. */
+const TOP = { top: 6, right: 9, bottom: 14, left: 9 }
+const STEP = { top: 12, right: 7, bottom: 8, left: 7 }
+
 const keys = computed(() =>
   props.layout
     .map((key, pos) => ({ key, pos }))
@@ -92,6 +145,7 @@ const keys = computed(() =>
       const legend = props.legend?.(pos)
       // The legend sits in the larger part of a key made of two, like an ISO Enter.
       const label = labelBox(key)
+      const stepped = isStepped(key)
       return {
         pos,
         legend,
@@ -99,8 +153,10 @@ const keys = computed(() =>
         transform: `rotate(${key.r / 10} ${key.x + key.w / 2} ${key.y + key.h / 2})`,
         fontSize: fontSize(legend?.main ?? '', label.w),
         // The cap's edge and its top face, each one outline around both parts of the key.
+        // A stepped key's top face is its raised part only; the rest is a lower step.
         base: outline(key, 3, 13),
-        top: outline(key, { top: 6, right: 9, bottom: 14, left: 9 }, 9),
+        top: outline(stepped ? parts(key)[0] : key, TOP, 9),
+        step: stepped ? outline(parts(key)[1], STEP, 9) : undefined,
         label: { x: label.x + label.w / 2, y: label.y + label.h / 2 },
       }
     }),
@@ -157,7 +213,7 @@ function fontSize(text: string, width: number): number {
 </script>
 
 <template>
-  <svg class="keyboard" :viewBox="viewBox" :style="{ maxWidth: maxWidth + 'px' }" role="img">
+  <svg ref="svg" class="keyboard" :viewBox="viewBox" :style="{ maxWidth: maxWidth + 'px' }" role="img">
     <defs>
       <filter id="jmk-glow" x="-150%" y="-150%" width="400%" height="400%">
         <feGaussianBlur stdDeviation="16" />
@@ -184,12 +240,12 @@ function fontSize(text: string, width: number): number {
       <rect v-bind="FIELD" fill="url(#jmk-grid)" mask="url(#jmk-mask-y)" />
     </g>
     <g v-if="lights" class="glows">
-      <template v-for="(light, index) in lights" :key="index">
+      <template v-for="(light, index) in shownLights" :key="index">
         <circle v-if="light.under && light.color !== '#000000'" :cx="light.x" :cy="light.y" r="46" :fill="light.color" filter="url(#jmk-glow)" />
       </template>
     </g>
     <g
-      v-for="{ pos, legend, tint, transform, fontSize, base, top, label } in keys"
+      v-for="{ pos, legend, tint, transform, fontSize, base, step, top, label } in keys"
       :key="pos"
       class="key"
       :class="[
@@ -201,7 +257,7 @@ function fontSize(text: string, width: number): number {
           dim: dim?.includes(pos),
           interactive,
           tinted: !!tint,
-          target: dropAt === pos,
+          target: dropAt === pos || (dragging?.moved && dragging.over === pos),
         },
       ]"
       :style="tint ? { '--tint': tint } : undefined"
@@ -215,6 +271,7 @@ function fontSize(text: string, width: number): number {
     >
       <g class="cap">
         <path class="base" :d="base" />
+        <path v-if="step" class="step" :d="step" />
         <path class="top" :d="top" />
         <text v-if="legend?.main" class="main" :x="label.x" :y="label.y + (legend.sub ? -8 : -3)" :font-size="fontSize">
           {{ legend.main }}
@@ -243,18 +300,21 @@ function fontSize(text: string, width: number): number {
         </text>
       </g>
     </g>
-    <g v-if="lights" class="lights">
-      <circle
-        v-for="(light, index) in lights"
+    <g v-if="lights" class="lights" :class="{ movable: movableLights }">
+      <g
+        v-for="(light, index) in shownLights"
         :key="index"
         class="light"
-        :class="{ under: light.under, marked: light.marked }"
-        :cx="light.x"
-        :cy="light.y"
-        :r="light.marked ? 13 : 8"
-        :fill="light.color"
+        :class="{ under: light.under, marked: light.marked, dragged: dragging?.moved && dragging.index === index }"
         :data-light="index"
-      />
+        @pointerdown="grabLight(index, $event)"
+        @pointermove="dragLight"
+        @pointerup="dropLight"
+        @pointercancel="dragging = undefined"
+      >
+        <circle :cx="light.x" :cy="light.y" :r="light.marked ? 13 : 8" :fill="light.color" />
+        <text v-if="movableLights" class="light-number" :x="light.x" :y="light.y + (light.marked ? 28 : 23)">{{ index + 1 }}</text>
+      </g>
     </g>
   </svg>
 </template>
@@ -301,6 +361,11 @@ function fontSize(text: string, width: number): number {
 .top {
   fill: var(--cap-top);
   transition: fill 0.12s;
+}
+
+/* The lower part of a stepped key, between its edge and its raised top. */
+.step {
+  fill: color-mix(in srgb, var(--cap-top) 55%, var(--cap));
 }
 
 text {
@@ -382,19 +447,39 @@ text {
   fill: var(--accent);
 }
 
-.light {
+.light circle {
   stroke: color-mix(in srgb, var(--text) 55%, transparent);
   stroke-width: 1.5;
+}
+
+.light {
   pointer-events: none;
 }
 
-.light.under {
+.movable .light {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.movable .light.dragged {
+  cursor: grabbing;
+}
+
+.light.under circle {
   stroke-dasharray: 3 3;
 }
 
-.light.marked {
+.light.marked circle {
   stroke: var(--accent);
   stroke-width: 4;
+}
+
+.light-number {
+  font-size: 13px;
+  font-weight: 600;
+  text-anchor: middle;
+  fill: color-mix(in srgb, var(--text) 60%, transparent);
+  pointer-events: none;
 }
 
 /* Held, but doing something other than what is printed on it here. */

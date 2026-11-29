@@ -9,10 +9,12 @@ Board-ID: Glove80-LH-revH
 Date: Jan  1 1980
 SoftDevice: S140 6.1.1
 `
-const NICE_NANO = `UF2 Bootloader 0.6.0 lib/nrfx (v2.0.0)
+// As a nice!nano clone's bootloader 0.6.0 writes it, with "version".
+const NICE_NANO = `UF2 Bootloader 0.6.0 lib/nrfx (v2.0.0) lib/tinyusb (0.10.1-41-gdf0cda2d) lib/uf2 (remotes/origin/configupdate-9-gadbb8c7)
 Model: nice!nano
 Board-ID: nRF52840-nicenano
-SoftDevice: S140 6.1.1
+SoftDevice: S140 version 6.1.1
+Date: Jun 19 2021
 `
 const XIAO = `UF2 Bootloader 0.6.2
 Model: Seeed XIAO nRF52840
@@ -51,13 +53,18 @@ describe('nRF52840 firmware placement', () => {
     expect(uf2.nrfPlan(uf2.readInfo(GLOVE80_LEFT.replace(/LH/g, 'RH'))).family).toBe(0x9808b007)
   })
 
-  it('starts at 0x1000 on other boards, over their SoftDevice, with Adafruit’s family number', () => {
-    for (const info of [NICE_NANO, XIAO, BARE]) {
-      expect(uf2.nrfPlan(uf2.readInfo(info))).toEqual({ file: 'jmk-nrf52840.uf2', family: 0xada52840, start: 0x1000 })
-    }
+  it('keeps the SoftDevice on other boards too, with Adafruit’s family number', () => {
+    expect(uf2.nrfPlan(uf2.readInfo(NICE_NANO))).toEqual({ file: 'jmk-nrf52840-s140v6.uf2', family: 0xada52840, start: 0x26000 })
+    expect(uf2.nrfPlan(uf2.readInfo(XIAO))).toEqual({ file: 'jmk-nrf52840-s140v7.uf2', family: 0xada52840, start: 0x27000 })
   })
 
-  it('puts a Glove80 behind an S140 7 too, and refuses one it has no image for', () => {
+  it('starts at 0x1000 where no SoftDevice is left, as on a board that already runs JMK', () => {
+    expect(uf2.nrfPlan(uf2.readInfo(BARE))).toEqual({ file: 'jmk-nrf52840.uf2', family: 0xada52840, start: 0x1000 })
+    expect(uf2.nrfPlan(uf2.readInfo(NICE_NANO.replace('S140 version 6.1.1', 'not found'))).start).toBe(0x1000)
+  })
+
+  it('overwrites a SoftDevice it has no image for, except on a Glove80, which refuses', () => {
+    expect(uf2.nrfPlan(uf2.readInfo(NICE_NANO.replace('S140 version 6.1.1', 'S113 version 7.2.0'))).start).toBe(0x1000)
     expect(uf2.nrfPlan(uf2.readInfo(GLOVE80_LEFT.replace('6.1.1', '7.3.0'))).start).toBe(0x27000)
     expect(uf2.nrfPlan(uf2.readInfo(GLOVE80_LEFT.replace('S140 6.1.1', 'S113 7.2.0'))).error).toMatch(/S113 7.2.0/)
   })

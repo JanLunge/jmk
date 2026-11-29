@@ -17,6 +17,17 @@ export interface LinkPins {
   rx: Pin
 }
 
+/**
+ * Of the other keyboards that are open, the one most likely to be this
+ * board's other half: the one picked by hand, the half it was paired with,
+ * a new board with a radio when this one has one, then any new board. A
+ * keyboard that is set up and in use comes last: it is usually a keyboard
+ * of its own on the same desk.
+ */
+export function likelyHalf<S>(others: S[], picked: S | undefined, partner: S | undefined, radio: S[], fresh: (board: S) => boolean): S | undefined {
+  return picked ?? partner ?? radio[0] ?? others.find(fresh) ?? others[0]
+}
+
 /** How long the watching half needs to notice a change: two passes over its pins and the way back. */
 const NOTICE_MS = 90
 

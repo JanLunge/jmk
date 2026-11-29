@@ -4,7 +4,7 @@
 
 import { describeAction, legend, type Legend } from './keycodes'
 import { layerHex } from './layers'
-import { bounds, hasKey, knobKey, labelBox, outline } from './layout'
+import { bounds, hasKey, isStepped, knobKey, labelBox, outline } from './layout'
 import { onWith } from './layers'
 import type { Action, Combo, KeyGeometry, KeyRect } from './protocol'
 
@@ -100,6 +100,8 @@ function board(source: PosterSource, scale: number, legends: (pos: number) => st
     const [lx, ly] = [(label.x - box.x) * scale, (label.y - box.y) * scale]
     out.push(
       `<g${turn}><path d="${outline({ x, y, w, h, second }, 2, scale * 11)}" fill="${look.fill}" stroke="${look.edge}" stroke-width="1.5"${dash}/>` +
+        // A stepped key: the edge of its raised part.
+        (isStepped(key) ? `<path d="${outline({ x, y, w, h }, { top: 2, left: 2, bottom: 2, right: scale * 6 }, scale * 9)}" fill="none" stroke="${look.edge}" stroke-width="1"${dash}/>` : '') +
         `<g transform="translate(${n(lx)} ${n(ly)})">${legends(pos)}</g></g>`,
     )
   })

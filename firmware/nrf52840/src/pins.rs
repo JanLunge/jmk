@@ -88,6 +88,15 @@ impl Pins for NrfPins {
         crate::battery::set_other(level);
     }
 
+    fn supports_lights(&self, pin: Pin) -> bool {
+        // SPIM3 can send on any GPIO.
+        (pin as usize) < GPIO_COUNT && NEVER_USABLE & (1 << pin) == 0
+    }
+
+    fn show_lights(&mut self, colors: &[[u8; 3]]) {
+        crate::lights::show(colors);
+    }
+
     fn settle(&mut self) {
         // The internal pull resistors are about 13 kOhm (nRF52840 product
         // specification, GPIO electrical specification), so a released line

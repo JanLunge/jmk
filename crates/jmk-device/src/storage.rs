@@ -7,7 +7,7 @@
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use jmk_core::{Combo, ComboOptions};
-use jmk_proto::{Doubles, HardwareConfig, Indicators, KeyParts, LayersWith, LightingConfig, PointingConfig, PowerConfig, ScanConfig, MAX_COMBOS, MAX_KEYS};
+use jmk_proto::{Doubles, HardwareConfig, Indicators, KeyParts, LayersWith, LightingConfig, Pin, PointingConfig, PowerConfig, ScanConfig, MAX_COMBOS, MAX_INDICATORS, MAX_KEYS};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::config::{parts_fit, Config};
@@ -140,6 +140,8 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     put(buf, &mut used, &config.pointing)?;
     put(buf, &mut used, &config.key_parts)?;
     put(buf, &mut used, &config.power)?;
+    put(buf, &mut used, &config.light_power)?;
+    put(buf, &mut used, &config.indicator_levels)?;
     Some(used)
 }
 
@@ -172,7 +174,7 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     config.letter_rows = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     config.more_wiring = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     let combos: Vec<Combo, MAX_COMBOS> = combos;
-    let (combo_options, doubles, indicators, layers_with, scan, pointing, key_parts, power) = newest(bytes, combos.len(), config.layout.len())
+    let (combo_options, doubles, indicators, layers_with, scan, pointing, key_parts, power, light_power, indicator_levels) = newest(bytes, combos.len(), config.layout.len())
         .or_else(|| from_bluetooth_branch(bytes, combos.len()))
         .or_else(|| from_0_5_2(bytes, combos.len()))
         .or_else(|| from_0_5_0(bytes))?;
@@ -184,6 +186,8 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     config.layers_with = layers_with;
     config.scan = scan;
     config.power = power;
+    config.light_power = light_power;
+    config.indicator_levels = indicator_levels;
     config.hardware = hardware;
     config.layer_count = layer_count;
     config.profiles = profiles;
@@ -191,7 +195,7 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     Some(())
 }
 
-type Newest = (Vec<ComboOptions, MAX_COMBOS>, Doubles, Indicators, LayersWith, ScanConfig, PointingConfig, KeyParts, PowerConfig);
+type Newest = (Vec<ComboOptions, MAX_COMBOS>, Doubles, Indicators, LayersWith, ScanConfig, PointingConfig, KeyParts, PowerConfig, Option<Pin>, Vec<u8, MAX_INDICATORS>);
 
 fn take<T: DeserializeOwned>(bytes: &mut &[u8]) -> Option<T> {
     let (value, rest) = postcard::take_from_bytes(bytes).ok()?;
@@ -219,8 +223,8 @@ fn power_fits(power: &PowerConfig) -> bool {
 /// What a save holds after the extra wiring: the combo options and doubles,
 /// which firmware 0.4.0 wrote together, then the indicator lights, the
 /// layers that are on with others, the scan settings, the trackball, the
-/// second rectangles of keys and the power settings. A save may end before
-/// any of these.
+/// second rectangles of keys, the power settings, the light chain's power
+/// pin and the indicators' brightness. A save may end before any of these.
 fn newest(mut bytes: &[u8], combos: usize, keys: usize) -> Option<Newest> {
     let mut found = Newest::default();
     if !bytes.is_empty() {
@@ -244,6 +248,12 @@ fn newest(mut bytes: &[u8], combos: usize, keys: usize) -> Option<Newest> {
     }
     if !bytes.is_empty() {
         found.7 = take(&mut bytes)?;
+    }
+    if !bytes.is_empty() {
+        found.8 = take(&mut bytes)?;
+    }
+    if !bytes.is_empty() {
+        found.9 = take(&mut bytes)?;
     }
     (found.0.len() <= combos && scan_fits(&found.4) && pointing_fits(&found.5) && parts_fit(&found.6, keys) && power_fits(&found.7))
         .then_some(found)
@@ -285,7 +295,7 @@ fn from_0_5_2(mut bytes: &[u8], combos: usize) -> Option<Newest> {
 fn from_0_5_0(mut bytes: &[u8]) -> Option<Newest> {
     let scan: ScanConfig = take(&mut bytes)?;
     (bytes.is_empty() && scan_fits(&scan)).then(|| {
-        (Vec::new(), Vec::new(), Indicators::default(), LayersWith::default(), scan, PointingConfig::NONE, Vec::new(), PowerConfig::DEFAULT)
+        (Vec::new(), Vec::new(), Indicators::default(), LayersWith::default(), scan, PointingConfig::NONE, Vec::new(), PowerConfig::DEFAULT, None, Vec::new())
     })
 }
 
@@ -324,14 +334,59 @@ mod tests {
         // Without options, doubles, indicator lights, layers on with others
         // and scan settings the save ends in 0, 0; 0, 0, 0; eight 0 and 0, 0, 0,
         // and then the trackball, the key parts (an empty list, 0) and the
-        // power settings, which 0.5.0 did not write.
+        // power settings and the light chain's power pin, which 0.5.0 did
+        // not write.
         let pointing = postcard::to_slice(&plain.pointing, &mut [0u8; 32]).unwrap().len();
-        let head = encode(&plain, buf).unwrap() - 16 - pointing - 1 - power_len(&plain.power);
+        let head = encode_old(&plain, buf).unwrap() - 16 - pointing - 1 - power_len(&plain.power) - light_power_len(&plain);
         head + postcard::to_slice(&config.scan, &mut buf[head..]).unwrap().len()
+    }
+
+    /// A save as firmware 0.11 wrote it: without the indicators'
+    /// brightness, which comes last.
+    fn encode_old(config: &Config, buf: &mut [u8]) -> Option<usize> {
+        let levels = postcard::to_slice(&config.indicator_levels, &mut [0u8; 32]).unwrap().len();
+        Some(encode(config, buf)? - levels)
+    }
+
+    #[test]
+    fn indicator_levels_are_kept_and_a_save_from_0_11_has_none() {
+        let mut buf = std::vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        config.light_power = Some(31);
+        config.indicator_levels = [40, 255, 0].into_iter().collect();
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert_eq!((&loaded.indicator_levels, loaded.light_power), (&config.indicator_levels, Some(31)));
+
+        let len = encode_old(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert_eq!((loaded.indicator_levels.len(), loaded.light_power), (0, Some(31)));
     }
 
     fn power_len(power: &PowerConfig) -> usize {
         postcard::to_slice(power, &mut [0u8; 64]).unwrap().len()
+    }
+
+    fn light_power_len(config: &Config) -> usize {
+        postcard::to_slice(&config.light_power, &mut [0u8; 8]).unwrap().len()
+    }
+
+    #[test]
+    fn the_light_power_pin_is_kept_and_a_save_from_0_10_0_has_none() {
+        let mut buf = std::vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        config.light_power = Some(31);
+        let len = encode_old(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert_eq!(loaded.light_power, Some(31));
+
+        // 0.10.0 ended with the power settings.
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len - light_power_len(&config)], &mut loaded).is_some());
+        assert_eq!((loaded.light_power, &loaded.scan), (None, &config.scan));
     }
 
     #[test]
@@ -357,14 +412,14 @@ mod tests {
         config.combo_options.push(ComboOptions { layers: 5, sequence: true }).unwrap();
         config.doubles.push(7).unwrap();
         config.power = PowerConfig { battery: jmk_proto::Battery::Divider { pin: 31, ratio_permille: 2961, enable_low: Some(14) }, sleep_after_min: 30 };
-        let len = encode(&config, &mut buf).unwrap();
+        let len = encode_old(&config, &mut buf).unwrap();
         let mut loaded = Box::new(Config::new());
         assert!(decode(&buf[..len], &mut loaded).is_some());
         assert_eq!((&loaded.combo_options, &loaded.doubles, &loaded.scan), (&config.combo_options, &config.doubles, &config.scan));
         assert_eq!(loaded.power, config.power);
 
         // 0.9.0 stopped after the key parts, before the power settings.
-        let len = len - power_len(&config.power);
+        let len = len - light_power_len(&config) - power_len(&config.power);
         let mut loaded = Box::new(Config::new());
         assert!(decode(&buf[..len], &mut loaded).is_some());
         assert_eq!(loaded.scan, config.scan);
@@ -386,11 +441,12 @@ mod tests {
         let mut config = sample();
         config.doubles.push(7).unwrap();
         config.power = PowerConfig { battery: jmk_proto::Battery::Vddh, sleep_after_min: 15 };
-        let len = encode(&config, &mut buf).unwrap();
+        let len = encode_old(&config, &mut buf).unwrap();
         // 0.5.4 of that branch: the scan settings, then the power settings,
         // and neither trackball nor key parts (an empty list, 0).
         let power = power_len(&config.power);
         let pointing = postcard::to_slice(&config.pointing, &mut [0u8; 32]).unwrap().len();
+        let len = len - light_power_len(&config);
         let head = len - power - 1 - pointing;
         let mut old = buf[..head].to_vec();
         old.extend_from_slice(&buf[len - power..len]);
@@ -414,7 +470,7 @@ mod tests {
             scroll: true,
             scroll_counts: 30,
         };
-        let len = encode(&config, &mut buf).unwrap();
+        let len = encode_old(&config, &mut buf).unwrap();
         let mut loaded = Box::new(Config::new());
         assert!(decode(&buf[..len], &mut loaded).is_some());
         assert_eq!(loaded.pointing, config.pointing);
@@ -424,7 +480,7 @@ mod tests {
         // and the key parts (an empty list, 0).
         let pointing = postcard::to_slice(&config.pointing, &mut [0u8; 32]).unwrap().len();
         let mut loaded = Box::new(Config::new());
-        assert!(decode(&buf[..len - power_len(&config.power) - 1 - pointing], &mut loaded).is_some());
+        assert!(decode(&buf[..len - light_power_len(&config) - power_len(&config.power) - 1 - pointing], &mut loaded).is_some());
         assert_eq!((&loaded.pointing, &loaded.scan), (&PointingConfig::NONE, &config.scan));
     }
 
@@ -437,7 +493,7 @@ mod tests {
         // An ISO Enter at index 1.
         config.key_parts.push(jmk_proto::KeyPart { key: 1, x: -25, y: 0, w: 150, h: 100 }).unwrap();
         config.pointing.cpi = 1600;
-        let len = encode(&config, &mut buf).unwrap();
+        let len = encode_old(&config, &mut buf).unwrap();
         let mut loaded = Box::new(Config::new());
         assert!(decode(&buf[..len], &mut loaded).is_some());
         assert_eq!((&loaded.layout, &loaded.key_parts, loaded.pointing.cpi), (&config.layout, &config.key_parts, 1600));
@@ -445,13 +501,13 @@ mod tests {
         // Firmware 0.7.0 ended with the trackball, before the key parts and the power settings.
         let parts = postcard::to_slice(&config.key_parts, &mut [0u8; 64]).unwrap().len();
         let mut loaded = Box::new(Config::new());
-        assert!(decode(&buf[..len - power_len(&config.power) - parts], &mut loaded).is_some());
+        assert!(decode(&buf[..len - light_power_len(&config) - power_len(&config.power) - parts], &mut loaded).is_some());
         assert_eq!((&loaded.layout, loaded.pointing.cpi), (&config.layout, 1600));
         assert!(loaded.key_parts.is_empty());
 
         // A part for a key the layout does not have is not a save this firmware wrote.
         config.key_parts[0].key = 3;
-        let len = encode(&config, &mut buf).unwrap();
+        let len = encode_old(&config, &mut buf).unwrap();
         assert!(decode(&buf[..len], &mut Box::new(Config::new())).is_none());
     }
 }

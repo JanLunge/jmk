@@ -168,7 +168,9 @@ export function boardsFor(mcu: Mcu): Board[] {
 }
 
 export function findBoard(id: string, mcu: Mcu, usablePins: number): Board {
-  return BOARDS.find((board) => board.id === id) ?? genericBoard(mcu, usablePins)
+  // A controller saved for another chip (left from an earlier setup) does not
+  // describe this one: its pins would not be this chip's.
+  return boardsFor(mcu).find((board) => board.id === id) ?? genericBoard(mcu, usablePins)
 }
 
 export function boardPads(board: Board): Pad[] {

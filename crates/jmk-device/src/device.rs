@@ -10,7 +10,7 @@ use jmk_proto::{
 
 use crate::config::{Config, MacroError};
 use crate::cursor::Cursor;
-use crate::lights::Lights;
+use crate::lights::{IndicatorLooks, Lights};
 use crate::link::{Link, Motion, Own, Post, Remote, Split, CHUNK};
 use crate::peer::{self, Peer, Taken};
 use crate::pins::{is_usable, Pins, Pull};
@@ -129,7 +129,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     pub fn new(board: Board, mut pins: P, mut storage: Storage<F>, config: &'a mut Config) -> Self {
         storage.load(config);
         // A save from another chip may name pins this one does not have.
-        if validate(&config.hardware, &config.more_wiring, &config.lighting, board_pins(&config.indicators, &config.power), config.pointing.sensor, &pins).is_err() {
+        if validate(&config.hardware, &config.more_wiring, &config.lighting, board_pins(&config.indicators, &config.power, config.light_power), config.pointing.sensor, &pins).is_err() {
             config.reset();
         }
         let mut scanner = Scanner::new();
@@ -198,6 +198,20 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// wiring allows it; see [`WakePlan`](crate::WakePlan).
     pub fn wake_plan(&self) -> Option<crate::WakePlan> {
         crate::scan::wake_plan(&self.config.hardware, &self.config.more_wiring, &self.config.scan)
+    }
+
+    /// Switch off what draws current and keeps doing so while the chip is
+    /// off: the light chain's power.
+    pub fn before_sleep(&mut self) {
+        self.lights.power_off(self.config.light_power, &mut self.pins);
+    }
+
+    /// Call before the port's light driver lets go of the old data pin: the
+    /// chain there keeps its last colours, so it is sent dark ones first.
+    /// Returns whether a picture went out that the port should let the
+    /// driver finish (some milliseconds) before it changes the pin.
+    pub fn darken_lights(&mut self) -> bool {
+        self.lights.darken(&mut self.pins)
     }
 
     /// The configuration in force, e.g. for the port to set up the split link.
@@ -282,7 +296,8 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         // what the other one says.
         let shows = (engine.active_layers(&**config) as u8, self.locks);
         let shown = if *leading { shows } else { split.shows() };
-        lights.tick(&config.lighting, &config.indicators, shown, now, split.clock(now, *leading), pins);
+        let looks = IndicatorLooks { indicators: &config.indicators, levels: &config.indicator_levels, layer_colors: &config.layer_colors };
+        lights.tick(&config.lighting, looks, config.light_power, shown, now, split.clock(now, *leading), pins);
         let prober = match &mut self.mode {
             Mode::Probing(prober) => prober,
             Mode::Holding(_) => return,
@@ -309,7 +324,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     let pos = pos as u16;
                     *active_at = now;
                     if pressed {
-                        lights.key_pressed(&config.lighting, pos);
+                        lights.key_pressed(&config.lighting, &config.layout, &config.key_parts, pos, now);
                     }
                     if leads {
                         engine.key_event(config, out, pos, pressed, now);
@@ -668,7 +683,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 Ok(Response::Ok)
             }
             Request::SetHardware(hardware) => {
-                validate(&hardware, &self.config.more_wiring, &self.config.lighting, board_pins(&self.config.indicators, &self.config.power), self.config.pointing.sensor, &self.pins)?;
+                validate(&hardware, &self.config.more_wiring, &self.config.lighting, board_pins(&self.config.indicators, &self.config.power, self.config.light_power), self.config.pointing.sensor, &self.pins)?;
                 self.stop_probe();
                 self.release_matrix_pins();
                 self.config.hardware = hardware;
@@ -682,7 +697,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 if more.iter().any(|part| *part == MatrixConfig::None) {
                     return Err(Error::OutOfRange);
                 }
-                validate(&self.config.hardware, &more, &self.config.lighting, board_pins(&self.config.indicators, &self.config.power), self.config.pointing.sensor, &self.pins)?;
+                validate(&self.config.hardware, &more, &self.config.lighting, board_pins(&self.config.indicators, &self.config.power, self.config.light_power), self.config.pointing.sensor, &self.pins)?;
                 self.stop_probe();
                 self.release_matrix_pins();
                 self.config.more_wiring = more;
@@ -711,9 +726,21 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 if !self.pins.supports_battery(&power.battery) {
                     return Err(Error::Unsupported);
                 }
-                let board = board_pins(&self.config.indicators, &power);
+                let board = board_pins(&self.config.indicators, &power, self.config.light_power);
                 validate(&self.config.hardware, &self.config.more_wiring, &self.config.lighting, board, self.config.pointing.sensor, &self.pins)?;
                 self.config.power = power;
+                Ok(Response::Ok)
+            }
+            Request::GetLightPower => Ok(Response::LightPower(self.config.light_power)),
+            Request::SetLightPower(pin) => {
+                let board = board_pins(&self.config.indicators, &self.config.power, pin);
+                validate(&self.config.hardware, &self.config.more_wiring, &self.config.lighting, board, self.config.pointing.sensor, &self.pins)?;
+                if let Some(old) = self.config.light_power.filter(|old| Some(*old) != pin) {
+                    // Let the old pin go, so the chain loses its power.
+                    self.pins.input(old, crate::pins::Pull::None);
+                }
+                self.config.light_power = pin;
+                self.lights.changed();
                 Ok(Response::Ok)
             }
             Request::GetPointing => Ok(Response::Pointing(PointingStatus { config: self.config.pointing.clone(), found: self.sensor })),
@@ -722,7 +749,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     return Err(Error::OutOfRange);
                 }
                 let config = &self.config;
-                validate(&config.hardware, &config.more_wiring, &config.lighting, board_pins(&config.indicators, &config.power), pointing.sensor, &self.pins)?;
+                validate(&config.hardware, &config.more_wiring, &config.lighting, board_pins(&config.indicators, &config.power, config.light_power), pointing.sensor, &self.pins)?;
                 if pointing.sensor != self.config.pointing.sensor {
                     // Found again once the port has set the sensor up.
                     self.sensor = None;
@@ -960,7 +987,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             Request::WatchLog(_) => Err(Error::Unsupported),
             Request::GetLighting => Ok(Response::Lighting(self.config.lighting.clone())),
             Request::SetLighting(lighting) => {
-                validate(&self.config.hardware, &self.config.more_wiring, &lighting, board_pins(&self.config.indicators, &self.config.power), self.config.pointing.sensor, &self.pins)?;
+                validate(&self.config.hardware, &self.config.more_wiring, &lighting, board_pins(&self.config.indicators, &self.config.power, self.config.light_power), self.config.pointing.sensor, &self.pins)?;
                 self.config.lighting = lighting;
                 self.lights.changed();
                 Ok(Response::Ok)
@@ -980,9 +1007,15 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             }
             Request::GetIndicators => Ok(Response::Indicators(self.config.indicators.clone())),
             Request::SetIndicators(indicators) => {
-                validate(&self.config.hardware, &self.config.more_wiring, &self.config.lighting, board_pins(&indicators, &self.config.power), self.config.pointing.sensor, &self.pins)?;
+                validate(&self.config.hardware, &self.config.more_wiring, &self.config.lighting, board_pins(&indicators, &self.config.power, self.config.light_power), self.config.pointing.sensor, &self.pins)?;
                 self.release_plain_light();
                 self.config.indicators = indicators;
+                self.lights.changed();
+                Ok(Response::Ok)
+            }
+            Request::GetIndicatorLevels => Ok(Response::IndicatorLevels(self.config.indicator_levels.clone())),
+            Request::SetIndicatorLevels(levels) => {
+                self.config.indicator_levels = levels;
                 self.lights.changed();
                 Ok(Response::Ok)
             }
@@ -1124,8 +1157,8 @@ fn validate(
 }
 
 /// The pins of the board's own parts, for [`validate`].
-fn board_pins(indicators: &Indicators, power: &PowerConfig) -> impl Iterator<Item = Pin> + Clone {
-    indicators.pin.into_iter().chain(power.battery.pins())
+fn board_pins(indicators: &Indicators, power: &PowerConfig, light_power: Option<Pin>) -> impl Iterator<Item = Pin> + Clone {
+    indicators.pin.into_iter().chain(power.battery.pins()).chain(light_power)
 }
 
 /// Every pin must exist, be free for wiring, not be reserved and appear once.

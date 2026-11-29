@@ -95,11 +95,23 @@ export function touches(key: KeyGeometry, box: Bounds): boolean {
 }
 
 /**
+ * A stepped key, like a stepped Caps Lock: its first rectangle, the raised
+ * top, lies inside its second, the base, which shows beside it as a lower step.
+ */
+export function isStepped(key: KeyGeometry): boolean {
+  const [top, base] = parts(key)
+  if (!base) return false
+  const inside = top.x >= base.x && top.y >= base.y && top.x + top.w <= base.x + base.w && top.y + top.h <= base.y + base.h
+  return inside && (top.w < base.w || top.h < base.h)
+}
+
+/**
  * Where a key's legend goes: the larger of its two rectangles, so an ISO
- * Enter is labelled in its tall part and a stepped Caps Lock across its
- * whole width. Before rotation, like the key.
+ * Enter is labelled in its tall part; on a stepped key, its raised part.
+ * Before rotation, like the key.
  */
 export function labelBox(key: KeyGeometry): KeyRect {
+  if (isStepped(key)) return parts(key)[0]
   return parts(key).reduce((best, part) => (part.w * part.h > best.w * best.h ? part : best))
 }
 

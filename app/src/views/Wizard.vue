@@ -46,7 +46,7 @@ import { desktop, type BootDrive } from '../lib/desktop'
 import { localPositions, parseDefinition, positionCount as definitionPositions, type Definition } from '../lib/definition'
 import { arrivals as allArrivals, bootDrives, carriedVersion, installArrival, installOnBoard, updateDue, updateFirmware } from '../lib/firmware'
 import SplitPicture, { type PictureBoard } from '../components/SplitPicture.vue'
-import { chooseLink, findWires } from '../lib/cable'
+import { chooseLink, findWires, likelyHalf } from '../lib/cable'
 import { KeyCollector, KnobFinder } from '../lib/collector'
 import { acknowledge, muted } from '../lib/sound'
 import { inferWiring, type KeySignature } from '../lib/infer'
@@ -162,8 +162,10 @@ const otherId = ref<string>()
  * Bluetooth split, found among however many keyboards are plugged in.
  */
 const radioCandidates = computed(() => (hasRadio(props.session) ? others.value.filter((s) => hasRadio(s) && isFresh(s)) : []))
-const other = computed(
-  () => others.value.find((s) => s.id === otherId.value) ?? partnerOf(props.session) ?? radioCandidates.value[0] ?? others.value[0],
+/** Other open keyboards that are new or in their setup: a keyboard in use beside them is not looked at unasked. */
+const freshOthers = computed(() => others.value.filter(isFresh))
+const other = computed(() =>
+  likelyHalf(others.value, others.value.find((s) => s.id === otherId.value), partnerOf(props.session), radioCandidates.value, isFresh),
 )
 
 /** The other half, once a cable to it is known. With it the setup covers both. */
@@ -352,8 +354,9 @@ const joinUnasked = computed(
     !alone.value &&
     cable.state === 'idle' &&
     bothReady.value &&
-    others.value.length === 1 &&
-    isFresh(other.value!) &&
+    // One new board beside this one, however many keyboards in use are plugged in too.
+    freshOthers.value.length === 1 &&
+    other.value === freshOthers.value[0] &&
     (step.value === 'shape' || step.value === 'keys'),
 )
 const searchUnasked = computed(() => joinUnasked.value && !radioBoth.value)
@@ -1031,7 +1034,9 @@ const nextLabel = computed(() => {
                   <span v-if="!bootDrives.length" class="muted small">
                     <template v-if="desktop">
                       Is it a new board without JMK? Hold its BOOT (or BOOTSEL) button while plugging in its USB
-                      cable, then let go. It is offered here for installing. Use a USB cable that carries data;
+                      cable, then let go. It is offered here for installing. Joined to this half by their cable it
+                      has power already, and the button counts only at a start: hold BOOT and tap RESET instead.
+                      Use a USB cable that carries data;
                       many carry power only. Boards with a single button (the 0xCB Helios, for one) work
                       differently: plug the board in, hold the button for a full second, let go.
                     </template>

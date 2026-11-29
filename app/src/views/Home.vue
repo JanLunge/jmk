@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch, watchEffect } from 'vue'
 import { arrivals, installArrival, updateDue, updateNeedsUsb } from '../lib/firmware'
 import SplitPicture, { type PictureBoard } from '../components/SplitPicture.vue'
 import SetupGuide from '../components/SetupGuide.vue'
@@ -69,13 +69,16 @@ watch(
   { immediate: true },
 )
 
+/** The firmware is being copied and the boards are on their way back. */
+const copying = ref(false)
+
 async function install() {
   installing.value = 'waiting'
   installError.value = ''
   const before = new Set(app.sessions.map((session) => session.id))
   // Two new boards at once are most likely the halves of one keyboard:
   // their setup opens once both are ready, not after the first.
-  app.holding = true
+  copying.value = true
   try {
     await Promise.all(arrivals.value.map(installArrival))
     // The boards restart as JMK keyboards and open by themselves.
@@ -92,12 +95,17 @@ async function install() {
   for (let waited = 0; installing.value === 'done' && back().length < expected && waited < 15_000; waited += 100) {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  app.holding = false
+  copying.value = false
   if (!app.currentId && back().length) app.currentId = back()[0].id
 }
 
 /** What the top of the page is about, decided by what is plugged in. */
 const stage = computed(() => (!seen.size ? 'waiting' : installing.value === 'done' && !arrivals.value.length ? 'installed' : 'install'))
+// While a board waits here for its firmware, a keyboard that opens (the
+// other half of a split, say, running on power from the cable between the
+// halves) is listed above instead of taking the screen away from it.
+watchEffect(() => (app.holding = copying.value || stage.value === 'install'))
+onBeforeUnmount(() => (app.holding = false))
 const arriving = computed<PictureBoard[]>(() =>
   [...seen.entries()].slice(0, 2).map(([key, model], index) => {
     const arrival = arrivals.value.find((each) => each.key === key)
@@ -182,6 +190,12 @@ const previews = computed(() =>
                   {{ seen.size > 1 ? 'Two boards without firmware are connected.' : 'A board without firmware is connected.' }}
                   Copying it takes a few seconds.
                 </p>
+                <p v-if="seen.size === 1 && installing === 'idle'" class="muted small" data-test="split-boot-hint">
+                  The other half of a split, joined by its cable, gets its power through that cable, so holding its
+                  BOOT button while plugging it in does nothing. Hold BOOT and tap RESET instead. A half that runs JMK
+                  already needs neither: it is listed above and can be updated from there. Never pull or plug the cable
+                  between the halves while either half has power: that can short its contacts.
+                </p>
               </template>
               <template v-else-if="stage === 'installed'">
                 <h1>Installed.</h1>
@@ -208,8 +222,10 @@ const previews = computed(() =>
               <ul v-if="helping && stage === 'waiting'" class="help-list muted small">
                 <li>A board that runs JMK already opens by itself: new ones in the setup, the others where you left them.</li>
                 <li>
-                  A new board, or one with other firmware: unplug it completely (for a split, the cable between the
-                  halves too), hold BOOT or BOOTSEL, plug in the USB cable, let go.
+                  A new board, or one with other firmware: hold BOOT or BOOTSEL, plug in the USB cable, let go. For a
+                  split whose halves are joined, the half plugged in second has power already through the cable
+                  between them: hold BOOT and tap RESET on it instead. Leave that cable alone while either half has
+                  power.
                   <template v-if="!desktop">A drive appears; copy the JMK firmware file onto it. The desktop app does this for you.</template>
                 </li>
                 <li>Try another USB cable: many carry power only.</li>

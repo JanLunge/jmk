@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 /// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`]; 20 keys made
 /// of two rectangles, [`Request::SetKeyParts`]; 21 [`Request::WatchLog`]; 22 [`LinkConfig::Ble`]
 /// with a main half; 23 [`jmk_core::Basic::Wireless`], [`Request::SetPower`] and
-/// [`Request::GetBattery`].
-pub const PROTOCOL_VERSION: u16 = 23;
+/// [`Request::GetBattery`]; 24 [`Effect::Ripple`] and [`Request::SetLightPower`];
+/// 25 [`Shows::TopLayer`], [`Request::SetIndicatorLevels`] and 16 indicators.
+pub const PROTOCOL_VERSION: u16 = 25;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -27,7 +28,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 10, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 12, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -65,7 +66,7 @@ pub const MAX_NAME: usize = 32;
 /// Lights on one chain.
 pub const MAX_LEDS: usize = 120;
 /// Lights that show a state.
-pub const MAX_INDICATORS: usize = 8;
+pub const MAX_INDICATORS: usize = 16;
 /// Actions per keymap read/write message.
 pub const ACTIONS_PER_CHUNK: usize = 16;
 /// Largest serialised message in either direction.
@@ -396,6 +397,9 @@ pub enum Effect {
     /// Dark until a key is pressed: that key's light flashes and fades. The
     /// underglow flashes on every key.
     Reactive,
+    /// Dark until a key is pressed: a ring of light runs out from that key
+    /// over the whole keyboard, both halves of a split alike, and fades.
+    Ripple,
 }
 
 /// What one group of lights shows.
@@ -451,11 +455,23 @@ pub enum Shows {
     ScrollLock,
     /// This layer is on.
     Layer(u8),
+    /// A layer above the base is on, or the base has a colour of its own:
+    /// the light takes the highest such layer's colour from
+    /// [`LAYER_HUES`], not the indicator's.
+    TopLayer,
 }
+
+/// Hue and saturation of the layer colours as the keyboard stores them
+/// ([`Request::SetLayerColors`]), from 1 on; 0 is none. A layer without a
+/// colour of its own takes one by its place, as the app shows it: layer `n`
+/// above the base has colour `(n - 1) % 10 + 1`, the base none.
+pub const LAYER_HUES: [(u8, u8); 10] = [(27, 244), (154, 194), (113, 233), (0, 182), (192, 167), (134, 248), (234, 177), (59, 227), (17, 232), (153, 72)];
+
 
 /// A light that shows a state: while the state is on it has this colour
 /// instead of its zone's effect. Of several for one light the last one whose
-/// state is on decides.
+/// state is on decides. Each one's brightness is kept apart, in
+/// [`Request::SetIndicatorLevels`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Indicator {
     /// Its place on the chain, or [`Indicator::BOARD`] for the plain light,
@@ -794,6 +810,15 @@ pub enum Request {
     /// at once; a chip that cannot measure that way refuses with
     /// [`Error::Unsupported`].
     SetPower(PowerConfig),
+    GetLightPower,
+    /// The pin that switches the light chain's power on when driven high,
+    /// as on the Glove80, or none. The firmware switches it on only while
+    /// the lights show something.
+    SetLightPower(Option<Pin>),
+    GetIndicatorLevels,
+    /// How bright each indicator in [`Indicators::list`] is when it shows,
+    /// by its place there; one without a level here is at full, 255.
+    SetIndicatorLevels(Vec<u8, MAX_INDICATORS>),
 }
 
 /// How long one [`Request::HostScroll`] lasts.
@@ -831,6 +856,8 @@ pub enum Response {
     Power(PowerConfig),
     /// `other`: the other half of a split, while it is connected.
     Battery { this: Option<BatteryLevel>, other: Option<BatteryLevel> },
+    LightPower(Option<Pin>),
+    IndicatorLevels(Vec<u8, MAX_INDICATORS>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

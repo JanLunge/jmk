@@ -2,7 +2,7 @@
 
 use embassy_futures::select::{select, Either};
 use embassy_futures::yield_now;
-use embassy_time::{Duration, Instant, Ticker};
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
 use jmk_core::Millis;
@@ -98,6 +98,7 @@ pub async fn run<P: Pins, F: NorFlash>(
                     let after = sleep.after_ms.unwrap_or(configured);
                     if after != 0 && device.idle_ms() >= after && device.keys_released() && (sleep.allowed)() {
                         if let Some(plan) = device.wake_plan() {
+                            device.before_sleep();
                             (sleep.enter)(&plan);
                         }
                     }
@@ -136,6 +137,12 @@ pub async fn run<P: Pins, F: NorFlash>(
                 wiring.set_link(now.0);
             }
             if now.1 != wired.1 {
+                // The chain on the old pin keeps its colours: it gets dark
+                // ones while its driver still has it. A whole chain goes
+                // out in under 6 ms, after the one that may be on its way.
+                if device.darken_lights() {
+                    Timer::after_millis(15).await;
+                }
                 wiring.set_light(now.1);
             }
             wired = now;
