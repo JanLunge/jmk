@@ -25,6 +25,7 @@ export type Basic =
   | { MouseWheel: Direction }
   /** Changes what the trackballs do. */
   | { Pointing: PointingKey }
+  | { Wireless: Wireless }
 
 export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
 /**
@@ -33,6 +34,16 @@ export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
  * and step the pointer faster or slower.
  */
 export type PointingKey = 'SwapRoles' | 'Scroll' | 'Slow' | 'AxisLock' | 'Faster' | 'Slower'
+
+/** Bluetooth profiles and the choice between USB and Bluetooth (crates/jmk-core, `Wireless`). */
+export type Wireless =
+  | { Profile: number }
+  | 'NextProfile'
+  | 'PreviousProfile'
+  | 'ForgetProfile'
+  | 'PreferUsb'
+  | 'PreferBluetooth'
+  | 'ToggleOutput'
 
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
 
@@ -74,8 +85,12 @@ export interface EncoderConfig {
   steps_per_detent: number
 }
 
-/** `Wire` is a cable with one data wire, on which the halves take turns. */
-export type LinkConfig = { Uart: { tx: Pin; rx: Pin } } | 'Ble' | { Wire: { pin: Pin } }
+/**
+ * `Wire` is a cable with one data wire, on which the halves take turns.
+ * `Ble` is no cable: the halves talk by Bluetooth, and the `main` one is
+ * the half computers connect to over Bluetooth.
+ */
+export type LinkConfig = { Uart: { tx: Pin; rx: Pin } } | { Ble: { main: boolean } } | { Wire: { pin: Pin } }
 /** `offset` is where this half's positions start in the keymap: 0 for the first half. */
 export type SplitConfig = 'None' | { Half: { link: LinkConfig; offset: number } }
 
@@ -115,6 +130,33 @@ export interface ScanConfig {
 export const NO_SCAN: ScanConfig = { inverted: [], settle_us: 0, drive_idle_high: false }
 /** The longest settle time the firmware accepts. */
 export const MAX_SETTLE_US = 200
+
+/**
+ * Where a board's battery voltage is read (crates/jmk-proto, `Battery`).
+ * `Divider`: through a voltage divider on an analog pin; `ratio_permille`
+ * is the battery's voltage over the pin's, times 1000; `enable_low` is
+ * pulled low while measuring.
+ */
+export type Battery = 'None' | 'Vddh' | { Divider: { pin: Pin; ratio_permille: number; enable_low: Pin | null } }
+/** How the battery is measured, and the minutes without a key before the board sleeps (0: never). */
+export interface PowerConfig {
+  battery: Battery
+  sleep_after_min: number
+}
+/** A battery as last measured; `usb_power`: USB supplies power, so it charges. */
+export interface BatteryLevel {
+  percent: number
+  millivolts: number
+  usb_power: boolean
+}
+/** This board's battery and, for a split, the other half's while connected; null where not measured. */
+export interface Batteries {
+  this: BatteryLevel | null
+  other: BatteryLevel | null
+}
+export const DEFAULT_POWER: PowerConfig = { battery: 'None', sleep_after_min: 15 }
+/** The nRF52840's analog pins, AIN0 to AIN7. */
+export const ANALOG_PINS: Pin[] = [2, 3, 4, 5, 28, 29, 30, 31]
 
 export type ColorOrder = 'Grb' | 'Rgb'
 export type Effect = 'Off' | 'Solid' | 'Breathing' | 'Rainbow' | 'Reactive'
@@ -314,6 +356,9 @@ export type Request =
   | { SplitAgreed: { digest: number; revision: number } }
   | 'GetScan'
   | { SetScan: ScanConfig }
+  | 'GetPower'
+  | 'GetBattery'
+  | { SetPower: PowerConfig }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
   | 'GetPointing'
@@ -363,6 +408,8 @@ export type Response =
   | { Scan: ScanConfig }
   | { Pointing: PointingStatus }
   | { KeyParts: KeyPart[] }
+  | { Power: PowerConfig }
+  | { Battery: Batteries }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

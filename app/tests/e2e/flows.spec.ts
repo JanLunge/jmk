@@ -168,6 +168,8 @@ test('layers and hold-tap', async ({ page }) => {
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
   await page.click('[data-test=tab-layers]')
   await page.click('[data-test=layer-hold-1]')
+  // No radio, no Bluetooth keys.
+  await expect(page.locator('[data-test=tab-bluetooth]')).toHaveCount(0)
 
   await tap(page, 1) // base layer: b
   await hold(page, 0)
@@ -1280,4 +1282,79 @@ test('linux: a keyboard the system keeps the app from is let in with one click',
 
   await page.click('[data-test=linux-allow]')
   await expect(notice).toHaveCount(0)
+})
+
+test('wireless split: the halves join by Bluetooth, the main half is chosen in the setup and swapped later', async ({ page }) => {
+  await page.goto('/')
+  await pickDemo(page, 'wireless')
+  await plugInNew(page)
+  // Two new boards with a radio need no cable search: they are joined by Bluetooth right away.
+  const heading = page.locator('[data-test=keys-heading]')
+  await expect(heading).toHaveText('Press any key under your left hand.', { timeout: 20_000 })
+  await expect(page.locator('[data-test=split-searching]')).toHaveCount(0)
+  await page.waitForTimeout(750)
+  await tap(page, 0)
+  // The main half is the left one unless chosen otherwise; here the right one is.
+  const main = page.locator('[data-test=toggle-main]')
+  await expect(main).toHaveText('Main half: left half')
+  await main.click()
+  await expect(main).toHaveText('Main half: right half')
+  await openShape(page)
+  await expect(page.locator('[data-test=radio-linked]')).toContainText('Computers connect to the main half by Bluetooth')
+  await expect(page.locator('[data-test=main-other]')).toBeChecked()
+  await page.click('[data-test=back]')
+
+  const count = await virtualKeys(page).count()
+  for (let key = 1; key < count; key++) await tap(page, key)
+  await expect(page.locator('[data-test=count]')).toContainText(`${count} keys`)
+  await page.click('[data-test=next]')
+  await skipArranging(page)
+  await expect(splitStatus(page)).toHaveAttribute('title', /types for both/, { timeout: 10_000 })
+  await giveLetters(page)
+
+  await page.click('[data-test=nav-hardware]')
+  const role = page.locator('[data-test=radio-role]')
+  await expect(role).toContainText('The other half is the main one')
+  // Swapped, and saved on both halves.
+  await page.click('[data-test=swap-main]')
+  await expect(toast(page, 'This half is the main one now')).toBeVisible({ timeout: 15_000 })
+  await expect(role).toContainText('This half is the main one')
+  await expect(page.locator('[data-test=save]')).toHaveText('Saved')
+
+  // With the left half's USB out it runs on its battery, and its keys still
+  // arrive, through the right half, once the halves have found each other again.
+  await page.click('[data-test=usb-0]')
+  await expect(splitStatus(page)).toHaveAttribute('title', /right half on USB · left half by Bluetooth/, { timeout: 15_000 })
+  await tap(page, 0)
+  await tap(page, 17)
+  await expect(typed(page)).toHaveText('ar')
+
+  // How the battery is measured and when the board sleeps, per half.
+  await page.click('[data-test=nav-hardware]')
+  const power = page.locator('[data-test=power]')
+  await expect(power.locator('[data-test=battery-kind]')).toHaveValue('None')
+  await power.locator('[data-test=battery-kind]').selectOption('Divider')
+  await power.locator('[data-test=battery-ratio]').fill('2.5')
+  await power.locator('[data-test=battery-ratio]').dispatchEvent('change')
+  await power.locator('[data-test=sleep-after]').selectOption('30')
+  // Saved by itself, and kept: a setting the keyboard refused would be back as before.
+  await expect(page.locator('[data-test=save]')).toHaveText('Saved')
+  await page.click('[data-test=nav-keymap]')
+  await page.click('[data-test=nav-hardware]')
+  await expect(power.locator('[data-test=battery-kind]')).toHaveValue('Divider')
+  await expect(power.locator('[data-test=battery-ratio]')).toHaveValue('2.5')
+  await expect(power.locator('[data-test=sleep-after]')).toHaveValue('30')
+  // Measured from now on, and shown with the halves at the top: this half's
+  // battery, and the other half's once it measures too.
+  await expect(page.locator('[data-test=battery]')).toHaveText(/^[LR] 76%$/, { timeout: 10_000 })
+
+  // A board with a radio offers keys for Bluetooth profiles.
+  await page.click('[data-test=nav-keymap]')
+  await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.click('[data-test=tab-bluetooth]')
+  await page.click('[data-test=bt-profile-1]')
+  await expect(page.locator('[data-test=action-description]')).toContainText('Bluetooth profile 2')
+  await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('BT2')
+  await page.click('[data-test=bt-ToggleOutput]')
+  await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('USB⇄BT')
 })

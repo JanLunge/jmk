@@ -22,6 +22,10 @@ interface Kept {
   firstId?: string
   secondId?: string
   cables: Map<string, { tx: Pin; rx: Pin }>
+  /** Halves that are to talk by Bluetooth instead. */
+  radios: Map<string, { main: boolean }>
+  /** The half chosen as the main one of two that talk by Bluetooth; without a choice, the first half. */
+  mainId?: string
   /** The half of each key found, oldest first, for taking the last one back. */
   history: string[]
 }
@@ -52,7 +56,7 @@ import { ALPHAS, letterActions, rowLayout, splitRows } from '../lib/starter'
 import LetterRows from '../components/LetterRows.vue'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../lib/protocol'
 import { LIMITS } from '../lib/protocol'
-import { applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, linkFor, isConfigured, knobSpot, linkPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../lib/session'
+import { applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
 
@@ -62,7 +66,7 @@ const props = defineProps<{ session: Session }>()
 const STEPS = ['board', 'shape', 'keys', 'rows', 'letters', 'result'] as const
 type Step = (typeof STEPS)[number]
 const resumed = resume.get(props.session.id)
-const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), history: [] }
+const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
 kept.set(props.session.id, mine)
 const step = ref<Step>(resumed?.step ?? 'keys')
 const stepIndex = computed(() => STEPS.indexOf(step.value))
@@ -83,7 +87,13 @@ const boards = computed(() => [...boardsFor(info.mcu), genericBoard(info.mcu, in
  */
 const AUTO = 'auto'
 const shapes = boardsFor(info.mcu)
-const boardId = ref(resumed?.boardId || props.session.meta.controller || (shapes.length > 1 ? AUTO : boards.value[0].id))
+/**
+ * nRF52840 boards come in many more shapes than the catalogue knows, and
+ * whole keyboards (the Glove80) carry the chip on their own board: until
+ * the user picks one, every usable pin is looked at.
+ */
+const openEnded = info.mcu === 'Nrf52840'
+const boardId = ref(resumed?.boardId || props.session.meta.controller || (shapes.length > 1 || openEnded ? AUTO : boards.value[0].id))
 const usedPins = computed(() =>
   [...mine.setups.values()].flatMap((setup) => [
     ...setup.collector.keys.flatMap((key) => (key.kind === 'link' ? [key.driven, key.sensed] : [key.pin])),
@@ -91,12 +101,16 @@ const usedPins = computed(() =>
   ]),
 )
 const settledShape = computed(() => shapeFromPins(usedPins.value))
-const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? shapes[shapes.length - 1].id) : boardId.value))
+const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? (openEnded ? 'generic' : shapes[shapes.length - 1].id)) : boardId.value))
 /** Both halves of a split are taken to be built on the same controller. */
 const boardOf = (session: Session) => findBoard(resolvedId.value, session.info.mcu, session.info.usable_pins)
 /** Pins of a board that could carry wiring. */
 const reachable = (session: Session) =>
-  boardId.value === AUTO ? pinsOfAnyShape(session.info.mcu, session.info.usable_pins) : wirablePins(boardOf(session), session.info.usable_pins)
+  boardId.value === AUTO
+    ? openEnded
+      ? wirablePins(genericBoard(session.info.mcu, session.info.usable_pins), session.info.usable_pins)
+      : pinsOfAnyShape(session.info.mcu, session.info.usable_pins)
+    : wirablePins(boardOf(session), session.info.usable_pins)
 const board = computed(() => boardOf(props.session))
 const boardName = computed(() => (boardId.value === AUTO && !settledShape.value ? `${chipLabel(info.mcu)} controller` : board.value.name))
 const reserved = reactive(new Set<Pin>(props.session.hardware.reserved_pins))
@@ -124,6 +138,10 @@ const canSplit = (s: Session) => s.info.protocol >= SPLIT_PROTOCOL
 const stale = (s: Session) => !canSplit(s) || updateDue(s)
 /** The cable pins known for a half: just found, or set up before. */
 const cableOf = (s: Session) => s.cable ?? linkPins(s.hardware)
+/** A half that is to talk to the other one by Bluetooth: just chosen, or set up before. */
+const radioOf = (s: Session) => s.radio ?? radioLink(s.hardware)
+/** How a half reaches the other one is known. */
+const joined = (s: Session) => !!cableOf(s) || !!radioOf(s)
 /** A board that is new or in its setup: looking for a cable on it interrupts nothing. */
 const isFresh = (s: Session) => !isConfigured(s) || s.setup
 
@@ -139,7 +157,14 @@ const others = computed(() =>
   }),
 )
 const otherId = ref<string>()
-const other = computed(() => others.value.find((s) => s.id === otherId.value) ?? partnerOf(props.session) ?? others.value[0])
+/**
+ * New boards with a radio, when this one has one too: the halves of a
+ * Bluetooth split, found among however many keyboards are plugged in.
+ */
+const radioCandidates = computed(() => (hasRadio(props.session) ? others.value.filter((s) => hasRadio(s) && isFresh(s)) : []))
+const other = computed(
+  () => others.value.find((s) => s.id === otherId.value) ?? partnerOf(props.session) ?? radioCandidates.value[0] ?? others.value[0],
+)
 
 /** The other half, once a cable to it is known. With it the setup covers both. */
 const secondId = ref(mine.secondId)
@@ -160,6 +185,7 @@ const lonelyHalf = computed(
 
 function adopt(half: Session) {
   for (const each of [props.session, half]) if (each.cable) mine.cables.set(each.id, each.cable)
+  for (const each of [props.session, half]) if (each.radio) mine.radios.set(each.id, each.radio)
   secondId.value = half.id
   led.set(half.id, props.session.id)
   pairUp(props.session, half)
@@ -291,11 +317,36 @@ const picture = computed<{ boards: PictureBoard[]; cable: 'idle' | 'searching' |
 
 /** Both boards are here and their firmware knows about halves. */
 const bothReady = computed(() => !!other.value && canSplit(props.session) && canSplit(other.value))
+/** Both boards have a radio: they can do without a cable. */
+const radioBoth = computed(() => !!other.value && hasRadio(props.session) && hasRadio(other.value))
+
+/**
+ * Make the other board this one's second half, talking by Bluetooth. Which
+ * of the two is the main half, the one computers connect to, is settled
+ * when the setup ends (see `mainId`).
+ */
+function linkByRadio() {
+  const candidate = other.value
+  if (!candidate) return
+  props.session.cable = candidate.cable = undefined
+  props.session.radio = { main: true }
+  candidate.radio = { main: false }
+  adopt(candidate)
+}
+
+/** The half chosen as the main one; until there is a choice, the half whose keys come first. */
+const chosenMain = ref(mine.mainId)
+watch(chosenMain, (id) => (mine.mainId = id))
+const mainId = computed(() => (chosenMain.value && halves.value.some((half) => half.id === chosenMain.value) ? chosenMain.value : ordered.value[0].id))
+const mainHalf = computed(() => halves.value.find((half) => half.id === mainId.value))
+const setMain = (half: Session) => (chosenMain.value = half.id)
+/** Make the other one of the two halves the main one. */
+const toggleMain = () => setMain(halves.value.find((half) => half.id !== mainId.value) ?? props.session)
 
 // A second board that is clearly new is checked for a cable without asking,
 // as long as no key has been pressed yet. A keyboard that is in use is only
 // touched when the user says so: it cannot type while the search runs.
-const searchUnasked = computed(
+const joinUnasked = computed(
   () =>
     !isSplit.value &&
     !alone.value &&
@@ -303,6 +354,23 @@ const searchUnasked = computed(
     bothReady.value &&
     others.value.length === 1 &&
     isFresh(other.value!) &&
+    (step.value === 'shape' || step.value === 'keys'),
+)
+const searchUnasked = computed(() => joinUnasked.value && !radioBoth.value)
+/**
+ * Two new boards with a radio each are joined by Bluetooth the same way,
+ * without asking, also next to other keyboards that are set up already:
+ * nothing is searched on those.
+ */
+const radioUnasked = computed(
+  () =>
+    !isSplit.value &&
+    !alone.value &&
+    cable.state === 'idle' &&
+    bothReady.value &&
+    radioBoth.value &&
+    radioCandidates.value.length === 1 &&
+    other.value === radioCandidates.value[0] &&
     (step.value === 'shape' || step.value === 'keys'),
 )
 
@@ -480,12 +548,14 @@ watch(step, async (now) => {
   else if (!listens(now) && now !== 'result') await stopProbing()
 })
 watch(searchUnasked, (now) => now && findCable(true))
+watch(radioUnasked, (now) => now && linkByRadio())
 aboutToSearch.value = searchUnasked.value && !led.has(props.session.id)
 // A half that was unplugged keeps its place and its keys. When it is back it
 // is a new connection to the same board: tell it again what to look at.
 watch(second, async (now, before) => {
   if (!now || now === before) return
   if (!now.cable && mine.cables.has(now.id)) now.cable = mine.cables.get(now.id)
+  if (!now.radio && mine.radios.has(now.id)) now.radio = mine.radios.get(now.id)
   led.set(now.id, props.session.id)
   if (step.value !== 'keys' || !probing) return
   ensure(now)
@@ -502,10 +572,13 @@ onMounted(async () => {
   }
   led.delete(props.session.id)
   if (!props.session.cable && mine.cables.has(props.session.id)) props.session.cable = mine.cables.get(props.session.id)
+  if (!props.session.radio && mine.radios.has(props.session.id)) props.session.radio = mine.radios.get(props.session.id)
   // Halves that were paired before, with their cable known, need no search.
   const partner = partnerOf(props.session)
   if (partner && !partner.cable && mine.cables.has(partner.id)) partner.cable = mine.cables.get(partner.id)
-  if (partner && !partner.closed && cableOf(partner) && cableOf(props.session) && canSplit(partner) && canSplit(props.session)) adopt(partner)
+  if (partner && !partner.radio && mine.radios.has(partner.id)) partner.radio = mine.radios.get(partner.id)
+  if (partner && !partner.closed && joined(partner) && joined(props.session) && canSplit(partner) && canSplit(props.session)) adopt(partner)
+  else if (radioUnasked.value) linkByRadio()
   else if (searchUnasked.value) {
     aboutToSearch.value = false
     await findCable(true)
@@ -544,6 +617,7 @@ const plans = computed(() => {
   return results.value.map(({ half, result }) => {
     if (!result.ok) return undefined
     const link = cableOf(half)
+    const radio = radioOf(half)
     // How this board's sensors are driven stays as it was set.
     const { settle_us = 0, drive_idle_high = false } = half.hardware.scan ?? {}
     const { inverted } = result.wiring
@@ -555,7 +629,13 @@ const plans = computed(() => {
       reserved_pins: [...reserved],
       debounce_ms: 5,
       encoders: [...setupOf(half).encoders],
-      split: isSplit.value && link ? { Half: { link: linkFor(link), offset } } : 'None',
+      split: !isSplit.value
+        ? 'None'
+        : radio
+          ? { Half: { link: { Ble: { main: half.id === mainId.value } }, offset } }
+          : link
+            ? { Half: { link: linkFor(link), offset } }
+            : 'None',
     }
     const plan = { half, hardware, positions: result.wiring.positions, offset }
     offset += localPositions(hardware)
@@ -881,7 +961,12 @@ const nextLabel = computed(() => {
         <div class="col text">
           <span class="chip accent">Split keyboard</span>
           <h1>Two halves, set up together.</h1>
-          <p class="muted">
+          <p v-if="radioBoth" class="muted" data-test="radio-intro">
+            Both boards have a radio, so the halves can do without a cable: they talk by Bluetooth. Give each its
+            own USB cable to the computer for the setup, and then you press the keys of both halves on one page.
+            Afterwards the main half is the one computers connect to by Bluetooth.
+          </p>
+          <p v-else class="muted">
             Join the halves with their cable and give each its own USB cable to the computer. The app finds the
             cable by itself, and then you press the keys of both halves on one page. Afterwards either half can
             be the one plugged into the computer.
@@ -963,8 +1048,34 @@ const nextLabel = computed(() => {
             <li :class="isSplit ? 'done' : other ? 'now' : ''" data-test="guide-cable">
               <span class="mark" />
               <div class="col">
-                <strong>{{ isSplit ? 'The cable between the halves is found' : 'Find the cable between the halves' }}</strong>
-                <div v-if="cable.state === 'searching'" class="col" data-test="cable-searching">
+                <strong>
+                  {{
+                    isSplit && radioOf(session)
+                      ? 'The halves talk by Bluetooth'
+                      : isSplit
+                        ? 'The cable between the halves is found'
+                        : radioBoth
+                          ? 'Link the halves'
+                          : 'Find the cable between the halves'
+                  }}
+                </strong>
+                <div v-if="isSplit && radioOf(session)" class="col" data-test="radio-linked">
+                  <span class="muted small">
+                    Computers connect to the main half by Bluetooth, and it passes on the other half's keys. Either half
+                    can still type over USB. You can swap them later under Hardware.
+                  </span>
+                  <div class="col main-choice" data-test="main-half">
+                    <label class="row">
+                      <input type="radio" name="main-half" :checked="mainId === session.id" data-test="main-this" @change="setMain(session)" />
+                      {{ nameOf(session) }} is the main half
+                    </label>
+                    <label v-if="second" class="row">
+                      <input type="radio" name="main-half" :checked="mainId === second.id" data-test="main-other" @change="setMain(second)" />
+                      {{ nameOf(second) }} is the main half
+                    </label>
+                  </div>
+                </div>
+                <div v-else-if="cable.state === 'searching'" class="col" data-test="cable-searching">
                   <span class="muted small">Looking at every pin… neither half types for a few seconds.</span>
                   <progress :value="cable.progress" max="1" />
                 </div>
@@ -982,6 +1093,10 @@ const nextLabel = computed(() => {
                     Done by itself once both halves are here. You do not need to know which pins the cable is on.
                   </span>
                   <span v-else-if="!bothReady" class="muted small">Needs current firmware on both halves; see above.</span>
+                  <div v-else-if="radioBoth" class="row wrap">
+                    <button class="btn small primary" data-test="link-radio" @click="linkByRadio">Link them by Bluetooth</button>
+                    <button class="btn small ghost" data-test="find-cable" @click="findCable()">They have a cable</button>
+                  </div>
                   <div v-else class="row wrap">
                     <button class="btn small primary" data-test="find-cable" @click="findCable()">
                       Find the cable to {{ nameOf(other) }}
@@ -994,7 +1109,7 @@ const nextLabel = computed(() => {
             </li>
           </ol>
           <div v-if="cable.state !== 'searching'" class="row wrap">
-            <button v-if="isSplit && other && isFresh(other)" class="btn small ghost" data-test="find-cable-again" @click="findCable()">Look for the cable again</button>
+            <button v-if="isSplit && other && isFresh(other) && !radioOf(session)" class="btn small ghost" data-test="find-cable-again" @click="findCable()">Look for the cable again</button>
             <button v-if="isSplit || session.hardware.split !== 'None'" class="btn small ghost" data-test="set-up-alone" @click="setUpAlone">
               Set this board up on its own instead
             </button>
@@ -1244,6 +1359,15 @@ const nextLabel = computed(() => {
       <template v-if="view === 'keys'">
         <button class="btn ghost" :disabled="!keyTotal" data-test="undo-key" @click="undoLast">Undo</button>
         <button v-if="isSplit" class="btn ghost" :disabled="!firstId" data-test="swap-sides" @click="swapSides">Swap sides</button>
+        <button
+          v-if="isSplit && radioOf(session) && mainHalf"
+          class="btn ghost"
+          data-test="toggle-main"
+          title="The main half is the one computers connect to by Bluetooth. Click for the other one."
+          @click="toggleMain"
+        >
+          Main half: {{ (firstId ? sideName(mainHalf) : nameOf(mainHalf)).toLowerCase() }}
+        </button>
         <div class="menu-wrap">
           <input ref="backupInput" type="file" accept=".json,application/json" hidden data-test="restore-file" @change="pickBackup" />
           <button class="btn ghost" :class="{ on: menu }" data-test="special" @click="menu = !menu">Something special ▾</button>
@@ -1988,4 +2112,13 @@ progress {
   font-size: 0.65rem;
 }
 
+.main-choice {
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.main-choice label {
+  gap: 8px;
+  align-items: center;
+}
 </style>

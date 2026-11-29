@@ -1,4 +1,4 @@
-use jmk_proto::{LinkConfig, Pin};
+use jmk_proto::{Battery, BatteryLevel, LinkConfig, Pin};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pull {
@@ -27,6 +27,19 @@ pub trait Pins {
     fn supports_link(&self, _link: &LinkConfig) -> bool {
         false
     }
+    /// Whether the battery can be measured this way.
+    fn supports_battery(&self, battery: &Battery) -> bool {
+        *battery == Battery::None
+    }
+    /// This board's battery as last measured the configured way; `None`
+    /// while it is not measured.
+    fn battery(&self, _battery: &Battery) -> Option<BatteryLevel> {
+        None
+    }
+    /// The other half's battery as it reported it, `None` while it is away
+    /// or not measured; called on every tick. A port with a radio reports
+    /// the lower of the two levels to its hosts.
+    fn other_battery(&mut self, _level: Option<BatteryLevel>) {}
     /// Whether a light chain can be run from this pin.
     fn supports_lights(&self, _pin: Pin) -> bool {
         false

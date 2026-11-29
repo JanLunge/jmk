@@ -4,7 +4,7 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, POINTING_PROTOCOL } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -25,9 +25,11 @@ import type {
   Meta,
   PointingConfig,
   PointingStatus,
+  PowerConfig,
+  Batteries,
   SplitStatus,
 } from './protocol'
-import { LIMITS } from './protocol'
+import { DEFAULT_POWER, LIMITS } from './protocol'
 import { bounds, gridLayout, hasKey, NO_KEY, UNIT } from './layout'
 import type { Transport } from './transport'
 import { VirtualTransport } from './transport'
@@ -60,6 +62,10 @@ export interface Session {
   indicators: Indicators
   /** This board's trackball; null on firmware from before trackballs. */
   pointing: PointingStatus | null
+  /** How the battery is measured and when the board sleeps; on boards with a radio. */
+  power: PowerConfig
+  /** The batteries as last asked for; on boards with a radio. */
+  batteries?: Batteries
   /** The light pin the firmware started with; before protocol 9 a change needs a restart. */
   bootLightPin: Pin | null
   /** A virtual keyboard's lights as they shine right now, in chain order. */
@@ -77,6 +83,8 @@ export interface Session {
   usedLayer: Map<number, number>
   /** The cable pins found for this half by looking for the wires (see cable.ts). */
   cable?: { tx: Pin; rx: Pin }
+  /** The halves are to talk by Bluetooth, as chosen in this setup; and whether this one is the main half. */
+  radio?: { main: boolean }
   /** The cable setting the firmware started with; before protocol 9 a change needs a restart. */
   bootLink: string
   /** When the keyboard last reported a key going down or up (performance.now()). */
@@ -197,6 +205,12 @@ export function setIndicators(session: Session, indicators: Indicators): Promise
   return sendNewest(session, 'indicators', () => session.client.setIndicators(indicators))
 }
 
+/** How the battery is measured and when the board sleeps. Takes effect at once; saved with the rest. */
+export function setPower(session: Session, power: PowerConfig): Promise<void> {
+  session.power = power
+  return sendNewest(session, 'power', () => session.client.setPower(power))
+}
+
 /** Give a layer a colour number (see layers.ts). Firmware from before layer colours keeps it only until the app closes. */
 export function setLayerColor(session: Session, layer: number, color: number): Promise<void> {
   const colors = [...Array(session.layers.length).keys()].map((index) => (index === layer ? color : (session.layerColors[index] ?? 0)))
@@ -245,9 +259,40 @@ const NO_SPLIT: SplitStatus = { connected: false, remote_positions: 0, leading: 
  */
 export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undefined {
   const split = hardware.split
-  if (split === 'None' || split.Half.link === 'Ble') return undefined
+  if (split === 'None' || 'Ble' in split.Half.link) return undefined
   if ('Wire' in split.Half.link) return { tx: split.Half.link.Wire.pin, rx: split.Half.link.Wire.pin }
   return split.Half.link.Uart
+}
+
+/** A half set up to talk to the other one by Bluetooth: whether it is the main half. */
+export function radioLink(hardware: HardwareConfig): { main: boolean } | undefined {
+  const split = hardware.split
+  return split !== 'None' && 'Ble' in split.Half.link ? split.Half.link.Ble : undefined
+}
+
+/** The board can talk to another half by Bluetooth: an nRF52840, or a virtual board with a radio. */
+export const hasRadio = (session: Session) =>
+  session.info.protocol >= RADIO_PROTOCOL && (session.info.mcu === 'Nrf52840' || !!session.demo?.radio)
+
+/** The board has a radio and firmware with keys for Bluetooth profiles. */
+export const hasWirelessKeys = (session: Session) => hasRadio(session) && session.info.protocol >= WIRELESS_PROTOCOL
+
+/**
+ * Make the other half of a Bluetooth split the main one, the half computers
+ * connect to, and save both. `near` is the half on USB; `far` may be
+ * reached through it. The far half goes first: changing which half is main
+ * ends the link, and the firmware waits a moment before it does, so that
+ * the far half can still be saved over it.
+ */
+export async function swapMainHalf(near: Session, far: Session): Promise<void> {
+  const nearRole = radioLink(near.hardware)
+  const farRole = radioLink(far.hardware)
+  if (!nearRole || !farRole || nearRole.main === farRole.main) throw new Error('These are not the two halves of a Bluetooth split.')
+  for (const half of [far, near]) {
+    const split = half.hardware.split as { Half: { link: LinkConfig; offset: number } }
+    await setHardware(half, { ...half.hardware, split: { Half: { ...split.Half, link: { Ble: { main: !radioLink(half.hardware)!.main } } } } })
+    await save(half)
+  }
 }
 
 /** The link setting for cable pins, as [`linkPins`] gives them. */
@@ -314,6 +359,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     lighting: noLighting(),
     indicators: { pin: null, active_low: false, list: [] },
     pointing: null,
+    power: { ...DEFAULT_POWER },
     bootLightPin: null,
     lights: [],
     pressed: new Set<number>(),
@@ -392,6 +438,7 @@ export async function refresh(session: Session): Promise<void> {
   session.letterRows = canKeepLetterRows(session) ? await client.letterRows() : [[], [], []]
   session.lighting = canLight(session) ? await client.lighting() : noLighting()
   if (canIndicate(session)) session.indicators = await client.indicators()
+  if (hasWirelessKeys(session)) session.power = await client.power()
   if (canColorLayers(session)) session.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
   if (session.info.protocol >= POINTING_PROTOCOL) session.pointing = await client.pointing()

@@ -1,7 +1,7 @@
 // Controller boards the configurator can draw. A board says which chip pins
 // are reachable and where, so the user can point at real solder pads.
 
-import type { Mcu, Pin } from './protocol'
+import type { Battery, Mcu, Pin } from './protocol'
 
 export interface Pad {
   /** Printed name on the board. */
@@ -28,6 +28,8 @@ export interface Board {
   width: number
   /** The pad layout was written from memory and not checked against a board. */
   unverified?: boolean
+  /** How the board's battery is measured, for boards that carry a charger. */
+  battery?: Battery
 }
 
 const gp = (n: number): Pad => ({ label: `GP${n}`, pin: n, kind: 'gpio' })
@@ -102,6 +104,7 @@ export const BOARDS: Board[] = [
       { pin: 15, use: 'on-board LED' },
       { pin: 4, use: 'battery voltage sense' },
     ],
+    battery: 'Vddh',
   },
 ]
 

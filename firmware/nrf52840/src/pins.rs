@@ -1,6 +1,6 @@
 use embassy_nrf::gpio::{AnyPin, Flex, OutputDrive, Pull as NrfPull};
 use jmk_device::{Pins, Pull};
-use jmk_proto::{LinkConfig, Pin};
+use jmk_proto::{Battery, BatteryLevel, LinkConfig, Pin};
 
 /// P0.00 to P0.31 are pins 0 to 31, P1.00 to P1.15 are pins 32 to 47.
 const GPIO_COUNT: usize = 48;
@@ -73,6 +73,19 @@ impl Pins for NrfPins {
 
     fn supports_link(&self, link: &LinkConfig) -> bool {
         crate::link::supported(link)
+    }
+
+    fn supports_battery(&self, battery: &Battery) -> bool {
+        crate::battery::supported(battery)
+    }
+
+    /// Measured by `battery::run`, which follows the configuration itself.
+    fn battery(&self, _battery: &Battery) -> Option<BatteryLevel> {
+        crate::battery::status()
+    }
+
+    fn other_battery(&mut self, level: Option<BatteryLevel>) {
+        crate::battery::set_other(level);
     }
 
     fn settle(&mut self) {

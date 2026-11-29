@@ -1,7 +1,7 @@
 // What can be put on a key, with the names people know them by.
 
 import { ALTGR_BIT, charsOf, heldName, keyFor, language, US } from './language'
-import type { Action, Basic, MacroStep } from './protocol'
+import type { Action, Basic, MacroStep, Wireless } from './protocol'
 
 export interface KeyInfo {
   usage: number
@@ -200,6 +200,52 @@ const ICONS = new Map<number, string>([
 export const keyIcon = (usage: number): string | undefined => ICONS.get(usage)
 
 const KEY_BY_USAGE = new Map(KEY_GROUPS.flatMap((g) => g.keys).map((key) => [key.usage, key]))
+/** Keys for Bluetooth profiles and for choosing where keys go, as the picker offers them. */
+export const WIRELESS_KEYS: { wireless: Wireless; label: string }[] = [
+  { wireless: 'PreviousProfile', label: 'Previous profile' },
+  { wireless: 'NextProfile', label: 'Next profile' },
+  { wireless: 'ForgetProfile', label: 'Forget this profile' },
+  { wireless: 'ToggleOutput', label: 'USB ⇄ Bluetooth' },
+  { wireless: 'PreferUsb', label: 'Prefer USB' },
+  { wireless: 'PreferBluetooth', label: 'Prefer Bluetooth' },
+]
+
+function wirelessLegend(wireless: Wireless): { main: string; sub?: string } {
+  if (typeof wireless === 'object') return { main: `BT${wireless.Profile + 1}`, sub: 'profile' }
+  switch (wireless) {
+    case 'NextProfile':
+      return { main: 'BT▸', sub: 'next' }
+    case 'PreviousProfile':
+      return { main: '◂BT', sub: 'previous' }
+    case 'ForgetProfile':
+      return { main: 'BT✕', sub: 'forget' }
+    case 'PreferUsb':
+      return { main: 'USB', sub: 'prefer' }
+    case 'PreferBluetooth':
+      return { main: 'BT', sub: 'prefer' }
+    case 'ToggleOutput':
+      return { main: 'USB⇄BT' }
+  }
+}
+
+export function describeWireless(wireless: Wireless): string {
+  if (typeof wireless === 'object') return `Bluetooth profile ${wireless.Profile + 1}: connect to the computer paired there, or pair a new one`
+  switch (wireless) {
+    case 'NextProfile':
+      return 'Next Bluetooth profile'
+    case 'PreviousProfile':
+      return 'Previous Bluetooth profile'
+    case 'ForgetProfile':
+      return 'Forget the computer paired in the current Bluetooth profile'
+    case 'PreferUsb':
+      return 'Send keys over USB when a computer is connected there'
+    case 'PreferBluetooth':
+      return 'Send keys over Bluetooth while a computer is connected that way, even with USB plugged in'
+    case 'ToggleOutput':
+      return 'Switch between sending keys over USB and over Bluetooth'
+  }
+}
+
 const MEDIA_BY_USAGE = new Map(MEDIA_KEYS.map((key) => [key.usage, key]))
 
 /** HID usage for a `KeyboardEvent.code`, i.e. for the physical key whatever the system's language. */
@@ -316,6 +362,7 @@ export function basicLegend(basic: Basic): Legend {
   if ('Macro' in basic) return { main: `M${basic.Macro + 1}`, sub: 'macro', kind: 'macro' }
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return { main: mouseAction(basic)?.label ?? 'Mouse', kind: 'media' }
   if ('Pointing' in basic) return { main: mouseAction(basic)?.label ?? 'Ball', sub: 'trackball', kind: 'media' }
+  if ('Wireless' in basic) return { ...wirelessLegend(basic.Wireless), kind: 'special' }
   return { main: `#${basic.Custom}`, sub: 'custom', kind: 'special' }
 }
 
@@ -347,6 +394,7 @@ export function describeBasic(basic: Basic): string {
   if ('MouseMove' in basic) return mouseAction(basic)?.name ?? 'Move cursor'
   if ('MouseWheel' in basic) return mouseAction(basic)?.name ?? 'Wheel'
   if ('Pointing' in basic) return mouseAction(basic)?.name ?? 'Trackball key'
+  if ('Wireless' in basic) return describeWireless(basic.Wireless)
   return `Custom action ${basic.Custom}`
 }
 

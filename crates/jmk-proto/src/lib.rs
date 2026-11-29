@@ -15,13 +15,19 @@ use serde::{Deserialize, Serialize};
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
 /// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`]; 20 keys made
-/// of two rectangles, [`Request::SetKeyParts`]; 21 [`Request::WatchLog`].
-pub const PROTOCOL_VERSION: u16 = 21;
+/// of two rectangles, [`Request::SetKeyParts`]; 21 [`Request::WatchLog`]; 22 [`LinkConfig::Ble`]
+/// with a main half; 23 [`jmk_core::Basic::Wireless`], [`Request::SetPower`] and
+/// [`Request::GetBattery`].
+pub const PROTOCOL_VERSION: u16 = 23;
+
+/// Hosts a keyboard with a radio stays paired with, one per profile; see
+/// [`jmk_core::Wireless`].
+pub const BLUETOOTH_PROFILES: u8 = 4;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 9, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 10, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -141,8 +147,15 @@ pub struct EncoderConfig {
 pub enum LinkConfig {
     /// Serial cable, each side's `tx` wired to the other's `rx`.
     Uart { tx: Pin, rx: Pin },
-    /// Bluetooth between the halves (chips with a radio only).
-    Ble,
+    /// Bluetooth between the halves (chips with a radio only). The main half
+    /// is the one computers connect to over Bluetooth, and it connects to
+    /// the other half; exactly one of the two has `main` set. Which half
+    /// holds the first positions has nothing to do with it.
+    ///
+    /// Up to protocol 21 this kind carried nothing. No firmware accepted it
+    /// then and no configurator sent it, so nothing stored or sent before
+    /// can hold the old form.
+    Ble { main: bool },
     /// Serial over a single wire that joins the same kind of pin on both
     /// halves. The halves take turns: nobody holds the wire high, so two
     /// talking at once cannot harm each other.
@@ -468,6 +481,65 @@ pub struct Indicators {
     pub list: Vec<Indicator, MAX_INDICATORS>,
 }
 
+/// How a board with a battery measures it and saves it. Kept apart from
+/// [`HardwareConfig`] like [`ScanConfig`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerConfig {
+    pub battery: Battery,
+    /// Switch off after this many minutes without a key, on battery; a key
+    /// wakes the board. 0 never does.
+    pub sleep_after_min: u16,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl PowerConfig {
+    pub const DEFAULT: Self = Self { battery: Battery::None, sleep_after_min: 15 };
+    /// The longest wait before sleeping that can be set: a day.
+    pub const MAX_SLEEP_AFTER_MIN: u16 = 24 * 60;
+}
+
+/// Where the battery's voltage can be read. A board's own pins for this may
+/// be reserved ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Battery {
+    /// Not measured; Bluetooth hosts are told it is full.
+    None,
+    /// The cell feeds the chip's high-voltage supply pin (VDDH of an
+    /// nRF52840), as on the nice!nano and the Glove80.
+    Vddh,
+    /// Through a voltage divider on an analog pin. `ratio_permille` is the
+    /// battery's voltage over the pin's, times 1000. `enable_low` is pulled
+    /// low while measuring, for a divider switched by a transistor (the
+    /// XIAO nRF52840's P0.14).
+    Divider { pin: Pin, ratio_permille: u16, enable_low: Option<Pin> },
+}
+
+/// A battery's state as last measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryLevel {
+    /// Charge, 0 to 100.
+    pub percent: u8,
+    pub millivolts: u16,
+    /// USB supplies power, so the battery charges if the board has a charger.
+    pub usb_power: bool,
+}
+
+impl Battery {
+    /// The board's pins it uses.
+    pub fn pins(&self) -> impl Iterator<Item = Pin> + Clone {
+        let (a, b) = match *self {
+            Battery::Divider { pin, enable_low, .. } => (Some(pin), enable_low),
+            Battery::None | Battery::Vddh => (None, None),
+        };
+        a.into_iter().chain(b)
+    }
+}
+
 /// By the number of the layer: the layers, one bit each, that turn it on
 /// while all of them are on. 0 for a layer without such a rule.
 pub type LayersWith = [u8; MAX_LAYERS];
@@ -714,6 +786,14 @@ pub enum Request {
     /// it started), then new ones as they come. Refused with
     /// [`Error::Unsupported`] by a port without a log.
     WatchLog(bool),
+    GetPower,
+    /// The battery of this half and of the other, as far as each is
+    /// measured; answered with [`Response::Battery`].
+    GetBattery,
+    /// How the battery is measured and when the board sleeps. Takes effect
+    /// at once; a chip that cannot measure that way refuses with
+    /// [`Error::Unsupported`].
+    SetPower(PowerConfig),
 }
 
 /// How long one [`Request::HostScroll`] lasts.
@@ -748,6 +828,9 @@ pub enum Response {
     Scan(ScanConfig),
     Pointing(PointingStatus),
     KeyParts(KeyParts),
+    Power(PowerConfig),
+    /// `other`: the other half of a split, while it is connected.
+    Battery { this: Option<BatteryLevel>, other: Option<BatteryLevel> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

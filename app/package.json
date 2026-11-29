@@ -20,7 +20,7 @@
     "pretest": "npm run wasm",
     "pree2e": "npm run build",
     "layouts": "node scripts/layouts.mjs",
-    "firmware": "mkdir -p firmware && cp ../target/jmk-*.uf2 firmware/",
+    "firmware": "mkdir -p firmware && cd .. && cp target/jmk-rp2040.uf2 target/jmk-rp2350.uf2 target/jmk-nrf52840.uf2 target/jmk-nrf52840-s140v6.uf2 target/jmk-nrf52840-s140v7.uf2 app/firmware/",
     "pack": "electron-builder --publish never"
   },
   "dependencies": {

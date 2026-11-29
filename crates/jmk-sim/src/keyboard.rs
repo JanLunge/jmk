@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use jmk_core::{KeyboardReport, MouseReport, Output};
 use jmk_device::{Board, Config, Device, Storage, STORAGE_SIZE};
 use jmk_proto::frame::{self, Assembler, REPORT_SIZE};
-use jmk_proto::{DeviceMessage, Error, Mcu, Pin, Request, Response};
+use jmk_proto::{DeviceMessage, Error, LinkConfig, Mcu, Pin, Request, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::hardware::{MemFlash, Pipe, SimPins, Wire};
@@ -70,6 +70,9 @@ impl Output for HostLog {
     }
 }
 
+/// How long a change of main half waits on a radio link.
+const RADIO_ROLE_GRACE_MS: u64 = 2000;
+
 /// A keyboard that exists only in memory: simulated pins, flash and cable,
 /// driven by the same code that runs on the microcontroller.
 pub struct VirtualKeyboard {
@@ -88,6 +91,10 @@ pub struct VirtualKeyboard {
     usb: bool,
     /// Quadrature phase of each encoder, 0..4.
     encoder_phase: Vec<u8>,
+    /// On a radio link: the part this board takes as the other end sees it,
+    /// and a change of main half that is still waiting, with when it lands.
+    radio_part: Option<bool>,
+    radio_change: Option<(Option<bool>, u64)>,
 }
 
 impl VirtualKeyboard {
@@ -110,6 +117,8 @@ impl VirtualKeyboard {
             in_bootloader: false,
             usb: true,
             encoder_phase,
+            radio_part: None,
+            radio_change: None,
         }
     }
 
@@ -118,6 +127,16 @@ impl VirtualKeyboard {
         let (end_a, end_b) = Pipe::pair();
         a.link = Some(end_a);
         b.link = Some(end_b);
+    }
+
+    /// Give two boards a radio each, in range of each other. They talk once
+    /// both are set up for a radio link with one of them as the main half.
+    pub fn connect_radio(a: &mut VirtualKeyboard, b: &mut VirtualKeyboard) {
+        let (end_a, end_b) = Pipe::radio_pair();
+        for (board, end) in [(&mut *a, end_a), (&mut *b, end_b)] {
+            board.pins.set_radio(true);
+            board.link = Some(end);
+        }
     }
 
     /// Join two halves with a cable whose data wires run between the given
@@ -204,8 +223,31 @@ impl VirtualKeyboard {
             if self.in_bootloader {
                 continue;
             }
-            let Self { device, host, to_host, link, now, usb, .. } = self;
+            let Self { device, host, to_host, link, now, usb, radio_part, radio_change, .. } = self;
             device.set_host(*usb);
+            if let Some(link) = link.as_ref().filter(|link| link.is_radio()) {
+                let wanted = match device.hardware().split.link() {
+                    Some(LinkConfig::Ble { main }) => Some(main),
+                    _ => None,
+                };
+                // As on the nRF52840 (its link.rs): a change of main half
+                // waits, so that it can be saved over the link first.
+                if wanted != *radio_part {
+                    let due = match (*radio_part, wanted, *radio_change) {
+                        (_, _, Some((pending, due))) if pending == wanted => due,
+                        (Some(_), Some(_), _) => *now + RADIO_ROLE_GRACE_MS,
+                        _ => *now,
+                    };
+                    *radio_change = Some((wanted, due));
+                    if *now >= due {
+                        *radio_part = wanted;
+                        *radio_change = None;
+                    }
+                } else {
+                    *radio_change = None;
+                }
+                link.set_part(*radio_part);
+            }
             let mut nowhere = HostLog::default();
             let host = if *usb { host } else { &mut nowhere };
             let event = |event| push(to_host, &DeviceMessage::Event(event));

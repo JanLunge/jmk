@@ -5,11 +5,12 @@
 // drag it onto any key.
 import { computed, ref, watch } from 'vue'
 import { startDrag, type Dragged } from '../lib/drag'
-import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, MOUSE_ACTIONS, TRACKBALL_ACTIONS } from '../lib/keycodes'
+import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
 import type { Action, Basic } from '../lib/protocol'
-import { canMouse, canTrackball, macroLabel, type Session } from '../lib/session'
+import { BLUETOOTH_PROFILES } from '../lib/client'
+import { canMouse, canTrackball, hasWirelessKeys, macroLabel, type Session } from '../lib/session'
 import MacroEditor from './MacroEditor.vue'
 
 const props = defineProps<{
@@ -86,6 +87,7 @@ const layerStyle = (layer: number) => {
 }
 
 const drag = (event: DragEvent, dragged: Dragged) => startDrag(event, dragged)
+const PROFILE_NUMBERS = [...Array(BLUETOOTH_PROFILES).keys()]
 
 // --- Search ------------------------------------------------------------------
 interface Found {
@@ -99,6 +101,12 @@ const everything = computed<Found[]>(() => [
   ...(canMouse(props.session) ? MOUSE_ACTIONS : []),
   ...(canTrackball(props.session) ? TRACKBALL_ACTIONS : []),
   ...MOD_BITS.slice(0, 4).map((mod) => ({ label: `${mod.label} once`, name: `${mod.label} for the next key only`, basic: { OneShotMods: mod.bit } as Basic })),
+  ...(hasWirelessKeys(props.session)
+    ? [
+        ...PROFILE_NUMBERS.map((profile) => ({ label: `Profile ${profile + 1}`, name: `Bluetooth profile ${profile + 1}`, basic: { Wireless: { Profile: profile } } as Basic })),
+        ...WIRELESS_KEYS.map((each) => ({ label: each.label, name: `Bluetooth: ${each.label}`, basic: { Wireless: each.wireless } as Basic })),
+      ]
+    : []),
 ])
 const found = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -120,12 +128,15 @@ const TABS = [
   { id: 'mods', name: 'One-shot' },
   { id: 'media', name: 'Media' },
   { id: 'mouse', name: 'Mouse' },
+  { id: 'bluetooth', name: 'Bluetooth' },
   { id: 'macros', name: 'Macros' },
   { id: 'more', name: 'More' },
 ] as const
 type TabId = (typeof TABS)[number]['id']
-/** Older firmware cannot store what some pages offer. */
-const supportedTabs = computed(() => TABS.filter((t) => t.id !== 'mouse' || canMouse(props.session)))
+/** Older firmware cannot store what some pages offer; Bluetooth only for a board with a radio. */
+const supportedTabs = computed(() =>
+  TABS.filter((t) => (t.id !== 'mouse' || canMouse(props.session)) && (t.id !== 'bluetooth' || hasWirelessKeys(props.session))),
+)
 const tab = ref<TabId>('keys')
 
 const ON_BOARD = new Set(ANSI_BLOCKS.flatMap((block) => block.rows.flat()).map(([usage]) => usage))
@@ -141,6 +152,7 @@ const home = computed<TabId | undefined>(() => {
   if ('Consumer' in basic) return 'media'
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic || 'Pointing' in basic) return 'mouse'
   if ('Macro' in basic) return 'macros'
+  if ('Wireless' in basic) return 'bluetooth'
   return undefined
 })
 
@@ -312,6 +324,24 @@ const summary = computed(() => {
             </button>
           </div>
         </template>
+      </section>
+
+      <section v-else-if="tab === 'bluetooth'" class="page scroll" data-test="bluetooth-page">
+        <p class="muted small">The keyboard keeps a computer in each profile and connects to the one of the profile in use. An empty profile takes the next computer that pairs; to pair another one into a profile, forget it first.</p>
+        <div class="grid big">
+          <button v-for="profile in PROFILE_NUMBERS" :key="profile" class="key-btn" :class="{ on: same({ Wireless: { Profile: profile } }) }" :title="describeWireless({ Profile: profile })" :data-test="'bt-profile-' + profile" draggable="true" @dragstart="drag($event, { basic: { Wireless: { Profile: profile } } })" @click="choose({ Wireless: { Profile: profile } })">
+            Profile {{ profile + 1 }}
+          </button>
+          <button v-for="each in WIRELESS_KEYS.slice(0, 3)" :key="JSON.stringify(each.wireless)" class="key-btn" :class="{ on: same({ Wireless: each.wireless }) }" :title="describeWireless(each.wireless)" :data-test="'bt-' + each.wireless" draggable="true" @dragstart="drag($event, { basic: { Wireless: each.wireless } })" @click="choose({ Wireless: each.wireless })">
+            {{ each.label }}
+          </button>
+        </div>
+        <p class="muted small">Keys go over USB whenever a computer is connected there. Prefer Bluetooth to type to a Bluetooth computer while USB only charges the keyboard.</p>
+        <div class="grid big">
+          <button v-for="each in WIRELESS_KEYS.slice(3)" :key="JSON.stringify(each.wireless)" class="key-btn" :class="{ on: same({ Wireless: each.wireless }) }" :title="describeWireless(each.wireless)" :data-test="'bt-' + each.wireless" draggable="true" @dragstart="drag($event, { basic: { Wireless: each.wireless } })" @click="choose({ Wireless: each.wireless })">
+            {{ each.label }}
+          </button>
+        </div>
       </section>
 
       <section v-else-if="tab === 'macros'" class="macros">

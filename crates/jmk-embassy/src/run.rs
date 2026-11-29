@@ -5,13 +5,25 @@ use embassy_futures::yield_now;
 use embassy_time::{Duration, Instant, Ticker};
 use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
-use jmk_device::{Device, Link, Pins};
+use jmk_core::Millis;
+use jmk_device::{Device, Link, Pins, WakePlan};
 use jmk_proto::frame::{self, Assembler};
 use jmk_proto::{DeviceMessage, Error, Event, Request, Response};
 
 use crate::queue::ConfigQueues;
 use crate::wiring::Wiring;
 
+/// When a port may switch the chip off to save its battery.
+pub struct Sleep {
+    /// After this long without a key going down or up on either half, in
+    /// place of the configured time: for trying sleep without waiting.
+    pub after_ms: Option<Millis>,
+    /// Whether it may now, e.g. not while it gets power over USB.
+    pub allowed: fn() -> bool,
+    /// Set the pins as the plan says and switch off; a key wakes the chip
+    /// with a reset. Not called for wiring that cannot wake it.
+    pub enter: fn(&WakePlan) -> !,
+}
 
 /// Run the keyboard forever.
 ///
@@ -20,7 +32,8 @@ use crate::wiring::Wiring;
 /// the board. Saving to flash blocks one pass for a few hundred
 /// milliseconds; the timeout must allow for that. `reboot` gets true for the
 /// bootloader. `host` says whether a computer is listening right now; of two
-/// connected halves the one with a computer types.
+/// connected halves the one with a computer types. With `sleep` the chip
+/// switches off when idle.
 ///
 /// The port's tasks for the cable and the lights must run next to this one
 /// in the same `join`, and follow `wiring` as described there.
@@ -33,6 +46,7 @@ pub async fn run<P: Pins, F: NorFlash>(
     mut feed_watchdog: impl FnMut(),
     host: impl Fn() -> bool,
     reboot: fn(bool) -> !,
+    sleep: Option<Sleep>,
 ) -> ! {
     let send = |message: &DeviceMessage| {
         // If the configurator is not reading, messages are dropped and it
@@ -50,6 +64,8 @@ pub async fn run<P: Pins, F: NorFlash>(
     wiring.set_sensor(sensor(device));
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
     let mut sensed = sensor(device);
+    wiring.set_battery(device.power().battery);
+    let mut battery = device.power().battery;
     // The number of the next log message to send, while someone listens.
     let mut log_from: Option<u32> = None;
     let (major, minor, patch) = jmk_proto::FIRMWARE_VERSION;
@@ -77,6 +93,15 @@ pub async fn run<P: Pins, F: NorFlash>(
                         reboot(bootloader);
                     }
                 }
+                if let Some(sleep) = &sleep {
+                    let configured = device.power().sleep_after_min as Millis * 60_000;
+                    let after = sleep.after_ms.unwrap_or(configured);
+                    if after != 0 && device.idle_ms() >= after && device.keys_released() && (sleep.allowed)() {
+                        if let Some(plan) = device.wake_plan() {
+                            (sleep.enter)(&plan);
+                        }
+                    }
+                }
                 // Only while nothing else waits to go to the computer, so a
                 // log message never takes room a reply needs.
                 if let (Some(from), true) = (&mut log_from, config.to_host.is_empty()) {
@@ -101,6 +126,10 @@ pub async fn run<P: Pins, F: NorFlash>(
         }
         // A request changes these, from the computer or passed on by the
         // other half over the cable.
+        if device.power().battery != battery {
+            battery = device.power().battery;
+            wiring.set_battery(battery);
+        }
         let now = (device.hardware().split.link(), device.lighting().pin);
         if now != wired {
             if now.0 != wired.0 {

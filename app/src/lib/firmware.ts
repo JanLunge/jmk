@@ -98,12 +98,20 @@ export const updating = ref<string>()
  * Replace the firmware of one board that runs JMK already. Its saved
  * settings stay. It drops off and comes back by itself.
  */
+/**
+ * Where an update stands, for the screen shown while it runs: the halves
+ * in the order they are updated, the one at work, and what it is doing.
+ */
+export const updateProgress = ref<{ parts: string[]; index: number; phase: string } | undefined>()
+const phase = (text: string) => updateProgress.value && (updateProgress.value = { ...updateProgress.value, phase: text })
+
 async function updateBoard(session: Session): Promise<void> {
   if (!desktop) throw new Error('Only the desktop app can update firmware by itself.')
   const id = session.id
   const before = new Set((await desktop.drives()).map((drive) => drive.path))
   session.restarting = true
   try {
+    phase('Restarting into update mode')
     await session.client.reboot(true)
     // Its drive is the one that was not there a moment ago.
     let fresh: string | undefined
@@ -112,7 +120,9 @@ async function updateBoard(session: Session): Promise<void> {
       fresh = (await desktop.drives()).find((drive) => !before.has(drive.path))?.path
     }
     if (!fresh) throw new Error('The keyboard did not show up in update mode. Unplug it and plug it back in, then try again.')
+    phase('Copying the new firmware')
     await desktop.flash(chipName(session.info.mcu), fresh)
+    phase('Starting the new firmware')
     // It restarts with the new firmware and opens again under the same id.
     for (let tries = 0; ; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 400))
@@ -137,18 +147,25 @@ export async function updateFirmware(session: Session, all = false): Promise<voi
     .filter((half) => !half.closed && (all ? canUpdate(half) : updateDue(half)))
     .map((half) => half.id)
   if (!ids.length) throw new Error('This app has no firmware for this keyboard.')
+  const parts = ids.map((id) => {
+    const half = app.sessions.find((each) => each.id === id)
+    return ids.length > 1 && half ? `${sideOf(half)} half` : 'keyboard'
+  })
   try {
     updating.value = 'Saving your changes first…'
+    updateProgress.value = { parts, index: -1, phase: 'Saving your changes first' }
     if (halvesOf(session).some((half) => half.unsaved)) await saveAll(session)
     for (const [index, id] of ids.entries()) {
       // The first half came back as a new session; look each one up afresh.
       const half = app.sessions.find((each) => each.id === id && !each.closed)
       if (!half) throw new Error('A half was unplugged during the update.')
-      updating.value = ids.length > 1 ? `Updating the ${sideOf(half)} half (${index + 1} of ${ids.length})…` : 'Updating the firmware…'
+      updating.value = ids.length > 1 ? `Updating the ${sideOf(half)} half` : 'Updating the firmware'
+      updateProgress.value = { parts, index, phase: '' }
       await updateBoard(half)
     }
   } finally {
     updating.value = undefined
+    updateProgress.value = undefined
   }
 }
 

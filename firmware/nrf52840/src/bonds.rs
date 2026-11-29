@@ -1,10 +1,16 @@
 //! Bluetooth bonds in flash: for each host profile, the keys that let a
-//! paired host reconnect.
+//! paired host reconnect, and those of the other half of a split linked
+//! over Bluetooth; and which profile is in use.
 //!
 //! Like the configuration, the table is written to two flash pages in turn,
 //! so a power cut during a save leaves the previous table intact. A page
-//! holds a header (magic, sequence number, CRC-32 of the slots) followed by
-//! one fixed-size slot per profile.
+//! holds a header (magic, sequence number, CRC-32 of the rest, the profile
+//! in use) followed by one fixed-size slot per profile and one for the
+//! other half.
+//!
+//! Firmware before profiles wrote a shorter header and one host slot,
+//! possibly followed by the other half's. Such a table is still read: its
+//! host becomes profile 0, and the next write uses the current layout.
 
 use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use nrf_mpsl::FlashError;
@@ -13,27 +19,41 @@ use trouble_host::{Address, BondInformation, Identity, IdentityResolvingKey, Lon
 
 use crate::flash::{Flash, BONDS_OFFSET, BONDS_SIZE};
 
-/// Hosts the keyboard can stay bonded to. Raising this makes room in the
-/// table; choosing between profiles is not implemented.
-pub const PROFILES: usize = 1;
+/// Hosts the keyboard stays bonded to, one per profile.
+pub const PROFILES: usize = jmk_proto::BLUETOOTH_PROFILES as usize;
 
 const PAGE_SIZE: u32 = BONDS_SIZE / 2;
-const MAGIC: u32 = 0x424B_4D4A; // "JMKB"
-const HEADER: usize = 12;
+const MAGIC: u32 = 0x324B_4D4A; // "JMK2"
+/// Magic, sequence number, CRC, then the profile in use and three unused bytes.
+const HEADER: usize = 16;
+/// Where the CRC starts: it covers the profile in use and the slots.
+const CHECKED: usize = 12;
 const SLOT: usize = 44;
-const TABLE: usize = HEADER + PROFILES * SLOT;
+/// The host profiles, then the other half of a split.
+const SLOTS: usize = PROFILES + 1;
+const PARTNER: usize = PROFILES;
+const TABLE: usize = HEADER + SLOTS * SLOT;
 
-const _: () = assert!(TABLE <= PAGE_SIZE as usize && TABLE % 4 == 0);
+/// The layout before profiles: a 12-byte header, one host, the other half.
+const OLD_MAGIC: u32 = 0x424B_4D4A; // "JMKB"
+const OLD_HEADER: usize = 12;
+const OLD_TABLE: usize = OLD_HEADER + 2 * SLOT;
+/// A table written before the other half had a slot ends here.
+const OLD_HOSTS_ONLY: usize = OLD_HEADER + SLOT;
+
+const _: () = assert!(TABLE <= PAGE_SIZE as usize && TABLE % 4 == 0 && OLD_TABLE <= TABLE);
 
 pub struct Bonds<'a> {
     flash: &'a Flash,
-    profiles: [Option<BondInformation>; PROFILES],
+    slots: [Option<BondInformation>; SLOTS],
+    active: usize,
     /// Page and sequence number of the newest valid table.
     current: Option<(u32, u32)>,
 }
 
 impl<'a> Bonds<'a> {
-    /// Read the newest valid table; without one, no profile is bonded.
+    /// Read the newest valid table; without one, no profile is bonded and
+    /// the first is in use.
     pub fn load(mut flash: &'a Flash) -> Self {
         let mut newest: Option<(u32, u32, [u8; TABLE])> = None;
         for page in 0..2 {
@@ -43,41 +63,100 @@ impl<'a> Bonds<'a> {
             }
             let word = |i: usize| u32::from_le_bytes(table[i..i + 4].try_into().unwrap());
             let (magic, seq, crc) = (word(0), word(4), word(8));
-            let valid = magic == MAGIC && crc == crc32(&table[HEADER..]);
+            let valid = match magic {
+                MAGIC => crc == crc32(&table[CHECKED..]),
+                OLD_MAGIC => crc == crc32(&table[OLD_HEADER..OLD_TABLE]) || crc == crc32(&table[OLD_HEADER..OLD_HOSTS_ONLY]),
+                _ => false,
+            };
             if valid && newest.as_ref().is_none_or(|(_, newest_seq, _)| seq > *newest_seq) {
                 newest = Some((page, seq, table));
             }
         }
-        let mut profiles = [const { None }; PROFILES];
+        let mut slots = [const { None }; SLOTS];
         let Some((page, seq, table)) = newest else {
-            return Self { flash, profiles, current: None };
+            return Self { flash, slots, active: 0, current: None };
         };
-        for (profile, slot) in profiles.iter_mut().zip(table[HEADER..].chunks_exact(SLOT)) {
-            *profile = decode(slot.try_into().unwrap());
+        let slot = |at: usize| decode(table[at..at + SLOT].try_into().unwrap());
+        let mut active = 0;
+        if table[0..4] == OLD_MAGIC.to_le_bytes() {
+            // Behind a table without the other half the flash is erased,
+            // which reads as an unused slot.
+            slots[0] = slot(OLD_HEADER);
+            slots[PARTNER] = slot(OLD_HEADER + SLOT);
+        } else {
+            for (index, bond) in slots.iter_mut().enumerate() {
+                *bond = slot(HEADER + index * SLOT);
+            }
+            active = (table[12] as usize).min(PROFILES - 1);
         }
-        Self { flash, profiles, current: Some((page, seq)) }
+        Self { flash, slots, active, current: Some((page, seq)) }
     }
 
-    pub fn profiles(&self) -> &[Option<BondInformation>; PROFILES] {
-        &self.profiles
+    pub fn profiles(&self) -> &[Option<BondInformation>] {
+        &self.slots[..PROFILES]
     }
 
-    /// Store a profile's bond and write the table to flash. This blocks
-    /// for as long as erasing one page takes (about 0.1 s, longer while a
-    /// connection is active).
-    pub fn set(&mut self, profile: usize, bond: BondInformation) -> Result<(), FlashError> {
-        self.profiles[profile] = Some(bond);
+    /// The profile in use, counted from 0.
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    /// The host of the profile in use, if one is paired there.
+    pub fn active_host(&self) -> Option<&BondInformation> {
+        self.slots[self.active].as_ref()
+    }
+
+    /// Use another profile from now on, and remember it across restarts.
+    pub fn set_active(&mut self, profile: usize) -> Result<(), FlashError> {
+        if profile >= PROFILES || profile == self.active {
+            return Ok(());
+        }
+        self.active = profile;
+        self.write()
+    }
+
+    /// The other half of a split linked over Bluetooth, once paired.
+    pub fn partner(&self) -> Option<&BondInformation> {
+        self.slots[PARTNER].as_ref()
+    }
+
+    /// Remember the other half, or forget it, and write the table to flash.
+    pub fn set_partner(&mut self, bond: Option<BondInformation>) -> Result<(), FlashError> {
+        self.slots[PARTNER] = bond;
+        self.write()
+    }
+
+    /// Store the host of the profile in use, or forget it, and write the
+    /// table to flash. This blocks for as long as erasing one page takes
+    /// (about 0.1 s, longer while a connection is active).
+    ///
+    /// A host that paired anew here leaves the profile it was in before:
+    /// its keys there are gone on its side.
+    pub fn set_active_host(&mut self, bond: Option<BondInformation>) -> Result<(), FlashError> {
+        if let Some(bond) = &bond {
+            for slot in &mut self.slots[..PROFILES] {
+                if slot.as_ref().is_some_and(|host| host.identity.match_identity(&bond.identity)) {
+                    *slot = None;
+                }
+            }
+        }
+        self.slots[self.active] = bond;
+        self.write()
+    }
+
+    fn write(&mut self) -> Result<(), FlashError> {
         let (page, seq) = match self.current {
             Some((page, seq)) => (1 - page, seq.wrapping_add(1)),
             None => (0, 1),
         };
         let mut table = [0u8; TABLE];
-        for (profile, slot) in self.profiles.iter().zip(table[HEADER..].chunks_exact_mut(SLOT)) {
-            if let Some(bond) = profile {
+        for (bond, slot) in self.slots.iter().zip(table[HEADER..].chunks_exact_mut(SLOT)) {
+            if let Some(bond) = bond {
                 encode(bond, slot.try_into().unwrap());
             }
         }
-        let crc = crc32(&table[HEADER..]);
+        table[12] = self.active as u8;
+        let crc = crc32(&table[CHECKED..]);
         table[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         table[4..8].copy_from_slice(&seq.to_le_bytes());
         table[8..12].copy_from_slice(&crc.to_le_bytes());

@@ -6,7 +6,7 @@ import KeyboardView from '../components/KeyboardView.vue'
 import KeymapOverview from '../components/KeymapOverview.vue'
 import LayoutEditor from '../components/LayoutEditor.vue'
 import LetterRows from '../components/LetterRows.vue'
-import { app, attempt, toast } from '../lib/app'
+import { app, attempt, partnerOf, toast } from '../lib/app'
 import { localPositions } from '../lib/definition'
 import { dropped, landOn } from '../lib/drag'
 import { isModifierUsage, usageForCode } from '../lib/keycodes'
@@ -48,7 +48,19 @@ const boardLegend = (pos: number) => {
 // A held key lights up fully only if the keyboard is doing what is drawn on
 // it here. Held keys that used another layer, or that the keyboard has not
 // acted on (an undecided hold-tap, part of a combo), are marked faintly.
-const held = computed(() => heldOn(props.session, layer.value))
+/**
+ * The keys held, on this half and, with both halves open, on the other: the
+ * half that does not type reports only its own keys, so its page would miss
+ * the other half's.
+ */
+const held = computed(() => {
+  const mine = heldOn(props.session, layer.value)
+  const other = partnerOf(props.session)
+  if (!other || other.closed) return mine
+  const theirs = heldOn(other, layer.value)
+  const here = new Set([...mine.here, ...theirs.here])
+  return { here, elsewhere: new Set([...mine.elsewhere, ...theirs.elsewhere].filter((pos) => !here.has(pos))) }
+})
 /** The layer new presses are looked up on first. */
 const topLayer = computed(() => topLayerOf(props.session))
 const layerActive = (index: number) => props.session.layerAware && (props.session.activeLayers & (1 << index)) !== 0

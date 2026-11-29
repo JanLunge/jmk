@@ -1,9 +1,10 @@
 # JMK on the nRF52840
 
-**Nothing in this crate has run on hardware.** It compiles and links, and it
-is written against the sources of the libraries and the bootloader it relies
-on, but no nRF52840 board was available. Treat every feature below as
-unverified until the checklist at the end has been worked through.
+Runs on a Seeed XIAO nRF52840 Sense (Adafruit bootloader 0.6.1 as shipped)
+and on a nice!nano clone (bootloader 0.6.0): USB, the configurator channel,
+saving, typing over Bluetooth to a Mac, and two boards as the halves of a
+split linked over Bluetooth. "Checked on hardware" below says what has been
+tried and what is still open.
 
 ## What is implemented
 
@@ -25,26 +26,42 @@ unverified until the checklist at the end has been worked through.
   everything is released on the one being left.
 - Wired split: the same serial link as on the RP2040, on any two free pins
   (UARTE0, 115200 baud).
+- Split over Bluetooth (`LinkConfig::Ble { main }`); see "The link between
+  halves" in `src/ble.rs`. The main half, set in the configuration and
+  independent of which half holds the first keys, is the one hosts pair
+  with, and it connects to the other half; the other half advertises the
+  link and does not show up as a keyboard. The halves pair on first
+  contact, keep each other's keys in the bond region, and from then on
+  talk only to each other, encrypted. Switching the split off forgets the
+  other half; both halves have to do that before they pair with a
+  different board. A change of main half waits 2 s before it ends the link
+  (`src/link.rs`), so the configurator can save the far half over it first;
+  swapping the main half needs no new pairing between the halves, but
+  hosts pair with the new main half.
 - A watchdog (10 s) that resets the chip if the main loop stops.
 
 ## What is not implemented
 
-- Split halves over Bluetooth. `LinkConfig::Ble` is refused.
-- More than one bonded host, and choosing between hosts. The bond table in
-  flash has a slot per profile (`PROFILES` in `src/bonds.rs`), but there is
-  one profile.
-- A pairing mode. The keyboard advertises and accepts a pairing whenever it
-  has no connection, and the newest pairing replaces the stored bond. Anyone
-  in radio range can therefore pair while the keyboard's own host is away.
-  There is also no way to delete the bond other than pairing again.
-- Battery measurement. `src/battery.rs` is the one place the level comes
-  from; it returns 100 % until measuring is configurable per board.
-- Power saving. The matrix is scanned every millisecond, the 32 MHz crystal
-  is kept running for USB at all times, and the DC/DC converters are off.
-  Expect a battery to last days, not months.
+- A code for the first pairing of the halves. Like a host pairing without
+  a code, whichever board answers first is taken; afterwards a foreign
+  board gets nowhere.
+- Profiles shown anywhere: nothing tells which profile is in use, and the
+  configurator cannot list or forget the paired hosts. A host of another
+  profile keeps trying to connect, about once a second, and is turned away
+  each time.
+- The choice between USB and Bluetooth is not stored; after a restart USB
+  comes first again.
+- A battery level checked against a real cell: the boards tried so far
+  had none attached (see below).
+- Power saving while awake. The matrix is scanned every millisecond, the
+  32 MHz crystal is kept running for USB at all times, and the DC/DC
+  converters are off. The keyboard does switch itself off when idle (see
+  "Sleep" below), so a battery lasts as long as it is not typed on for days.
+- Sleep for matrices read both ways, for keys that read high when pressed,
+  and for wiring that idles its driven lines high: such keyboards stay awake
+  (`WakePlan` in `jmk-device`).
 - The configurator channel over Bluetooth, boot protocol over Bluetooth,
-  the lock keys over Bluetooth (a caps lock light
-  only follows a computer on USB), passkey pairing.
+  passkey pairing.
 - Flashing from the command line: `jmk flash` writes to the drive that
   appears on the keyboard's USB port, as it does for an RP2040, but has
   not been tried with this bootloader yet.
@@ -157,6 +174,50 @@ configuration takes about 36 such slots, a factory reset about 72, and the
 firmware waits in place for them. That is why the watchdog allows 10 s
 where the RP2040 port allows 3 s.
 
+## Hosts and profiles
+
+The keyboard keeps a host in each of four profiles (`BLUETOOTH_PROFILES` in
+`jmk-proto`) and connects to the host of the profile in use, which is
+stored with the bonds and kept across restarts. Keys switch profiles
+(`Wireless::Profile`, `NextProfile`, `PreviousProfile`). An empty profile
+takes the next host that pairs. A profile with a host serves only that
+host: a stranger is not given keys to pair with and is dropped after 30 s,
+and a host of another profile is dropped as soon as it encrypts with its
+keys. `ForgetProfile` empties the profile in use so that another host can
+pair there; a host that pairs into a second profile leaves its first.
+
+Keys go over USB while a computer is configured there, else over
+Bluetooth. `PreferBluetooth` (or `ToggleOutput`) sends them over Bluetooth
+whenever a host is connected, for a computer that only charges the
+keyboard; the bring-up build starts that way.
+
+A bond table written by firmware before profiles is read as profile 1 and
+the other half, so neither has to pair again.
+
+## Battery
+
+Hardware → Battery and sleep says how the level is read
+(`Request::SetPower`): from VDDH (nice!nano, Glove80), or through a divider
+on an analog pin (P0.02 to P0.05, P0.28 to P0.31), perhaps switched on by
+pulling a second pin low (the XIAO nRF52840: P0.31, ratio 2.961, P0.14).
+`src/battery.rs` converts once a minute and reports 3.45 V as empty and
+4.2 V as full, nearly straight in between. Not measured, hosts see 100 %.
+
+## Sleep
+
+After 15 minutes without a key (or as set under Hardware → Battery and
+sleep, where it can also be never), with every key released and no USB power,
+the chip switches off (System OFF, a few µA). The wiring decides how it
+wakes: the lines the matrix drives are held low, and the lines it reads get
+a pull-up and wake the chip when one is pulled low, so any key wakes it.
+Waking is a restart, which takes a moment: the key that woke it types only
+if it is still held once the board runs, and a Bluetooth host reconnects
+within about 2 s. Knobs do not wake it.
+
+`--features sleep-soon` shortens the wait to 20 s and sleeps on USB too, to
+try this without waiting; the board then also leaves the computer's USB
+list while it sleeps.
+
 ## Low-frequency clock
 
 A build-time choice, in `Cargo.toml` and `mod lfclk` in `src/main.rs`:
@@ -193,7 +254,63 @@ The Nordic SoftDevice Controller and MPSL libraries that get linked in are
 closed source and have their own licence (see the `nrf-sdc` and `nrf-mpsl`
 crates).
 
-## Unverified until tested on hardware
+## Bringing up a new board
+
+`cargo build --release --features bringup` is for a first start without a
+debugger (`src/bringup.rs`). It writes what happens since the last start to four flash
+pages from `0xA9000`: the points of the start-up it passed, a panic's message, a hard
+fault, and, after six seconds without a computer configuring it over USB,
+the processor's state and the stack of the code that was running. After a
+panic, a fault or such a hang it restarts into the UF2 bootloader, whose
+`CURRENT.UF2` contains that page; the record ends up on the computer
+without pressing reset. A watchdog reset cannot do this: it clears the
+register that asks for the bootloader.
+
+This build also types over Bluetooth whenever a Bluetooth host is
+connected, even with USB plugged in, so that Bluetooth can be tried on a
+board powered from the computer.
+
+## Checked on hardware
+
+On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
+
+| Step | Result |
+| --- | --- |
+| 1, 2 | Starts from the UF2 file at `0x1000`, the SoftDevice (S140 7.3.0) overwritten; stays up. |
+| 3 | Answers as `Nrf52840` with usable pins `0x0000_FFFF_FFFB_FFFC`. |
+| 4 | One-key matrix on P0.02 and P0.03 types over USB. Port 1 pins and P0.09/P0.10 untried. |
+| 5 | Save 460 ms, factory reset 920 ms, both while advertising; back after a restart. |
+| 6 | Bootloader drive appears 3 s after the request and stays. |
+| 7 | Configuration kept across a firmware update. |
+| 9 | Advertises as "JMK Keyboard". |
+| 10 | macOS only: pairs without a code, lists a keyboard, keys arrive. Media keys untried. |
+| 11 | After a restart of the keyboard the Mac reconnects within 2 s. Host side untried. |
+| 12 | Profiles: the Mac, paired before the update, came back as profile 1. Switching to an empty profile let it go; its attempts to come back, about one a second, were each refused; the profile-1 key brought it back within seconds, twice. Pairing a second host and forgetting a profile untried. |
+| 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
+| 15 | Battery level read without a cell attached: the nice!nano clone's VDDH gives 3.45 V on USB, the XIAO's divider 0.39 V; the chip's own supply reads 3.28 V, which checks the conversion. |
+| 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. Main half swapped: encrypted again within 2 s with the stored keys, the roles kept over a restart; a change of main half holds the link for 2.0 s. |
+| 19 | `sleep-soon` build, one-key matrix on P0.02/P0.03: off 20 s after the last key, still off an hour later; bridging the key woke it and keys typed over Bluetooth again. Battery current untried. |
+
+The nice!nano clone (SoftDevice S140 6.1.1 before) starts and answers the
+same way; flashing either board through `Reboot { bootloader: true }` and
+the drive takes about a second.
+
+After many restarts in a row the Mac stopped reconnecting by itself, with
+and without a split. Once it was connected from its own side again, three
+restarts in a row each reconnected within 2 to 4 s: macOS backing off from
+a keyboard that kept vanishing, not a fault here.
+
+Two faults stopped the first start, both fixed: the loops reading from USB
+retried at once when a read failed, which on this chip it does for as long
+as the bus is down, and that kept everything else from running
+(`crates/jmk-embassy/src/usb.rs`); and saving polled the flash driver in a
+tight loop, which made the driver panic (`block_on` in `src/flash.rs`).
+
+Still open: steps 8, the rest of 12, 13, 16, 18, a cable in 17, the other operating
+systems in step 10, `jmk flash`, and lock-key lights following a computer
+connected by Bluetooth.
+
+## The checks
 
 In the order to test. Keep a second way into the bootloader at hand (double
 press of reset) before starting.
@@ -235,8 +352,10 @@ press of reset) before starting.
 11. **Reconnecting.** Switch the host's Bluetooth off and on; power-cycle
     the keyboard. Both must reconnect without pairing again (bond in flash,
     and for hosts with private addresses the resolving list).
-12. **Pairing again.** Remove the keyboard on the host and pair again; pair
-    a second host and confirm it replaced the first.
+12. **Profiles.** Pair a second host into an empty profile; switch back and
+    forth with profile keys, each host connecting only in its own profile.
+    Forget a profile and pair another host there. Remove the keyboard on a
+    host, forget its profile, and pair again.
 13. **Routing.** With a Bluetooth host connected, plug into a computer:
     keys go to USB only. Unplug: they go to Bluetooth again. Hold a key
     while plugging in; it must not stay stuck on the Bluetooth host after
@@ -252,3 +371,6 @@ press of reset) before starting.
     with and without a Bluetooth host connected.
 18. **Crystal build.** `--features lfxo` on a board that has the 32.768 kHz
     crystal.
+19. **Sleep.** With the `sleep-soon` build the board switches off 20 s after
+    the last key; any key wakes it and the Bluetooth host reconnects. On a
+    battery, measure the current while off: it should be a few µA.

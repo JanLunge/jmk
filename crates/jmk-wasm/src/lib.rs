@@ -27,12 +27,15 @@ enum Command {
     Create { wiring: Wiring, uid: [u8; 8] },
     Destroy { id: u32 },
     /// Join two halves with a cable. `wires` lists which pin of `a` each
-    /// data wire joins to which pin of `b`.
+    /// data wire joins to which pin of `b`. With `radio` there is no cable:
+    /// both get a radio and are in range of each other.
     Connect {
         a: u32,
         b: u32,
         #[serde(default)]
         wires: Vec<(u8, u8)>,
+        #[serde(default)]
+        radio: bool,
     },
     Cable { id: u32, plugged: bool },
     /// Plug a keyboard's USB cable to the computer in or out.
@@ -105,9 +108,12 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
             state.keyboards.remove(&id);
             Ok(Value::Null)
         }
-        Command::Connect { a, b, wires } => {
+        Command::Connect { a, b, wires, radio } => {
             let mut first = state.keyboards.remove(&a).ok_or("no such keyboard")?;
-            let result = keyboard(state, b).map(|second| VirtualKeyboard::connect_wired(&mut first, second, &wires));
+            let result = keyboard(state, b).map(|second| match radio {
+                true => VirtualKeyboard::connect_radio(&mut first, second),
+                false => VirtualKeyboard::connect_wired(&mut first, second, &wires),
+            });
             state.keyboards.insert(a, first);
             result.map(|()| Value::Null)
         }

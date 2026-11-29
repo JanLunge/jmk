@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
 use jmk_device::{Link, Pins, Pull};
-use jmk_proto::{LinkConfig, Pin};
+use jmk_proto::{Battery, BatteryLevel, LinkConfig, Pin};
 use serde::{Deserialize, Serialize};
 
 /// Something soldered between pins. Each wire is a switch that can be
@@ -47,6 +47,10 @@ struct State {
     /// looked at them yet.
     lights: Vec<[u8; 3]>,
     lights_fresh: bool,
+    /// The board has a radio, so the halves of a split may talk over it.
+    radio: bool,
+    /// What the battery of a board with a radio reads, once measuring is set.
+    battery_percent: u8,
 }
 
 impl SimPins {
@@ -61,7 +65,19 @@ impl SimPins {
             cable: Vec::new(),
             lights: Vec::new(),
             lights_fresh: false,
+            radio: false,
+            battery_percent: 76,
         })))
+    }
+
+    /// Give the board a radio, as an nRF52840 has.
+    pub fn set_radio(&self, radio: bool) {
+        self.0.borrow_mut().radio = radio;
+    }
+
+    /// What the board's battery reads from now on, 0 to 100.
+    pub fn set_battery(&self, percent: u8) {
+        self.0.borrow_mut().battery_percent = percent.min(100);
     }
 
     /// Run a wire from `mine` to pin `theirs` of another board. A pin either
@@ -182,7 +198,24 @@ impl Pins for SimPins {
     }
 
     fn supports_link(&self, link: &LinkConfig) -> bool {
-        matches!(link, LinkConfig::Uart { .. } | LinkConfig::Wire { .. })
+        match link {
+            LinkConfig::Uart { .. } | LinkConfig::Wire { .. } => true,
+            LinkConfig::Ble { .. } => self.0.borrow().radio,
+        }
+    }
+
+    /// A board with a radio has a battery to measure, any way.
+    fn supports_battery(&self, battery: &Battery) -> bool {
+        *battery == Battery::None || self.0.borrow().radio
+    }
+
+    fn battery(&self, battery: &Battery) -> Option<BatteryLevel> {
+        let state = self.0.borrow();
+        (*battery != Battery::None && state.radio).then(|| {
+            let percent = state.battery_percent;
+            // Straight from 3.45 V (empty) to 4.2 V (full).
+            BatteryLevel { percent, millivolts: 3450 + percent as u16 * 15 / 2, usb_power: false }
+        })
     }
 
     fn supports_lights(&self, _pin: Pin) -> bool {
@@ -287,13 +320,17 @@ impl NorFlash for MemFlash {
     }
 }
 
-/// One end of a cable between two halves.
+/// One end of a cable between two halves, or of a radio link.
 #[derive(Clone)]
 pub struct Pipe {
     outgoing: Rc<RefCell<VecDeque<u8>>>,
     incoming: Rc<RefCell<VecDeque<u8>>>,
     /// Shared by both ends: false while the cable is unplugged.
     plugged: Rc<RefCell<bool>>,
+    /// For a radio link: each end's part as its board is set up (`Some`
+    /// with whether it is the main half, `None` for no radio link), and
+    /// which of the two is this end.
+    radio: Option<(Rc<RefCell<[Option<bool>; 2]>>, usize)>,
 }
 
 impl Pipe {
@@ -302,9 +339,41 @@ impl Pipe {
         let (a, b): (Rc<RefCell<VecDeque<u8>>>, Rc<RefCell<VecDeque<u8>>>) = Default::default();
         let plugged = Rc::new(RefCell::new(true));
         (
-            Pipe { outgoing: a.clone(), incoming: b.clone(), plugged: plugged.clone() },
-            Pipe { outgoing: b, incoming: a, plugged },
+            Pipe { outgoing: a.clone(), incoming: b.clone(), plugged: plugged.clone(), radio: None },
+            Pipe { outgoing: b, incoming: a, plugged, radio: None },
         )
+    }
+
+    /// Two boards in radio range of each other. Bytes go across only while
+    /// both are set up for a radio link and exactly one is the main half,
+    /// as with the firmware on real boards.
+    pub fn radio_pair() -> (Pipe, Pipe) {
+        let (mut a, mut b) = Self::pair();
+        let parts = Rc::new(RefCell::new([None; 2]));
+        a.radio = Some((parts.clone(), 0));
+        b.radio = Some((parts, 1));
+        (a, b)
+    }
+
+    /// For a radio link: this end's board is now set up as the main half
+    /// (`Some(true)`), the other half (`Some(false)`) or not for the radio.
+    pub fn set_part(&self, part: Option<bool>) {
+        if let Some((parts, end)) = &self.radio {
+            parts.borrow_mut()[*end] = part;
+        }
+    }
+
+    pub fn is_radio(&self) -> bool {
+        self.radio.is_some()
+    }
+
+    /// Bytes get across right now.
+    fn open(&self) -> bool {
+        *self.plugged.borrow()
+            && match &self.radio {
+                None => true,
+                Some((parts, _)) => matches!(*parts.borrow(), [Some(a), Some(b)] if a != b),
+            }
     }
 
     /// Put bytes on the wire towards this end, as interference would.
@@ -319,7 +388,7 @@ impl Pipe {
 
 impl Link for Pipe {
     fn send(&mut self, bytes: &[u8]) {
-        if *self.plugged.borrow() {
+        if self.open() {
             self.outgoing.borrow_mut().extend(bytes);
         }
     }

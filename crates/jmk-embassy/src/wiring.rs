@@ -11,7 +11,7 @@ use core::cell::Cell;
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
-use jmk_proto::{LinkConfig, Pin, SensorModel, SensorWiring};
+use jmk_proto::{Battery, LinkConfig, Pin, SensorModel, SensorWiring};
 
 /// A trackball's sensor and the sensitivity to set it to.
 pub type SensorSetting = Option<(SensorWiring, u16)>;
@@ -23,6 +23,7 @@ pub struct Wiring {
     /// Sensor movement the main loop has not taken yet.
     motion: Cell<(i32, i32)>,
     found: Cell<Option<SensorModel>>,
+    battery: Signal<NoopRawMutex, Battery>,
 }
 
 impl Wiring {
@@ -33,6 +34,7 @@ impl Wiring {
             sensor: Signal::new(),
             motion: Cell::new((0, 0)),
             found: Cell::new(None),
+            battery: Signal::new(),
         }
     }
 
@@ -74,6 +76,16 @@ impl Wiring {
 
     pub(crate) fn found(&self) -> Option<SensorModel> {
         self.found.get()
+    }
+
+    /// How the battery is measured from now on. The first call returns once
+    /// the saved configuration is known.
+    pub async fn battery(&self) -> Battery {
+        self.battery.wait().await
+    }
+
+    pub(crate) fn set_battery(&self, battery: Battery) {
+        self.battery.signal(battery);
     }
 
     pub(crate) fn set_link(&self, link: Option<LinkConfig>) {

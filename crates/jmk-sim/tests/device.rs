@@ -3,8 +3,9 @@
 use jmk_core::keycode as kc;
 use jmk_core::{Action, Basic, Direction, MacroStep, PointingKey};
 use jmk_proto::{
-    ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry, KeyPart,
-    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PointingConfig, Request, Response, ScanConfig, SensorWiring, Shows, SplitConfig, SplitStatus,
+    Battery, ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry, KeyPart,
+    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PointingConfig, PowerConfig, Request, Response, ScanConfig, SensorWiring, Shows,
+    SplitConfig, SplitStatus,
     SplitSync,
 };
 use jmk_sim::{HostEvent, VirtualKeyboard, Wire, Wiring};
@@ -1201,7 +1202,7 @@ fn garbage_on_the_cable_is_ignored() {
 #[test]
 fn split_link_is_refused_where_the_chip_cannot_do_it() {
     let mut rig = Rig::wires(&[]);
-    let hw = HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble, offset: 0 }, ..hardware(MatrixConfig::None) };
+    let hw = HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main: true }, offset: 0 }, ..hardware(MatrixConfig::None) };
     rig.refused(Request::SetHardware(hw), Error::Unsupported);
 }
 
@@ -1944,4 +1945,90 @@ fn the_other_halfs_ball_scrolls_through_the_configurator_too() {
     // Only the typing half scrolls, so the other one does not take it over the cable.
     let answer = ask_right(&mut left, &mut right, Request::HostScroll(true));
     assert_eq!(answer, Response::Error(Error::Unsupported));
+}
+/// Two halves of three keys each with a radio, the left one on USB and the
+/// right one not: the right half's keys reach the computer only through the
+/// left half.
+fn radio_pair(left_main: bool, right_main: bool) -> (Rig, Rig) {
+    let mut left = Rig::new(Wiring::direct(&[2, 3, 4]));
+    let mut right = Rig { kb: VirtualKeyboard::new(Wiring::direct(&[2, 3, 4]), [2; 8]) };
+    VirtualKeyboard::connect_radio(&mut left.kb, &mut right.kb);
+    right.kb.set_usb(false);
+    let half = |main, offset| HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main }, offset }, ..direct(&[2, 3, 4]) };
+    left.ok(Request::SetHardware(half(left_main, 0)));
+    right.ok(Request::SetHardware(half(right_main, 3)));
+    for side in [&mut left, &mut right] {
+        side.set_keys(0, &[kc::A, kc::B, kc::C, kc::D, kc::E, kc::F]);
+    }
+    (left, right)
+}
+
+#[test]
+fn each_half_knows_both_batteries_once_they_are_measured() {
+    let (mut left, mut right) = radio_pair(true, false);
+    run_both(&mut left, &mut right, 600);
+    let battery = |rig: &mut Rig| match rig.kb.request(Request::GetBattery) {
+        Response::Battery { this, other } => (this.map(|level| level.percent), other.map(|level| level.percent)),
+        reply => panic!("unexpected reply {reply:?}"),
+    };
+    assert_eq!(battery(&mut left), (None, None), "not measured until it is set up");
+    left.kb.pins().set_battery(81);
+    right.kb.pins().set_battery(64);
+    for rig in [&mut left, &mut right] {
+        rig.ok(Request::SetPower(PowerConfig { battery: Battery::Vddh, sleep_after_min: 15 }));
+    }
+    run_both(&mut left, &mut right, 600);
+    assert_eq!(battery(&mut left), (Some(81), Some(64)));
+    assert_eq!(battery(&mut right), (Some(64), Some(81)));
+    // A half that goes away takes its level along.
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 600);
+    assert_eq!(battery(&mut left), (Some(81), None));
+}
+
+#[test]
+fn halves_talk_over_the_radio_once_one_of_them_is_the_main_half() {
+    let (mut left, mut right) = radio_pair(false, true);
+    run_both(&mut left, &mut right, 600);
+    assert!(split_status(&mut left).connected && split_status(&mut right).connected);
+    right.kb.set_key(0, true);
+    run_both(&mut left, &mut right, 10);
+    right.kb.set_key(0, false);
+    run_both(&mut left, &mut right, 10);
+    assert_eq!(left.out(), ["00:07", "00:"], "the main half need not hold the first keys");
+}
+
+#[test]
+fn two_main_halves_do_not_talk_and_swapping_one_brings_them_together() {
+    let (mut left, mut right) = radio_pair(true, true);
+    run_both(&mut left, &mut right, 600);
+    assert!(!split_status(&mut left).connected, "both wait for the other to answer as the second half");
+    let other = HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main: false }, offset: 3 }, ..direct(&[2, 3, 4]) };
+    right.ok(Request::SetHardware(other));
+    // A change of main half waits two seconds, so that it can be saved
+    // over the link before the link goes.
+    run_both(&mut left, &mut right, 1500);
+    assert!(!split_status(&mut left).connected);
+    run_both(&mut left, &mut right, 1100);
+    assert!(split_status(&mut left).connected);
+}
+
+#[test]
+fn swapping_the_main_half_over_the_link_saves_both_halves() {
+    let (mut left, mut right) = radio_pair(true, false);
+    run_both(&mut left, &mut right, 600);
+    assert!(split_status(&mut left).connected);
+    let role = |main| HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main }, offset: 3 }, ..direct(&[2, 3, 4]) };
+    // The right half is reached only through the left one, as the app does
+    // it: change it, save it, then the left half.
+    for request in [Request::SetHardware(role(true)), Request::Save] {
+        let reply = ask_right(&mut left, &mut right, request);
+        assert_eq!(reply, Response::Ok);
+    }
+    left.ok(Request::SetHardware(HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main: false }, offset: 0 }, ..direct(&[2, 3, 4]) }));
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 3000);
+    assert!(split_status(&mut left).connected, "linked again with the right half as the main one");
+    right.kb.reboot();
+    assert_eq!(right.kb.request(Request::GetHardware), Response::Hardware(role(true)), "the right half kept it");
 }

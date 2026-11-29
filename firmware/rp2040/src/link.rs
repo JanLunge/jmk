@@ -72,7 +72,7 @@ pub fn supported(link: &LinkConfig) -> bool {
     match link {
         LinkConfig::Uart { tx, rx } => tx != rx && (on_uart(*tx, *rx) || ((*tx as usize) < WIRE_PINS && (*rx as usize) < WIRE_PINS)),
         LinkConfig::Wire { pin } => (*pin as usize) < WIRE_PINS,
-        LinkConfig::Ble => false,
+        LinkConfig::Ble { .. } => false,
     }
 }
 

@@ -1,6 +1,6 @@
 use heapless::Vec;
 
-use crate::action::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep, MouseKeys};
+use crate::action::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep, MouseKeys, Wireless};
 use crate::combo::{ComboStage, Combos};
 use crate::keycode::modifier_bit;
 use crate::{Event, Millis, Source};
@@ -49,6 +49,8 @@ pub trait Output {
     fn consumer(&mut self, _usage: u16) {}
     /// A [`Basic::Custom`] action was pressed or released.
     fn custom(&mut self, _id: u16, _pressed: bool) {}
+    /// A [`Basic::Wireless`] action was pressed.
+    fn wireless(&mut self, _command: Wireless) {}
     /// Mouse buttons changed or the cursor moved.
     fn mouse(&mut self, _report: &MouseReport) {}
 }
@@ -345,6 +347,7 @@ impl Engine {
             Basic::ToggleLayer(layer) => self.toggled_layers ^= layer_bit(layer),
             Basic::ToLayer(layer) => self.toggled_layers = layer_bit(layer),
             Basic::Custom(id) => out.custom(id, true),
+            Basic::Wireless(command) => out.wireless(command),
             Basic::Macro(index) => {
                 // One macro at a time; a second one is ignored until it ends.
                 if self.playback.is_none() {
@@ -364,6 +367,7 @@ impl Engine {
         match action {
             Basic::Consumer(_) => out.consumer(0),
             Basic::Custom(id) => out.custom(id, false),
+            Basic::Wireless(_) => {}
             _ => self.report(out),
         }
     }

@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import VirtualBoard from './components/VirtualBoard.vue'
 import { app, benchOf, closeSession, current, halvesOf, partnerOf, reconnectUsb } from './lib/app'
 import { appUpdate, desktop } from './lib/desktop'
-import { updating, watchBootDrives } from './lib/firmware'
+import { updateProgress, updating, watchBootDrives } from './lib/firmware'
 import { role, type Session } from './lib/session'
 import { runSmoothScrolling, scrollingBoards } from './lib/smoothscroll'
 import Editor from './views/Editor.vue'
@@ -111,9 +111,22 @@ onMounted(() => {
         <Home v-if="!current" key="home" />
         <div v-else-if="current.closed" :key="current.id + 'gone'" class="gone col">
           <template v-if="current.restarting">
-            <h2>{{ updating ?? 'The keyboard is restarting…' }}</h2>
-            <p class="muted">It comes back here by itself in a few seconds. Leave it plugged in.</p>
-            <button class="btn ghost" @click="closeSession(current)">Close</button>
+            <div class="busy col" role="status" aria-live="polite" data-test="busy">
+              <span class="spinner" aria-hidden="true" />
+              <h2>{{ updating ?? 'The keyboard is restarting' }}</h2>
+              <p class="phase muted" data-test="busy-phase">{{ updateProgress?.phase || 'Back in a few seconds' }}</p>
+              <ol v-if="updateProgress && updateProgress.parts.length > 1" class="parts" aria-label="Progress">
+                <li
+                  v-for="(part, index) in updateProgress.parts"
+                  :key="part"
+                  :class="{ done: index < updateProgress.index, now: index === updateProgress.index }"
+                >
+                  <i aria-hidden="true" />{{ part }}
+                </li>
+              </ol>
+            </div>
+            <p class="muted small">Leave it plugged in; it opens here again by itself.</p>
+            <button class="btn ghost small" @click="closeSession(current)">Close</button>
           </template>
           <template v-else>
             <h2>This keyboard was unplugged</h2>
@@ -362,6 +375,86 @@ onMounted(() => {
 .gone {
   align-items: center;
   justify-content: center;
+}
+
+/* While a keyboard restarts or takes new firmware: something visibly at
+   work, quiet enough to wait on. */
+.busy {
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.busy h2 {
+  margin: 14px 0 0;
+  font-size: 1.15rem;
+  font-weight: 500;
+}
+
+.busy .phase {
+  margin: 0;
+  min-height: 1.5em;
+  font-size: 0.9rem;
+}
+
+.spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.parts {
+  display: flex;
+  gap: 18px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.parts li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.parts i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  transition: background 0.3s var(--ease), border-color 0.3s var(--ease);
+}
+
+.parts .now {
+  color: var(--text);
+}
+
+.parts .now i {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  animation: glow 1.2s ease-in-out infinite alternate;
+}
+
+.parts .done i {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+@keyframes glow {
+  to {
+    background: var(--accent);
+  }
 }
 
 .toasts {

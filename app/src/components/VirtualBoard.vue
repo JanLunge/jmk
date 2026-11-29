@@ -3,7 +3,7 @@
 // the cables that can be pulled and the computer they type into. Keys are
 // clicked to "press" them.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { app, plugCable, plugUsb, type Bench } from '../lib/app'
+import { app, hasPower, plugCable, plugUsb, type Bench } from '../lib/app'
 import { charFor, keyLabel, modsLabel } from '../lib/keycodes'
 import { fromWire, shown } from '../lib/lighting'
 import { bounds, hasKey } from '../lib/layout'
@@ -29,11 +29,9 @@ const sessionOf = (index: number): Session | undefined => {
   const id = props.bench.halves[index].sessionId
   return app.sessions.find((session) => session.id === id && !session.closed)
 }
-const powered = (index: number) => {
-  const half = props.bench.halves[index]
-  const other = props.bench.halves[1 - index]
-  return half.usb || (props.bench.cable && !!other?.usb)
-}
+const powered = (index: number) => hasPower(props.bench, index)
+/** The halves talk by Bluetooth: there is no cable between them to pull. */
+const radio = computed(() => split.value && props.bench.halves.every((half) => half.demo.radio))
 
 function press(index: number, key: number, event: PointerEvent) {
   const id = `${index}:${key}`
@@ -90,10 +88,11 @@ const scene = computed(() => {
     }
   })
   const mid = TOP + bodyHeight / 2
-  const cable = split.value
+  const cable = split.value && !radio.value
     ? { path: `M${halves[0].x + halves[0].w},${mid} C${centre - 50},${mid + 44} ${centre + 50},${mid + 44} ${halves[1].x},${mid}`, x: centre, y: mid + 33 }
     : undefined
-  return { width, height: TOP + bodyHeight + 30, halves, cable, labelY: TOP + bodyHeight + 20 }
+  const air = radio.value ? { x: centre, y: mid } : undefined
+  return { width, height: TOP + bodyHeight + 30, halves, cable, air, labelY: TOP + bodyHeight + 20 }
 })
 
 /** One line under each board on what it is doing. */
@@ -113,7 +112,7 @@ function stateOf(index: number): string {
     return session.split.leading ? 'types for both' : 'follows the other half'
   }
   if (!session && other && role(other) !== 'single' && other.split.connected) return other.split.leading ? 'follows the other half' : 'types for both'
-  return session ? 'on USB' : 'powered through the cable'
+  return session ? 'on USB' : radio.value ? 'on its battery' : 'powered through the cable'
 }
 
 const led = (index: number) => {
@@ -140,10 +139,10 @@ onMounted(() => (timer = setInterval(look, 700)))
 onBeforeUnmount(() => clearInterval(timer))
 
 function plugAll() {
-  if (!props.bench.cable) plugCable(props.bench, true)
+  if (!props.bench.cable && !radio.value) plugCable(props.bench, true)
   props.bench.halves.forEach((half, index) => !half.usb && plugUsb(props.bench, index, true))
 }
-const allPlugged = computed(() => props.bench.cable && props.bench.halves.every((half) => half.usb))
+const allPlugged = computed(() => (props.bench.cable || radio.value) && props.bench.halves.every((half) => half.usb))
 
 // --- Knobs and lights, for the boards that have them -----------------------------
 const knobs = computed(() =>
@@ -205,7 +204,7 @@ const typed = computed(() => {
           <button class="mini" :class="{ cut: !half.usb }" :data-test="'usb-' + index" :title="half.usb ? 'Pull this USB cable' : 'Plug this USB cable in'" @click="plugUsb(bench, index, !half.usb)">
             {{ split ? half.demo.label.toLowerCase().replace(' half', '') + ' ' : '' }}USB
           </button>
-          <button v-if="split && index === 0" class="mini" :class="{ cut: !bench.cable }" data-test="cable" :title="bench.cable ? 'Pull the cable between the halves' : 'Plug it back in'" @click="plugCable(bench, !bench.cable)">
+          <button v-if="split && !radio && index === 0" class="mini" :class="{ cut: !bench.cable }" data-test="cable" :title="bench.cable ? 'Pull the cable between the halves' : 'Plug it back in'" @click="plugCable(bench, !bench.cable)">
             cable
           </button>
         </template>
@@ -269,6 +268,11 @@ const typed = computed(() => {
             <title>{{ bench.halves[half.index].usb ? 'Pull this USB cable' : 'Plug this USB cable into the computer' }}</title>
             <rect :x="half.plug.x - (bench.halves[half.index].usb ? 24 : 52)" :y="half.plug.y - 11" :width="bench.halves[half.index].usb ? 48 : 104" height="22" rx="11" />
             <text :x="half.plug.x" :y="half.plug.y + 4" text-anchor="middle">{{ bench.halves[half.index].usb ? 'USB' : 'USB unplugged' }}</text>
+          </g>
+          <g v-if="scene.air" class="air" data-test="radio">
+            <title>The halves talk by Bluetooth</title>
+            <text :x="scene.air.x" :y="scene.air.y - 6" text-anchor="middle">((( · )))</text>
+            <text :x="scene.air.x" :y="scene.air.y + 12" text-anchor="middle" class="small">Bluetooth</text>
           </g>
           <g v-if="scene.cable" class="plug" :class="{ cut: !bench.cable }" data-test="cable" @click="plugCable(bench, !bench.cable)">
             <title>{{ bench.cable ? 'Pull the cable between the halves' : 'Plug the cable between the halves back in' }}</title>
@@ -459,6 +463,15 @@ const typed = computed(() => {
   stroke-width: 1.2;
 }
 
+.air text {
+  font-size: 13px;
+  fill: var(--muted);
+  font-family: var(--mono, monospace);
+}
+.air text.small {
+  font-size: 11px;
+  font-family: inherit;
+}
 .plug text {
   fill: var(--text);
   font-size: 11px;

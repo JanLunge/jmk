@@ -15,6 +15,8 @@ import type {
   Indicators,
   LightingConfig,
   MacroStep,
+  PowerConfig,
+  Batteries,
   MatrixConfig,
   Meta,
   Pin,
@@ -49,6 +51,12 @@ export const POINTING_PROTOCOL = 18
 export const HOST_SCROLL_PROTOCOL = 19
 /** Firmware that keeps the second rectangle of keys made of two, like an ISO Enter. */
 export const KEY_PARTS_PROTOCOL = 20
+/** Firmware whose halves can talk by Bluetooth, with a main half to choose. */
+export const RADIO_PROTOCOL = 22
+/** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
+export const WIRELESS_PROTOCOL = 23
+/** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
+export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
 
 export class KeyboardError extends Error {}
@@ -255,6 +263,9 @@ export class KeyboardClient {
   identifyLed = (led: number | null) => this.ok({ IdentifyLed: led })
   indicators = (): Promise<Indicators> => this.expect('GetIndicators', 'Indicators')
   setIndicators = (indicators: Indicators) => this.ok({ SetIndicators: indicators })
+  power = (): Promise<PowerConfig> => this.expect('GetPower', 'Power')
+  battery = (): Promise<Batteries> => this.expect('GetBattery', 'Battery')
+  setPower = (power: PowerConfig) => this.ok({ SetPower: power })
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

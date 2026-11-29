@@ -94,7 +94,9 @@ export async function openDemo(demo: Demo): Promise<void> {
     const transports = demo.halves.map(
       (half, index) => new VirtualTransport(split ? half.label : demo.name, half.wiring, serial * 2 + index),
     )
-    if (transports.length === 2) {
+    if (transports.length === 2 && demo.halves.every((half) => half.radio)) {
+      VirtualTransport.connectRadio(transports[0], transports[1])
+    } else if (transports.length === 2) {
       // Each half's sending pin is soldered to the other half's receiving pin.
       const [left, right] = demo.halves.map((half) => half.link)
       // A cable with one data wire has the same pin for both directions.
@@ -124,12 +126,18 @@ export function benchOf(session: Session): Bench | undefined {
   return app.benches.find((bench) => bench.halves.some((half) => half.sessionId === session.id))
 }
 
-/** A board runs when it has firmware and gets power: from its own USB cable, or from the other half's through the cable between them. */
+/**
+ * A board runs when it has firmware and gets power: from its own USB cable,
+ * from the other half's through the cable between them, or from its battery.
+ */
+export const hasPower = (bench: Bench, index: number) => {
+  const half = bench.halves[index]
+  const other = bench.halves[1 - index]
+  return half.usb || !!half.demo.radio || (bench.cable && !!other?.usb)
+}
+
 function power(bench: Bench): void {
-  bench.halves.forEach((half, index) => {
-    const other = bench.halves[1 - index]
-    half.transport.setPowered(half.firmware && (half.usb || (bench.cable && !!other?.usb)))
-  })
+  bench.halves.forEach((half, index) => half.transport.setPowered(half.firmware && hasPower(bench, index)))
 }
 
 /** The computer sees a virtual board: open it like a keyboard that was just plugged in. */
