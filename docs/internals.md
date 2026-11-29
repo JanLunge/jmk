@@ -83,6 +83,34 @@ A press counts at once and the key is then ignored for the debounce time. A
 release counts once the key has read open for the whole debounce time
 (5 ms unless changed).
 
+## Key shapes
+
+The firmware stores a picture of the keyboard for the app to draw: one
+`KeyGeometry` per key position (`x`, `y`, `w`, `h` in hundredths of a key,
+`r` in tenths of a degree around the key's centre). It never reads it; the
+two halves of a split hold the same one, and it counts in the digest they
+compare.
+
+A key made of two rectangles, like an ISO Enter, a big-ass Enter or a
+stepped Caps Lock, has a `KeyPart` besides: the second rectangle, placed from
+the key's top-left corner like `x2`, `y2`, `w2`, `h2` on
+keyboard-layout-editor, and turned with the key around the first rectangle's
+centre. The parts are a list of their own (`Request::SetKeyParts`, at most
+16, by ascending key) rather than a field of `KeyGeometry`, so that saves and
+messages of older firmware read as before and plain keys cost nothing. They
+come last in a save, after the trackball, and in the halves' digest only
+when there are any, so a keymap without them has the digest it had on older
+firmware. `SetLayout` drops the parts of the keys it replaces: an app that
+knows nothing of them cannot leave a stray rectangle behind, and the app
+sends the parts after the layout.
+
+In the app a key carries its second rectangle as `KeyGeometry.second`, in
+keyboard files too; `client.ts` splits it off for the keyboard and joins it
+on again. `outline()` in `lib/layout.ts` draws the edge around both
+rectangles as one path (an inset outline with rounded corners, for the cap
+and its top face), `labelBox()` puts the legend in the larger rectangle, and
+`contains()` and `touches()` hit and select the whole shape.
+
 ## Build and test
 
 ```sh
@@ -128,6 +156,43 @@ RP2354A), and the image the app carries is that one. `--no-default-features
 --features rp235xb` builds for the one with 48 (RP2350B, RP2354B). There a
 cable with a single data wire is limited to GPIO 0 to 31, and the app does
 not know that yet, nor does it carry that image.
+
+## Trackballs
+
+A board's trackball is a PixArt PMW3360 or PMW3389 on four pins of its own,
+set with `Request::SetPointing` and saved after the scan settings (older saves
+end before it and have none). The RP2040 port drives the sensor's SPI by hand
+(`firmware/rp2040/src/sensor.rs`), as the SPI blocks only reach fixed pins;
+the driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
+Embassy port. It wakes the sensor, tells the models apart by their product
+ID, sets the sensitivity and reads a motion burst once a millisecond. A burst
+that moves further than a hand could in the time since the last one is a
+misread and dropped: one bad byte otherwise becomes a leap, often the wrong
+way. No firmware is uploaded into the sensor ("SROM"); QMK does without it too.
+
+The movement goes to the cursor stage (`crates/jmk-device/src/cursor.rs`),
+which also runs the mouse keys. On the half that types it moves the pointer or
+turns the wheel, as that ball's own half is set up; the other half sends its
+ball's movement over the cable (link message `TYPE_MOTION`), every
+millisecond on a cable with two wires and added up over 8 ms on a cable of
+one. The roles swap with a key; another key makes every ball scroll while
+held, one slows the pointer to a quarter, two step its speed between a
+quarter and four times, and one switches scrolling between keeping to one
+axis (the one the ball first moves along, until it rests for 300 ms) and
+free. The swap, the axis and the speed are not saved.
+
+Scrolling is in whole notches, one per `scroll_counts` of sensor movement.
+The USB mouse also offers a Resolution Multiplier per wheel
+(`MOUSE_FINE_WHEEL_DESCRIPTOR` in `crates/jmk-embassy/src/usb.rs`): Windows and
+Linux set it, and then get 1/120 of a notch per step for smooth scrolling.
+macOS does not, and keeps getting notches. Bluetooth keeps the plain mouse.
+
+A cable with two wires now runs on any RP pin pair: on a UART where one
+reaches those pins, and on PIO1 otherwise, both at 1 Mbaud, so either end
+may use either. The PIO's input holds 8 bytes, 80 µs at that speed, which a
+busy pass of the main loop outlasts: DMA channel 1 moves every byte into a
+ring the moment it arrives. The Svalboard sends on GP0 from the left half
+and on GP1 from the right, as its own firmware does.
 
 ## Protocol stability
 
@@ -180,3 +245,40 @@ through `pkexec` when it sees a keyboard it may not open.
   its own sandbox whatever the rule says.
 - A firmware update copies a file onto the drive the board shows up as, which
   the desktop has to mount by itself, as GNOME and KDE do.
+
+## Smooth trackball scrolling on macOS
+
+A ball that scrolls turns the USB wheel: one step per `scroll_counts` of
+movement (`crates/jmk-device/src/cursor.rs`). macOS ignores the finer steps
+a wheel can announce and makes every step a jump of several lines, so a
+slowly rolled ball scrolls in jerks. The Mac app can scroll for the ball
+instead, by the pixel, the way a trackpad does.
+
+- The app sends `Request::HostScroll(true)` (protocol 19) to each board on
+  USB that belongs to a keyboard with a trackball, every 500 ms. While it
+  lasts, ball movement that would turn the wheel (the scroll branch of
+  `move_cursor` in `device.rs`, the other half's ball over the cable
+  included) is summed and sent as `Event::Scroll { x, y }` every 4 ms, in
+  sensor counts with right and down positive. Wheel keys stay on USB.
+- The keyboard turns the wheel again by itself when no request came for
+  `HOST_SCROLL_MS` (1.5 s), when USB goes, or on `HostScroll(false)`, which
+  the app sends when the setting is turned off or the window closes. So
+  quitting POG, a crash or unplugging never leaves the ball dead for long.
+- Only the typing half scrolls. The other half refuses the request when it
+  comes over the cable (`Request::Peer`), since its events would not reach
+  the computer.
+- `app/src/lib/smoothscroll.ts` turns counts into pixels (speed in pixels
+  per count, fractions kept for the next step) and frames them as a gesture:
+  began, changed, and ended after an 80 ms pause. The direction follows
+  macOS's natural scrolling setting like the wheel does, and can be reversed.
+- `app/electron/scroll.cjs` posts them with Core Graphics:
+  `CGEventCreateScrollWheelEvent2` in pixel units, marked continuous, with
+  the scroll phase set, so apps rubber-band and scroll as for a trackpad.
+  It reaches Core Graphics through koffi, a foreign function interface that
+  comes ready-built for each platform: building the app needs no compiler or
+  helper program, and the events come from POG itself.
+- Posting events for other apps needs the Accessibility permission. The
+  setting asks macOS for it (`CGRequestPostEventAccess`) and links to the
+  list in System Settings; until it is given, the keyboard is not asked and
+  the ball keeps the wheel. Started with `npm start` from a terminal, macOS
+  asks on behalf of the terminal app, not POG.

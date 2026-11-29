@@ -409,8 +409,8 @@ test('layout editor: drag, type exact values, import from keyboard-layout-editor
   await page.click('[data-test=view-keys]')
   await expect(page.locator('[data-test=picker]')).toBeVisible()
   await expect(page.locator('[data-test=keymap-board] .key')).toHaveCount(6)
-  const widths = await page.locator('[data-test=keymap-board] .key .base').evaluateAll((rects) => rects.map((r) => r.getAttribute('width')))
-  expect(widths.filter((w) => w === '194')).toHaveLength(1)
+  const widths = await page.locator('[data-test=keymap-board] .key .base').evaluateAll((caps) => caps.map((cap) => Math.round((cap as SVGGraphicsElement).getBBox().width)))
+  expect(widths.filter((w) => w === 194)).toHaveLength(1)
   await pause()
 
   await page.click('[data-test=edit-layout]')
@@ -420,8 +420,37 @@ test('layout editor: drag, type exact values, import from keyboard-layout-editor
   await pause()
   await page.click('[data-test=view-keys]')
   await expect(page.locator('[data-test=keymap-board] .key')).toHaveCount(6)
-  const ys = await page.locator('[data-test=keymap-board] .key .base').evaluateAll((rects) => new Set(rects.map((r) => r.getAttribute('y'))).size)
+  const ys = await page.locator('[data-test=keymap-board] .key .base').evaluateAll((caps) => new Set(caps.map((cap) => Math.round((cap as SVGGraphicsElement).getBBox().y))).size)
   expect(ys).toBe(1)
+})
+
+/** Forty keys as keyboard-layout-editor writes them, with an ISO Enter as the eleventh. */
+const WITH_ISO_ENTER = `["Q","W","E","R","T","Y","U","I","O","P",{x:0.25,w:1.25,h:2,w2:1.5,h2:1,x2:-0.25},"Enter"],
+["A","S","D","F","G","H","J","K","L",";"],
+[{w:1.25},"Shift","Z","X","C","V","B","N","M",",",".","/"],
+["Ctrl","Win","Alt",{w:4.25},"Space","AltGr","Fn","Menu","Ctrl"]`
+
+test('layout editor: a key made of two rectangles, from keyboard-layout-editor and by hand', async ({ page }) => {
+  await openDemo(page, 'forty')
+  await runWizard(page, { empty: true })
+  await page.click('[data-test=edit-layout]')
+  await page.fill('[data-test=kle-text]', WITH_ISO_ENTER)
+  await page.click('[data-test=kle-apply]')
+  // The ISO Enter is one key; pointing at its wide top part left of the tall one selects it.
+  const enter = page.locator('[data-test=keymap-board] [data-pos="10"]')
+  const box = (await enter.boundingBox())!
+  await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.2)
+  await expect(page.locator('[data-test=key-shape]')).toHaveValue('ISO Enter')
+  await expect(page.locator('[data-test=second-x]')).toHaveValue('-0.25')
+  // Another shape by hand, then its second part in numbers.
+  await page.selectOption('[data-test=key-shape]', 'Big-ass Enter')
+  await expect(page.locator('[data-test=second-w]')).toHaveValue('2.25')
+  await page.fill('[data-test=second-w]', '2')
+  await page.locator('[data-test=second-w]').blur()
+  await expect(page.locator('[data-test=key-shape]')).toHaveValue('custom')
+  await page.selectOption('[data-test=key-shape]', 'plain')
+  await expect(page.locator('[data-test=second-x]')).toHaveCount(0)
+  await saved(page)
 })
 
 test('macros and combos', async ({ page }) => {
@@ -664,7 +693,7 @@ test('changes save themselves and can be undone; an empty keyboard offers its le
   await page.locator('[data-test=field-w]').blur()
   await saved(page)
   await page.click('[data-test=view-keys]')
-  const width = () => page.locator('[data-test=keymap-board] [data-pos="0"] .base').getAttribute('width')
+  const width = () => page.locator('[data-test=keymap-board] [data-pos="0"] .base').getAttribute('d')
   const wide = await width()
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(width).not.toBe(wide)

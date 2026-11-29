@@ -243,6 +243,9 @@ describe('the cable between two halves', () => {
     expect(chooseLink([{ a: 0, b: 1 }, { a: 1, b: 0 }], 'Rp2040', 'Rp2040', undefined, true)).toEqual({ ok: true, a: { tx: 0, rx: 1 }, b: { tx: 0, rx: 1 } })
     // Both wires on sending pins of this half: no serial port fits.
     expect(chooseLink([{ a: 0, b: 1 }, { a: 12, b: 0 }], 'Rp2040', 'Rp2040')).toMatchObject({ ok: false, problem: expect.stringContaining('cannot run a serial connection') })
+    // Newer firmware runs two wires on any pins, and two wires win over one.
+    expect(chooseLink([{ a: 0, b: 0 }, { a: 1, b: 1 }], 'Rp2040', 'Rp2040', undefined, true, true)).toEqual({ ok: true, a: { tx: 0, rx: 1 }, b: { tx: 1, rx: 0 } })
+    expect(chooseLink([{ a: 0, b: 0 }, { a: 1, b: 1 }], 'Rp2040', 'Rp2040', undefined, true)).toMatchObject({ ok: true, shared: true })
     // The other chip takes any pins.
     expect(chooseLink([{ a: 2, b: 7 }, { a: 3, b: 9 }], 'Nrf52840', 'Nrf52840')).toEqual({ ok: true, a: { tx: 2, rx: 3 }, b: { tx: 9, rx: 7 } })
     // An RP2350 has a serial port on more pins than an RP2040, and takes turns on one wire as well.

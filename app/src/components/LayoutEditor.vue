@@ -5,8 +5,8 @@
 // when the gesture ends; the editor's undo takes it back.
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { attempt, toast } from '../lib/app'
-import { bounds, gridLayout, hasKey, knobKey, NO_KEY, normalised, parseKle, UNIT } from '../lib/layout'
-import type { KeyGeometry } from '../lib/protocol'
+import { bounds, gridLayout, hasKey, knobKey, NO_KEY, normalised, parseKle, SHAPES, tidySecond, UNIT } from '../lib/layout'
+import type { KeyGeometry, KeyRect } from '../lib/protocol'
 import { knobPositions, knobSpot, setLayout, type Session } from '../lib/session'
 import BottomSheet from './BottomSheet.vue'
 
@@ -18,7 +18,7 @@ const minimized = defineModel<boolean>('minimized', { required: true })
 const SNAP = UNIT / 4
 const FIELDS = { x: 'Left', y: 'Top', w: 'Width', h: 'Height', r: 'Angle °' } as const
 type Field = keyof typeof FIELDS
-const copy = (layout: KeyGeometry[]): KeyGeometry[] => layout.map((key) => ({ ...key }))
+const copy = (layout: KeyGeometry[]): KeyGeometry[] => layout.map((key) => (key.second ? { ...key, second: { ...key.second } } : { ...key }))
 
 const draft = ref(copy(props.session.layout))
 /** The part of the picture shown. It only changes between gestures, so keys do not slide away mid-drag. */
@@ -70,7 +70,7 @@ watch(
 /** Give the keyboard the picture as it is drawn now. */
 function commit() {
   carry()
-  const tidy = normalised(draft.value)
+  const tidy = normalised(draft.value.map(tidySecond))
   draft.value = copy(tidy)
   frame.value = bounds(tidy)
   if (JSON.stringify(tidy) !== JSON.stringify(props.session.layout)) attempt(() => setLayout(props.session, tidy))
@@ -248,11 +248,61 @@ const shown = (field: Field) => {
   return field === 'r' ? value / 10 : value / UNIT
 }
 
+// --- Keys made of two rectangles ------------------------------------------------
+type ShapeName = keyof typeof SHAPES
+const SHAPE_NAMES = Object.keys(SHAPES) as ShapeName[]
+const SECOND_FIELDS = { x: 'Left', y: 'Top', w: 'Width', h: 'Height' } as const
+
+/** What the selected keys are shaped like: one of the shapes offered, 'plain', 'custom', or '' when they differ. */
+const shape = computed(() => {
+  const named = new Set(
+    chosen.value.map((key) => {
+      if (!key.second) return 'plain'
+      const same = (a: KeyRect, b: KeyRect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
+      return SHAPE_NAMES.find((name) => key.w === SHAPES[name].w && key.h === SHAPES[name].h && same(key.second!, SHAPES[name].second)) ?? 'custom'
+    }),
+  )
+  return named.size === 1 ? [...named][0] : ''
+})
+
+function setShape(name: string) {
+  chosen.value.forEach((key) => {
+    if (name === 'plain') delete key.second
+    else if (name === 'custom') key.second ??= { x: 0, y: 0, w: key.w + UNIT / 2, h: Math.min(key.h, UNIT) }
+    else {
+      const preset = SHAPES[name as ShapeName]
+      Object.assign(key, { w: preset.w, h: preset.h, second: { ...preset.second } })
+    }
+  })
+  commit()
+}
+
+/** The second part's place and size, from the key's top-left corner, if every selected key has the same. */
+const shownSecond = (field: keyof KeyRect) => {
+  const values = new Set(chosen.value.map((key) => key.second?.[field]))
+  if (values.size !== 1) return ''
+  const [value] = values
+  return value === undefined ? '' : value / UNIT
+}
+
+function setSecondField(field: keyof KeyRect, event: Event) {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (Number.isNaN(value)) return
+  const scaled = Math.round(value * UNIT)
+  chosen.value.forEach((key) => {
+    if (key.second) key.second = { ...key.second, [field]: field === 'w' || field === 'h' ? Math.max(SNAP, scaled) : scaled }
+  })
+  commit()
+}
+
 function mirror() {
   const targets = chosen.value.length ? chosen.value : draft.value.filter(hasKey)
   const box = bounds(targets)
   targets.forEach((key) => {
-    key.x = Math.round(box.x + box.w - (key.x - box.x) - key.w)
+    const x = Math.round(box.x + box.w - (key.x - box.x) - key.w)
+    // The second part flips round the key's own middle.
+    if (key.second) key.second = { ...key.second, x: key.w - key.second.x - key.second.w }
+    key.x = x
     key.r = -key.r
   })
   commit()
@@ -328,6 +378,24 @@ defineExpose({
               <option v-for="(knob, index) in knobs" :key="knob" :value="knob">knob {{ index + 1 }}</option>
             </select>
           </label>
+          <label class="field">
+            Shape
+            <select class="input" data-test="key-shape" :disabled="!chosen.length || picked.some(isKnob)" :value="shape" @change="setShape(($event.target as HTMLSelectElement).value)">
+              <option v-if="shape === ''" value="" disabled>{{ chosen.length ? 'mixed' : '' }}</option>
+              <option value="plain">One rectangle</option>
+              <option v-for="name in SHAPE_NAMES" :key="name" :value="name">{{ name }}</option>
+              <option value="custom">Two rectangles, your own</option>
+            </select>
+          </label>
+          <template v-if="chosen.length && chosen.every((key) => key.second)">
+            <p class="muted small">The second part, counted from the key's top-left corner:</p>
+            <div class="fields second">
+              <label v-for="(name, field) in SECOND_FIELDS" :key="field" class="field">
+                {{ name }}
+                <input class="input" type="number" step="0.25" :value="shownSecond(field)" :placeholder="chosen.length > 1 ? 'mixed' : ''" :data-test="'second-' + field" @change="setSecondField(field, $event)" />
+              </label>
+            </div>
+          </template>
           <p class="muted small">
             <template v-if="chosen.length > 1">Left and Top move the group as one; the rest is set on every selected key. </template>
             A wider key grows into the gap on its right and pushes its neighbours only when it would touch them.
@@ -425,6 +493,10 @@ section {
 /* A number box is as wide as its column, not as wide as it likes. */
 .fields .input {
   width: 100%;
+}
+
+.fields.second {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .turns {
