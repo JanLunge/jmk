@@ -42,13 +42,28 @@
     "split": {
      "Half": {
       "link": {
-       "Wire": {
-        "pin": 0
+       "Uart": {
+        "tx": 0,
+        "rx": 1
        }
       },
       "offset": 0
      }
     }
+   },
+   "pointing": {
+    "sensor": {
+     "sck": 26,
+     "mosi": 27,
+     "miso": 24,
+     "cs": 25
+    },
+    "cpi": 800,
+    "swap_xy": true,
+    "invert_x": false,
+    "invert_y": false,
+    "scroll": true,
+    "scroll_counts": 200
    }
   },
   {
@@ -89,13 +104,28 @@
     "split": {
      "Half": {
       "link": {
-       "Wire": {
-        "pin": 0
+       "Uart": {
+        "tx": 1,
+        "rx": 0
        }
       },
       "offset": 30
      }
     }
+   },
+   "pointing": {
+    "sensor": {
+     "sck": 26,
+     "mosi": 27,
+     "miso": 24,
+     "cs": 25
+    },
+    "cpi": 1200,
+    "swap_xy": true,
+    "invert_x": false,
+    "invert_y": false,
+    "scroll": false,
+    "scroll_counts": 200
    }
   }
  ],

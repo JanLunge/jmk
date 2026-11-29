@@ -17,6 +17,8 @@ import type {
   MatrixConfig,
   Meta,
   Pin,
+  PointingConfig,
+  PointingStatus,
   Request,
   Response,
   SplitStatus,
@@ -40,6 +42,8 @@ export const isUsualScan = (scan: ScanConfig) => !scan.inverted.length && !scan.
 export const SCAN_PROTOCOL = 15
 /** Firmware that passes requests on to the other half over the cable. */
 export const PEER_PROTOCOL = 16
+/** Firmware that drives a trackball. */
+export const POINTING_PROTOCOL = 18
 let nextChannel = 1
 
 export class KeyboardError extends Error {}
@@ -252,6 +256,10 @@ export class KeyboardClient {
   reboot = (bootloader: boolean) => this.ok({ Reboot: { bootloader } })
   /** Pass a whole request on to the other half; its answer comes through `onPeer`. */
   peer = (bytes: number[]) => this.ok({ Peer: bytes })
+  /** The trackball of this board, and the sensor found on its pins. */
+  pointing = (): Promise<PointingStatus> => this.expect('GetPointing', 'Pointing')
+  /** Set up this board's trackball; takes effect at once, kept by `save`. */
+  setPointing = (pointing: PointingConfig) => this.ok({ SetPointing: pointing })
 
   async actions(layer: number, count: number): Promise<Action[]> {
     const actions: Action[] = []

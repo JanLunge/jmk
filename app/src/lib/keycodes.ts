@@ -172,8 +172,19 @@ export const MOUSE_ACTIONS: { basic: Basic; label: string; name: string }[] = [
   { basic: { MouseWheel: 'Right' }, label: 'W→', name: 'Wheel right' },
 ]
 
-/** The entry above for this action, if it is one of them. */
-const mouseAction = (basic: Basic) => MOUSE_ACTIONS.find((each) => JSON.stringify(each.basic) === JSON.stringify(basic))
+/** Keys for the trackballs. */
+export const TRACKBALL_ACTIONS: { basic: Basic; label: string; name: string }[] = [
+  { basic: { Pointing: 'SwapRoles' }, label: 'Swap', name: 'Swap the trackballs: pointer and scrolling' },
+  { basic: { Pointing: 'Scroll' }, label: 'Scroll', name: 'Every trackball scrolls while held' },
+  { basic: { Pointing: 'Slow' }, label: 'Slow', name: 'Slow pointer while held' },
+  { basic: { Pointing: 'AxisLock' }, label: 'Axis', name: 'Scroll along one axis or freely (switches)' },
+  { basic: { Pointing: 'Faster' }, label: 'Ptr+', name: 'Pointer faster' },
+  { basic: { Pointing: 'Slower' }, label: 'Ptr−', name: 'Pointer slower' },
+]
+
+/** The entry above, or among the trackball keys, for this action. */
+const mouseAction = (basic: Basic) =>
+  [...MOUSE_ACTIONS, ...TRACKBALL_ACTIONS].find((each) => JSON.stringify(each.basic) === JSON.stringify(basic))
 
 /**
  * The symbol printed on such a key, for keys that have one people know.
@@ -304,6 +315,7 @@ export function basicLegend(basic: Basic): Legend {
   if ('OneShotMods' in basic) return { main: modsLabel(basic.OneShotMods), sub: 'one-shot', kind: 'mod' }
   if ('Macro' in basic) return { main: `M${basic.Macro + 1}`, sub: 'macro', kind: 'macro' }
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return { main: mouseAction(basic)?.label ?? 'Mouse', kind: 'media' }
+  if ('Pointing' in basic) return { main: mouseAction(basic)?.label ?? 'Ball', sub: 'trackball', kind: 'media' }
   return { main: `#${basic.Custom}`, sub: 'custom', kind: 'special' }
 }
 
@@ -334,6 +346,7 @@ export function describeBasic(basic: Basic): string {
   if ('MouseButtons' in basic) return mouseAction(basic)?.name ?? `Mouse buttons 0x${basic.MouseButtons.toString(16)}`
   if ('MouseMove' in basic) return mouseAction(basic)?.name ?? 'Move cursor'
   if ('MouseWheel' in basic) return mouseAction(basic)?.name ?? 'Wheel'
+  if ('Pointing' in basic) return mouseAction(basic)?.name ?? 'Trackball key'
   return `Custom action ${basic.Custom}`
 }
 

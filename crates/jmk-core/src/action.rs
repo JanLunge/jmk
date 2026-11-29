@@ -49,6 +49,14 @@ pub enum PointingKey {
     Scroll,
     /// While held, the pointer moves a quarter as far, for fine work.
     Slow,
+    /// Each press switches between scrolling along one axis at a time (the
+    /// one the ball first moves along, until it rests) and scrolling freely,
+    /// as on a canvas. Scrolling starts out kept to one axis.
+    AxisLock,
+    /// Each press makes the pointer a step faster or slower, from a quarter
+    /// to four times its speed. Back to normal when the keyboard restarts.
+    Faster,
+    Slower,
 }
 
 impl PointingKey {

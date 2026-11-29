@@ -5,11 +5,11 @@
 // drag it onto any key.
 import { computed, ref, watch } from 'vue'
 import { startDrag, type Dragged } from '../lib/drag'
-import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, MOUSE_ACTIONS } from '../lib/keycodes'
+import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, MOUSE_ACTIONS, TRACKBALL_ACTIONS } from '../lib/keycodes'
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
 import type { Action, Basic } from '../lib/protocol'
-import { canMouse, macroLabel, type Session } from '../lib/session'
+import { canMouse, canTrackball, macroLabel, type Session } from '../lib/session'
 import MacroEditor from './MacroEditor.vue'
 
 const props = defineProps<{
@@ -97,6 +97,7 @@ const everything = computed<Found[]>(() => [
   ...KEY_GROUPS.flatMap((group) => group.keys).map((key) => ({ label: keyLabel(key.usage), name: keyName(key.usage), basic: { Key: key.usage } as Basic })),
   ...MEDIA_KEYS.map((key) => ({ label: key.label, name: key.name, basic: { Consumer: key.usage } as Basic })),
   ...(canMouse(props.session) ? MOUSE_ACTIONS : []),
+  ...(canTrackball(props.session) ? TRACKBALL_ACTIONS : []),
   ...MOD_BITS.slice(0, 4).map((mod) => ({ label: `${mod.label} once`, name: `${mod.label} for the next key only`, basic: { OneShotMods: mod.bit } as Basic })),
 ])
 const found = computed(() => {
@@ -138,7 +139,7 @@ const home = computed<TabId | undefined>(() => {
   if ('MomentaryLayer' in basic || 'ToggleLayer' in basic || 'ToLayer' in basic) return 'layers'
   if ('OneShotMods' in basic) return 'mods'
   if ('Consumer' in basic) return 'media'
-  if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return 'mouse'
+  if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic || 'Pointing' in basic) return 'mouse'
   if ('Macro' in basic) return 'macros'
   return undefined
 })
@@ -303,6 +304,14 @@ const summary = computed(() => {
             {{ each.name }}
           </button>
         </div>
+        <template v-if="canTrackball(session)">
+          <h3 class="trackball-title">Trackball</h3>
+          <div class="grid big">
+            <button v-for="each in TRACKBALL_ACTIONS" :key="each.name" class="key-btn" :class="{ on: same(each.basic) }" :title="each.name" :data-test="'trackball-' + each.label" draggable="true" @dragstart="drag($event, { basic: each.basic })" @click="choose(each.basic)">
+              {{ each.name }}
+            </button>
+          </div>
+        </template>
       </section>
 
       <section v-else-if="tab === 'macros'" class="macros">
@@ -700,6 +709,12 @@ const summary = computed(() => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
   gap: 5px;
+}
+
+.trackball-title {
+  margin: 14px 0 6px;
+  font-size: 0.85rem;
+  color: var(--muted);
 }
 
 .grid.big {

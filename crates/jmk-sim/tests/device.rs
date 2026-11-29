@@ -1,10 +1,10 @@
 //! The device logic against simulated wiring, flash and split cable.
 
 use jmk_core::keycode as kc;
-use jmk_core::{Action, Basic, Direction, MacroStep};
+use jmk_core::{Action, Basic, Direction, MacroStep, PointingKey};
 use jmk_proto::{
     ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry,
-    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, Request, Response, ScanConfig, Shows, SplitConfig, SplitStatus,
+    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PointingConfig, Request, Response, ScanConfig, SensorWiring, Shows, SplitConfig, SplitStatus,
     SplitSync,
 };
 use jmk_sim::{HostEvent, VirtualKeyboard, Wire, Wiring};
@@ -1688,4 +1688,85 @@ fn an_answer_that_never_comes_ends_in_an_error() {
     }
     let answers = from_peer(&mut left);
     assert_eq!(answers, [jmk_proto::DeviceMessage::Response(Response::Error(Error::NotConnected))]);
+}
+
+// --- Trackballs ----------------------------------------------------------------
+
+/// A trackball on four free pins, pointing at 800 CPI.
+fn ball(scroll: bool) -> PointingConfig {
+    PointingConfig {
+        sensor: Some(SensorWiring { sck: 20, mosi: 21, miso: 22, cs: 23 }),
+        scroll,
+        scroll_counts: 10,
+        ..PointingConfig::NONE
+    }
+}
+
+/// Mouse movement and wheel the computer got, added up.
+fn mouse_total(rig: &mut Rig) -> (i32, i32, i32, i32) {
+    rig.kb.take_host_events().iter().fold((0, 0, 0, 0), |sum, event| match event {
+        HostEvent::Mouse { x, y, wheel, pan, .. } => (sum.0 + *x as i32, sum.1 + *y as i32, sum.2 + *wheel as i32, sum.3 + *pan as i32),
+        _ => sum,
+    })
+}
+
+#[test]
+fn the_other_halfs_trackball_moves_the_pointer_of_the_typing_half() {
+    let (mut left, mut right) = split_pair();
+    right.ok(Request::SetPointing(ball(false)));
+    run_both(&mut left, &mut right, 400);
+    left.kb.take_host_events();
+    right.kb.take_host_events();
+    for _ in 0..10 {
+        right.kb.move_ball(3, -2);
+        run_both(&mut left, &mut right, 1);
+    }
+    run_both(&mut left, &mut right, 20);
+    // The typing half reports all of it; the other half reports nothing.
+    assert_eq!(mouse_total(&mut left), (30, -20, 0, 0));
+    assert_eq!(mouse_total(&mut right), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_scrolling_ball_turns_the_wheel_and_a_key_swaps_its_role() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetPointing(ball(true)));
+    let swap = Action::Basic(Basic::Pointing(PointingKey::SwapRoles));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [swap].into_iter().collect() });
+    rig.run(10);
+    // Rolled up 25 counts at 10 a notch: two notches up, the rest kept.
+    rig.kb.move_ball(0, -25);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 2, 0));
+    // After the swap the same ball moves the pointer.
+    rig.kb.set_key(0, true);
+    rig.run(5);
+    rig.kb.set_key(0, false);
+    rig.run(5);
+    rig.kb.move_ball(0, -25);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, -25, 0, 0));
+}
+
+#[test]
+fn the_sensor_is_turned_and_its_pins_are_its_own() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    // The Svalboard's sensor sits turned: its axes swap.
+    rig.ok(Request::SetPointing(PointingConfig { swap_xy: true, invert_y: true, ..ball(false) }));
+    rig.run(10);
+    rig.kb.move_ball(4, 7);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (7, -4, 0, 0));
+    // A pin the keys use cannot be the sensor's, nor the other way round.
+    let clash = PointingConfig { sensor: Some(SensorWiring { sck: 2, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
+    rig.refused(Request::SetPointing(clash), Error::DuplicatePin(2));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 20])), Error::DuplicatePin(20));
+    // Nonsense settings are refused.
+    rig.refused(Request::SetPointing(PointingConfig { cpi: 0, ..ball(false) }), Error::OutOfRange);
+    match rig.kb.request(Request::GetPointing) {
+        Response::Pointing(status) => assert_eq!(status.config.sensor, ball(false).sensor),
+        other => panic!("expected the trackball, got {other:?}"),
+    }
 }

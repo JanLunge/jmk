@@ -186,6 +186,12 @@ impl VirtualKeyboard {
         self.encoder_phase[encoder] = phase;
     }
 
+    /// Roll this board's trackball by this many sensor counts, in the
+    /// sensor's own axes. It counts on the next millisecond.
+    pub fn move_ball(&mut self, x: i32, y: i32) {
+        self.device.add_motion(x, y);
+    }
+
     /// The computer says which lock keys are on (bit 0 num, 1 caps, 2 scroll).
     pub fn set_locks(&mut self, locks: u8) {
         self.device.set_locks(locks);

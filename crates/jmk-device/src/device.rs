@@ -104,8 +104,12 @@ pub struct Device<'a, P, F> {
     sensor: Option<SensorModel>,
     /// The balls swap roles; see [`PointingKey::SwapRoles`].
     swapped: bool,
-    /// The key that swaps them was held on the last pass.
-    swap_held: bool,
+    /// Scrolling keeps to one axis; see [`PointingKey::AxisLock`].
+    axis_lock: bool,
+    /// Index into [`crate::cursor::SPEEDS`]; see [`PointingKey::Faster`].
+    speed: usize,
+    /// The trackball keys held on the last pass, one bit per [`PointingKey`].
+    pointing_held: u8,
 }
 
 impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
@@ -127,7 +131,11 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             storage,
             config,
             engine: Engine::new(),
-            cursor: Cursor::new(),
+            cursor: {
+                let mut cursor = Cursor::new();
+                cursor.set_axis_lock(true);
+                cursor
+            },
             scanner,
             lights: Lights::new(),
             split: Split::new(),
@@ -154,7 +162,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             motion: (0, 0),
             sensor: None,
             swapped: false,
-            swap_held: false,
+            axis_lock: true,
+            speed: crate::cursor::NORMAL_SPEED,
+            pointing_held: 0,
         }
     }
 
@@ -207,7 +217,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// `link` leads to the other half; pass `&mut ()` if there is none.
     pub fn poll(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, mut event: impl FnMut(Event)) {
         self.now = now;
-        let Self { scanner, config, engine, cursor, pins, watch_keys, reported_layers, split, lights, leading, digest, peer_watch, swapped, swap_held, .. } = self;
+        let Self { scanner, config, engine, cursor, pins, watch_keys, reported_layers, split, lights, leading, digest, peer_watch, swapped, axis_lock, speed, pointing_held, .. } = self;
         // This board's trackball, with its axes as the user sees them.
         let ball = {
             let (x, y) = core::mem::take(&mut self.motion);
@@ -325,14 +335,26 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     engine.tick(config, out, now);
                 }
                 let keys = engine.mouse_keys();
-                let swap = keys.pointing & PointingKey::SwapRoles.bit() != 0;
-                if swap && !*swap_held {
+                // The trackball keys that act once per press.
+                let pressed = keys.pointing & !*pointing_held;
+                *pointing_held = keys.pointing;
+                let now_pressed = |key: PointingKey| pressed & key.bit() != 0;
+                if now_pressed(PointingKey::SwapRoles) {
                     *swapped = !*swapped;
                 }
-                *swap_held = swap;
+                if now_pressed(PointingKey::AxisLock) {
+                    *axis_lock = !*axis_lock;
+                    cursor.set_axis_lock(*axis_lock);
+                }
+                if now_pressed(PointingKey::Faster) {
+                    *speed = (*speed + 1).min(crate::cursor::SPEEDS.len() - 1);
+                }
+                if now_pressed(PointingKey::Slower) {
+                    *speed = speed.saturating_sub(1);
+                }
                 for motion in balls {
                     if *leading {
-                        move_cursor(cursor, motion, keys, *swapped);
+                        move_cursor(cursor, motion, keys, *swapped, crate::cursor::SPEEDS[*speed]);
                     } else if is_half {
                         // The other half types and moves the pointer.
                         split.add_motion(motion.x as i32, motion.y as i32, motion.scroll, motion.counts);
@@ -946,13 +968,13 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 /// Hand a ball's movement to the pointer or the wheel. A ball scrolls when
 /// its settings say so, the other way round while the balls are swapped,
 /// and always while a scroll key is held.
-fn move_cursor(cursor: &mut Cursor, motion: Motion, keys: MouseKeys, swapped: bool) {
+fn move_cursor(cursor: &mut Cursor, motion: Motion, keys: MouseKeys, swapped: bool, speed: u16) {
     let held = |key: PointingKey| keys.pointing & key.bit() != 0;
     let (x, y) = (motion.x as i32, motion.y as i32);
     if motion.scroll != swapped || held(PointingKey::Scroll) {
         cursor.scroll(x, y, motion.counts);
     } else {
-        cursor.point(x, y, held(PointingKey::Slow));
+        cursor.point(x, y, speed, held(PointingKey::Slow));
     }
 }
 

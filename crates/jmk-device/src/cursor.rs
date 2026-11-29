@@ -25,8 +25,18 @@ const DOWN: u8 = Direction::Down.bit();
 const LEFT: u8 = Direction::Left.bit();
 const RIGHT: u8 = Direction::Right.bit();
 
-/// A slow pointer moves this much of the way.
+/// A slow pointer moves a quarter of the way.
 const SLOW: i32 = 4;
+/// Pointer movement is kept in 1/400 counts: a speed in percent times `SLOW`.
+const POINTER_UNIT: i32 = 100 * SLOW;
+/// Pointer speeds the speed keys step through, in percent.
+pub(crate) const SPEEDS: [u16; 9] = [25, 50, 75, 100, 125, 150, 200, 300, 400];
+pub(crate) const NORMAL_SPEED: usize = 3;
+/// With the axis lock on, scrolling follows the axis that first moves this
+/// far, in parts of a notch, and keeps to it until the ball has been still
+/// for `UNLOCK_MS`.
+const LOCK_PART: i32 = 4;
+const UNLOCK_MS: Millis = 300;
 /// Fine wheel steps to a notch, as the mouse descriptor's Resolution
 /// Multiplier says.
 const FINE: i32 = 120;
@@ -60,10 +70,19 @@ pub(crate) struct Cursor {
     buttons: u8,
     moving: Repeat,
     wheel: Repeat,
-    /// Trackball movement not reported yet: for the pointer in quarters of
-    /// a count (see `SLOW`), for the wheel in 1/120 counts (see `FINE`).
+    /// Trackball movement not reported yet: for the pointer in 1/400 counts
+    /// (see `POINTER_UNIT`), for the wheel in 1/120 counts (see `FINE`).
     pointer: (i32, i32),
     turned: (i32, i32),
+    /// Keep scrolling to one axis at a time.
+    lock: bool,
+    /// The axis scrolling keeps to (true for up and down), once decided.
+    axis: Option<bool>,
+    /// Scrolling held back while the axis is not decided, in 1/120 counts.
+    undecided: (i32, i32),
+    /// A ball scrolled since the last tick, and when one last did.
+    scrolled: bool,
+    scrolled_at: Millis,
     /// Sensor counts per notch of the ball that last scrolled.
     counts: i32,
     /// The computer takes the wheel, and the horizontal one, in steps of
@@ -81,10 +100,17 @@ impl Cursor {
         self.fine = fine;
     }
 
-    /// A trackball moved the pointer, right and down positive. A slow
-    /// pointer goes a quarter of the way.
-    pub fn point(&mut self, x: i32, y: i32, slow: bool) {
-        let scale = if slow { 1 } else { SLOW };
+    /// Keep scrolling to one axis at a time, or let it go both ways.
+    pub fn set_axis_lock(&mut self, lock: bool) {
+        self.lock = lock;
+        self.axis = None;
+        self.undecided = (0, 0);
+    }
+
+    /// A trackball moved the pointer, right and down positive, at `speed`
+    /// percent. A slow pointer goes a quarter of that.
+    pub fn point(&mut self, x: i32, y: i32, speed: u16, slow: bool) {
+        let scale = speed as i32 * if slow { 1 } else { SLOW };
         self.pointer.0 += x * scale;
         self.pointer.1 += y * scale;
     }
@@ -98,18 +124,49 @@ impl Cursor {
             self.turned = (0, 0);
             self.counts = counts;
         }
-        self.turned.0 += x * FINE;
-        self.turned.1 += y * FINE;
+        self.scrolled = true;
+        let (x, y) = (x * FINE, y * FINE);
+        if !self.lock {
+            self.turned.0 += x;
+            self.turned.1 += y;
+            return;
+        }
+        match self.axis {
+            Some(true) => self.turned.1 += y,
+            Some(false) => self.turned.0 += x,
+            None => {
+                self.undecided.0 += x;
+                self.undecided.1 += y;
+                let (across, along) = (self.undecided.0.abs(), self.undecided.1.abs());
+                if across.max(along) * LOCK_PART >= counts * FINE {
+                    let vertical = along >= across;
+                    self.axis = Some(vertical);
+                    if vertical {
+                        self.turned.1 += self.undecided.1;
+                    } else {
+                        self.turned.0 += self.undecided.0;
+                    }
+                    self.undecided = (0, 0);
+                }
+            }
+        }
     }
 
     /// Call every millisecond with what the engine holds.
     pub fn tick(&mut self, keys: MouseKeys, now: Millis, out: &mut impl Output) {
         let mut report = MouseReport { buttons: keys.buttons, ..MouseReport::default() };
+        if core::mem::take(&mut self.scrolled) {
+            self.scrolled_at = now;
+        } else if now.saturating_sub(self.scrolled_at) >= UNLOCK_MS && (self.axis.is_some() || self.undecided != (0, 0)) {
+            // The ball came to rest: the next roll picks its axis anew.
+            self.axis = None;
+            self.undecided = (0, 0);
+        }
         // What the balls did comes first; the keys add to it.
-        let (x, y) = (self.pointer.0 / SLOW, self.pointer.1 / SLOW);
+        let (x, y) = (self.pointer.0 / POINTER_UNIT, self.pointer.1 / POINTER_UNIT);
         let (x, y) = (x.clamp(i16::MIN as i32, i16::MAX as i32), y.clamp(i16::MIN as i32, i16::MAX as i32));
-        self.pointer.0 -= x * SLOW;
-        self.pointer.1 -= y * SLOW;
+        self.pointer.0 -= x * POINTER_UNIT;
+        self.pointer.1 -= y * POINTER_UNIT;
         // A step is a notch, or 1/120 of one.
         let step = |fine: bool| self.counts.max(1) * if fine { 1 } else { FINE };
         let (pan_step, up_step) = (step(self.fine.1), step(self.fine.0));
@@ -261,11 +318,45 @@ mod tests {
     #[test]
     fn a_slow_pointer_goes_a_quarter_of_the_way_without_losing_any() {
         let mut cursor = Cursor::new();
-        cursor.point(10, -3, false);
+        cursor.point(10, -3, 100, false);
         assert_eq!(run(&mut cursor, MouseKeys::default(), 0, 2), [MouseReport { x: 10, y: -3, ..Default::default() }]);
-        cursor.point(6, 0, true);
+        cursor.point(6, 0, 100, true);
         assert_eq!(run(&mut cursor, MouseKeys::default(), 2, 3), [MouseReport { x: 1, ..Default::default() }]);
-        cursor.point(2, 0, true);
+        cursor.point(2, 0, 100, true);
         assert_eq!(run(&mut cursor, MouseKeys::default(), 3, 4), [MouseReport { x: 1, ..Default::default() }]);
+    }
+
+    #[test]
+    fn the_pointer_speed_scales_movement_and_keeps_the_rest() {
+        let mut cursor = Cursor::new();
+        cursor.point(3, 0, 150, false);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 0, 1)[0].x, 4);
+        cursor.point(1, 0, 150, false);
+        // 0.5 left over plus 1.5: two.
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 1, 2)[0].x, 2);
+    }
+
+    #[test]
+    fn with_the_axis_lock_scrolling_keeps_to_the_axis_it_started_on_until_the_ball_rests() {
+        let mut cursor = Cursor::new();
+        cursor.set_axis_lock(true);
+        // Mostly down with some drift to the right: only down counts.
+        for now in 0..10 {
+            cursor.scroll(3, 10, 20);
+            run(&mut cursor, MouseKeys::default(), now, now + 1);
+        }
+        cursor.scroll(30, 0, 20);
+        let reports = run(&mut cursor, MouseKeys::default(), 10, 11);
+        assert!(reports.iter().all(|report| report.pan == 0));
+        // After a rest, sideways is free to take over.
+        run(&mut cursor, MouseKeys::default(), 11, 11 + UNLOCK_MS + 1);
+        cursor.scroll(45, 2, 20);
+        let reports = run(&mut cursor, MouseKeys::default(), 400, 401);
+        assert_eq!((reports[0].pan, reports[0].wheel), (2, 0));
+        // Free scrolling goes both ways at once.
+        cursor.set_axis_lock(false);
+        cursor.scroll(40, -40, 20);
+        let reports = run(&mut cursor, MouseKeys::default(), 402, 403);
+        assert_eq!((reports[0].pan, reports[0].wheel), (2, 2));
     }
 }
