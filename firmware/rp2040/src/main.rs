@@ -45,6 +45,7 @@ static STORAGE_BUF: ConstStaticCell<[u8; 16 * 1024]> = ConstStaticCell::new([0; 
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    jmk_embassy::logger::init();
     let p = embassy_rp::init(Default::default());
 
     let hid_queues = HidQueues::new();

@@ -257,6 +257,8 @@ export type Request =
   | { SetScan: ScanConfig }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
+  /** Send the firmware's log as `Log` events: the messages it still keeps, then new ones. */
+  | { WatchLog: boolean }
 
 export type DeviceError =
   | 'Malformed'
@@ -303,6 +305,10 @@ export type DeviceEvent =
   | { Layers: number }
   /** A message from the other half of a split, in the bytes it would send over USB. */
   | { Peer: number[] }
+  /** A firmware log message; `seq` counts up by one per message, so a gap shows how many were lost. */
+  | { Log: { seq: number; level: LogLevel; text: string } }
+
+export type LogLevel = 'Error' | 'Warn' | 'Info' | 'Debug' | 'Trace'
 export type DeviceMessage = { Response: Response } | { Event: DeviceEvent }
 
 /** What a virtual keyboard's computer would receive. */

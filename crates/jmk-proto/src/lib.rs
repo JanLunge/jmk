@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 /// 2 added the layer events and [`Request::HoldLow`]; 3 added lighting; 4 layer colours;
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
-/// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`].
-pub const PROTOCOL_VERSION: u16 = 16;
+/// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
+/// 17 [`Request::WatchLog`].
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
@@ -27,6 +28,8 @@ pub const MAX_COMBOS: usize = 16;
 pub const MAX_HOLD_TAP_PROFILES: usize = 4;
 pub const MAX_MATRIX_ROWS: usize = 16;
 pub const MAX_MATRIX_COLS: usize = 24;
+/// Bytes of text in one [`Event::Log`]; longer messages are cut short.
+pub const MAX_LOG_TEXT: usize = 120;
 pub const MAX_DIRECT_PINS: usize = 64;
 /// Groups of switches a board can have besides its first one.
 pub const MAX_MORE_WIRING: usize = 7;
@@ -579,6 +582,11 @@ pub enum Request {
     /// both would stop it talking over the cable, and a restart into its
     /// bootloader, which only a USB cable reaches.
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    /// Send the firmware's log messages as [`Event::Log`]: first the ones
+    /// the keyboard still keeps from before (the newest few dozen, since
+    /// it started), then new ones as they come. Refused with
+    /// [`Error::Unsupported`] by a port without a log.
+    WatchLog(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,6 +658,21 @@ pub enum Event {
     /// while it was asked that way to watch keys. A request that got no
     /// answer in time is answered here with [`Error::NotConnected`].
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    /// A message from the firmware's log. `seq` counts up by one with every
+    /// message since the keyboard started, so a gap shows how many were
+    /// lost: overwritten before they could be sent, or dropped while the
+    /// channel to the computer was busy.
+    Log { seq: u32, level: LogLevel, text: String<MAX_LOG_TEXT> },
+}
+
+/// How much a log message matters, most important first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
 }
 
 /// Everything the device sends.
