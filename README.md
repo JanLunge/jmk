@@ -51,7 +51,8 @@ What has actually run on hardware:
 - keymap editor: click or drag keys, or just type on your normal keyboard to
   fill in key after key
 - puts QWERTY, Colemak, Colemak-DH or Dvorak on the letter keys in one go
-- layout editor for where the keys sit, with keyboard-layout-editor import
+- layout editor for where the keys sit, with keyboard-layout-editor import;
+  a key can be made of two rectangles, like an ISO Enter or a stepped Caps Lock
 - every change is saved to the keyboard by itself, with undo and redo
 - one file holds the whole keyboard (wiring, layout, keymap, lights) to back
   it up or set up the next one

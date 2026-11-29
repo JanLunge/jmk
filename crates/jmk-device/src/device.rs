@@ -794,6 +794,16 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 }
                 layout.truncate(start as usize);
                 layout.extend_from_slice(&keys).map_err(|_| Error::TooManyKeys)?;
+                // The keys from `start` on are new; a second rectangle belonged to the old ones.
+                self.config.key_parts.retain(|part| u16::from(part.key) < start);
+                Ok(Response::Ok)
+            }
+            Request::GetKeyParts => Ok(Response::KeyParts(self.config.key_parts.clone())),
+            Request::SetKeyParts(parts) => {
+                if !crate::config::parts_fit(&parts, self.config.layout.len()) {
+                    return Err(Error::OutOfRange);
+                }
+                self.config.key_parts = parts;
                 Ok(Response::Ok)
             }
             Request::GetSplitStatus => {
