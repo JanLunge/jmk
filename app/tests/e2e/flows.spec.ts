@@ -353,8 +353,11 @@ test('split keyboard: a half that was away catches up; two changed halves ask wh
   await page.click('[data-test=cable]')
   await expect(toast(page, 'The right half caught up')).toBeVisible({ timeout: 10_000 })
 
-  // Now each half is changed while the other is away.
+  // Now each half is changed while the other is away. The halves notice a
+  // pulled cable only after a few hundred milliseconds: a change made before
+  // that still reaches the other half, which then has nothing of its own.
   await page.click('[data-test=cable]')
+  await expect(splitStatus(page)).toHaveAttribute('title', /the right half is away/, { timeout: 8000 })
   await assign(page, 2, 27) // X on the left
   await saved(page)
   await page.click('[data-test=usb-0]')
