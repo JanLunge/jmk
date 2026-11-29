@@ -323,6 +323,8 @@ export type Request =
   | 'GetKeyParts'
   /** By ascending key; every key must be in the layout. Send after `SetLayout`, which drops the parts of the keys it replaces. */
   | { SetKeyParts: KeyPart[] }
+  /** Send the firmware's log as `Log` events: the messages it still keeps, then new ones. */
+  | { WatchLog: boolean }
 
 export type DeviceError =
   | 'Malformed'
@@ -373,6 +375,10 @@ export type DeviceEvent =
   | { Peer: number[] }
   /** While the app scrolls for the trackball: what it would have turned the wheel by, in sensor counts, right and down positive. */
   | { Scroll: { x: number; y: number } }
+  /** A firmware log message; `seq` counts up by one per message, so a gap shows how many were lost. */
+  | { Log: { seq: number; level: LogLevel; text: string } }
+
+export type LogLevel = 'Error' | 'Warn' | 'Info' | 'Debug' | 'Trace'
 export type DeviceMessage = { Response: Response } | { Event: DeviceEvent }
 
 /** What a virtual keyboard's computer would receive. */

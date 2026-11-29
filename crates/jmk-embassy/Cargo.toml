@@ -19,4 +19,6 @@ embassy-futures = "0.1"
 embassy-time = "0.5"
 embedded-storage = "0.3"
 embedded-io-async = "0.7"
+heapless = "0.9"
+log = { version = "0.4", default-features = false }
 static_cell = "2"

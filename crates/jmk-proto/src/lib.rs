@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
 /// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`]; 20 keys made
-/// of two rectangles, [`Request::SetKeyParts`].
-pub const PROTOCOL_VERSION: u16 = 20;
+/// of two rectangles, [`Request::SetKeyParts`]; 21 [`Request::WatchLog`].
+pub const PROTOCOL_VERSION: u16 = 21;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
@@ -29,6 +29,8 @@ pub const MAX_COMBOS: usize = 16;
 pub const MAX_HOLD_TAP_PROFILES: usize = 4;
 pub const MAX_MATRIX_ROWS: usize = 16;
 pub const MAX_MATRIX_COLS: usize = 24;
+/// Bytes of text in one [`Event::Log`]; longer messages are cut short.
+pub const MAX_LOG_TEXT: usize = 120;
 pub const MAX_DIRECT_PINS: usize = 64;
 /// Groups of switches a board can have besides its first one.
 pub const MAX_MORE_WIRING: usize = 7;
@@ -707,6 +709,11 @@ pub enum Request {
     /// layout already: send this after [`Request::SetLayout`], which drops
     /// the parts of the keys it replaces.
     SetKeyParts(KeyParts),
+    /// Send the firmware's log messages as [`Event::Log`]: first the ones
+    /// the keyboard still keeps from before (the newest few dozen, since
+    /// it started), then new ones as they come. Refused with
+    /// [`Error::Unsupported`] by a port without a log.
+    WatchLog(bool),
 }
 
 /// How long one [`Request::HostScroll`] lasts.
@@ -787,6 +794,21 @@ pub enum Event {
     /// the wheel by, in sensor counts with right and down positive like
     /// pointer movement. Movement is summed and sent every few milliseconds.
     Scroll { x: i16, y: i16 },
+    /// A message from the firmware's log. `seq` counts up by one with every
+    /// message since the keyboard started, so a gap shows how many were
+    /// lost: overwritten before they could be sent, or dropped while the
+    /// channel to the computer was busy.
+    Log { seq: u32, level: LogLevel, text: String<MAX_LOG_TEXT> },
+}
+
+/// How much a log message matters, most important first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
 }
 
 /// Everything the device sends.
