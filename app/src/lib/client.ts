@@ -14,6 +14,7 @@ import type {
   Indicators,
   LightingConfig,
   MacroStep,
+  PowerConfig,
   MatrixConfig,
   Meta,
   Pin,
@@ -246,6 +247,8 @@ export class KeyboardClient {
   identifyLed = (led: number | null) => this.ok({ IdentifyLed: led })
   indicators = (): Promise<Indicators> => this.expect('GetIndicators', 'Indicators')
   setIndicators = (indicators: Indicators) => this.ok({ SetIndicators: indicators })
+  power = (): Promise<PowerConfig> => this.expect('GetPower', 'Power')
+  setPower = (power: PowerConfig) => this.ok({ SetPower: power })
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

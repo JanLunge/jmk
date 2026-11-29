@@ -20,7 +20,7 @@ mod pins;
 mod power;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::join5;
+use embassy_futures::join::{join, join5};
 use embassy_nrf::config::Config as ChipConfig;
 use embassy_nrf::interrupt::{self, InterruptExt, Priority};
 use embassy_nrf::peripherals::{RNG, USBD, WDT};
@@ -226,7 +226,8 @@ async fn main(_spawner: Spawner) {
         core::future::pending::<()>().await;
     };
     let cable = link::run(&wiring, &link_queues);
-    join5(run, usb, bluetooth, cable, mpsl.run()).await;
+    let battery = battery::run(&wiring);
+    join5(run, usb, bluetooth, join(cable, battery), mpsl.run()).await;
 }
 
 /// The low-frequency clock: the time base of the radio and of embassy-time.

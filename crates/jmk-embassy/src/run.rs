@@ -15,8 +15,9 @@ use crate::wiring::Wiring;
 
 /// When a port may switch the chip off to save its battery.
 pub struct Sleep {
-    /// After this long without a key going down or up on either half.
-    pub after_ms: Millis,
+    /// After this long without a key going down or up on either half, in
+    /// place of the configured time: for trying sleep without waiting.
+    pub after_ms: Option<Millis>,
     /// Whether it may now, e.g. not while it gets power over USB.
     pub allowed: fn() -> bool,
     /// Set the pins as the plan says and switch off; a key wakes the chip
@@ -59,7 +60,9 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut reboot_at: Option<(Instant, bool)> = None;
     wiring.set_link(device.hardware().split.link());
     wiring.set_light(device.lighting().pin);
+    wiring.set_battery(device.power().battery);
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
+    let mut battery = device.power().battery;
     loop {
         feed_watchdog();
         // If a pass overruns its millisecond the ticker is ready again at
@@ -80,7 +83,9 @@ pub async fn run<P: Pins, F: NorFlash>(
                     }
                 }
                 if let Some(sleep) = &sleep {
-                    if device.idle_ms() >= sleep.after_ms && device.keys_released() && (sleep.allowed)() {
+                    let configured = device.power().sleep_after_min as Millis * 60_000;
+                    let after = sleep.after_ms.unwrap_or(configured);
+                    if after != 0 && device.idle_ms() >= after && device.keys_released() && (sleep.allowed)() {
                         if let Some(plan) = device.wake_plan() {
                             (sleep.enter)(&plan);
                         }
@@ -98,6 +103,10 @@ pub async fn run<P: Pins, F: NorFlash>(
         }
         // A request changes these, from the computer or passed on by the
         // other half over the cable.
+        if device.power().battery != battery {
+            battery = device.power().battery;
+            wiring.set_battery(battery);
+        }
         let now = (device.hardware().split.link(), device.lighting().pin);
         if now != wired {
             if now.0 != wired.0 {

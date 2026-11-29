@@ -115,6 +115,22 @@ export const NO_SCAN: ScanConfig = { inverted: [], settle_us: 0, drive_idle_high
 /** The longest settle time the firmware accepts. */
 export const MAX_SETTLE_US = 200
 
+/**
+ * Where a board's battery voltage is read (crates/jmk-proto, `Battery`).
+ * `Divider`: through a voltage divider on an analog pin; `ratio_permille`
+ * is the battery's voltage over the pin's, times 1000; `enable_low` is
+ * pulled low while measuring.
+ */
+export type Battery = 'None' | 'Vddh' | { Divider: { pin: Pin; ratio_permille: number; enable_low: Pin | null } }
+/** How the battery is measured, and the minutes without a key before the board sleeps (0: never). */
+export interface PowerConfig {
+  battery: Battery
+  sleep_after_min: number
+}
+export const DEFAULT_POWER: PowerConfig = { battery: 'None', sleep_after_min: 15 }
+/** The nRF52840's analog pins, AIN0 to AIN7. */
+export const ANALOG_PINS: Pin[] = [2, 3, 4, 5, 28, 29, 30, 31]
+
 export type ColorOrder = 'Grb' | 'Rgb'
 export type Effect = 'Off' | 'Solid' | 'Breathing' | 'Rainbow' | 'Reactive'
 
@@ -270,6 +286,8 @@ export type Request =
   | { SplitAgreed: { digest: number; revision: number } }
   | 'GetScan'
   | { SetScan: ScanConfig }
+  | 'GetPower'
+  | { SetPower: PowerConfig }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
 
@@ -308,6 +326,7 @@ export type Response =
   | { Indicators: Indicators }
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
+  | { Power: PowerConfig }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

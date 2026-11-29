@@ -23,9 +23,10 @@ import type {
   LightingConfig,
   MacroStep,
   Meta,
+  PowerConfig,
   SplitStatus,
 } from './protocol'
-import { LIMITS } from './protocol'
+import { DEFAULT_POWER, LIMITS } from './protocol'
 import { bounds, gridLayout, hasKey, NO_KEY, UNIT } from './layout'
 import type { Transport } from './transport'
 import { VirtualTransport } from './transport'
@@ -56,6 +57,8 @@ export interface Session {
   lighting: LightingConfig
   /** Lights that show caps lock or a layer. */
   indicators: Indicators
+  /** How the battery is measured and when the board sleeps; on boards with a radio. */
+  power: PowerConfig
   /** The light pin the firmware started with; before protocol 9 a change needs a restart. */
   bootLightPin: Pin | null
   /** A virtual keyboard's lights as they shine right now, in chain order. */
@@ -183,6 +186,12 @@ export const canIndicate = (session: Session) => session.info.protocol >= INDICA
 export function setIndicators(session: Session, indicators: Indicators): Promise<void> {
   session.indicators = indicators
   return sendNewest(session, 'indicators', () => session.client.setIndicators(indicators))
+}
+
+/** How the battery is measured and when the board sleeps. Takes effect at once; saved with the rest. */
+export function setPower(session: Session, power: PowerConfig): Promise<void> {
+  session.power = power
+  return sendNewest(session, 'power', () => session.client.setPower(power))
 }
 
 /** Give a layer a colour number (see layers.ts). Firmware from before layer colours keeps it only until the app closes. */
@@ -323,6 +332,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     split: { ...NO_SPLIT },
     lighting: noLighting(),
     indicators: { pin: null, active_low: false, list: [] },
+    power: { ...DEFAULT_POWER },
     bootLightPin: null,
     lights: [],
     pressed: new Set<number>(),
@@ -399,6 +409,7 @@ export async function refresh(session: Session): Promise<void> {
   session.letterRows = canKeepLetterRows(session) ? await client.letterRows() : [[], [], []]
   session.lighting = canLight(session) ? await client.lighting() : noLighting()
   if (canIndicate(session)) session.indicators = await client.indicators()
+  if (hasWirelessKeys(session)) session.power = await client.power()
   if (canColorLayers(session)) session.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
   session.pressed.clear()

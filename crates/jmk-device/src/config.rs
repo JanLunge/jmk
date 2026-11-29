@@ -1,7 +1,7 @@
 use heapless::{String, Vec};
 use jmk_core::{Action, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, Keymap, MacroStep};
 use jmk_proto::{
-    Doubles, HardwareConfig, Indicators, KeyGeometry, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
+    Doubles, HardwareConfig, Indicators, KeyGeometry, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, PowerConfig, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
     MAX_LAYERS, MAX_MACROS, MAX_MACRO_NAME, MAX_MACRO_STEPS,
 };
 
@@ -40,6 +40,9 @@ pub struct Config {
     pub layers_with: [u8; MAX_LAYERS],
     /// Which switches read the other way round, and how long lines settle.
     pub scan: ScanConfig,
+    /// How the battery is measured and when the board sleeps; each half
+    /// has its own.
+    pub power: PowerConfig,
     /// How many times the shared part was saved with a change in it; see
     /// [`crate::sync`].
     pub revision: u32,
@@ -158,6 +161,7 @@ impl Config {
             indicators: Indicators { pin: None, active_low: false, list: Vec::new() },
             layers_with: [0; MAX_LAYERS],
             scan: ScanConfig { inverted: Vec::new(), settle_us: 0, drive_idle_high: false },
+            power: PowerConfig::DEFAULT,
             revision: 0,
             base: None,
         }
@@ -185,6 +189,7 @@ impl Config {
             indicators,
             layers_with,
             scan,
+            power,
             revision,
             base,
         } = self;
@@ -207,6 +212,7 @@ impl Config {
         *indicators = Self::new().indicators;
         *layers_with = [0; MAX_LAYERS];
         *scan = ScanConfig::default();
+        *power = PowerConfig::DEFAULT;
         *revision = 0;
         *base = None;
     }

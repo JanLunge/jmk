@@ -10,8 +10,8 @@ import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
 import { SCAN_PROTOCOL } from '../lib/client'
 import { switchCount, wiringParts } from '../lib/definition'
-import { MAX_SETTLE_US, NO_SCAN, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, linkPins, radioLink, refresh, role, setHardware, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
+import { addKey, hasWirelessKeys, linkPins, radioLink, refresh, role, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { VirtualTransport } from '../lib/transport'
 
 const props = defineProps<{ session: Session }>()
@@ -39,6 +39,29 @@ const info = props.session.info
 const hardware = computed(() => props.session.hardware)
 const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
+
+// --- Battery and sleep ---------------------------------------------------------
+const hasPower = computed(() => hasWirelessKeys(props.session))
+const power = computed(() => props.session.power)
+type BatteryKind = 'None' | 'Vddh' | 'Divider'
+const batteryKind = computed<BatteryKind>(() => (typeof power.value.battery === 'object' ? 'Divider' : power.value.battery))
+const divider = computed(() => (typeof power.value.battery === 'object' ? power.value.battery.Divider : undefined))
+/** The XIAO nRF52840: 1 MΩ over 510 kΩ on P0.31, switched on by pulling P0.14 low. */
+const XIAO_BATTERY: Battery = { Divider: { pin: 31, ratio_permille: 2961, enable_low: 14 } }
+const SLEEP_CHOICES = [5, 10, 15, 30, 60, 0]
+const sleepLabel = (minutes: number) => (minutes ? `after ${minutes} minutes without a key` : 'never')
+const pinsInUse = computed(() => new Set(roles.value.keys()))
+const analogChoices = computed(() => ANALOG_PINS.filter((pin) => info.usable_pins & (1 << pin) && !pinsInUse.value.has(pin)))
+const enableChoices = computed(() => [...Array(48).keys()].filter((pin) => info.usable_pins / 2 ** pin >= 1 && Math.floor(info.usable_pins / 2 ** pin) % 2 === 1 && !pinsInUse.value.has(pin)))
+
+const changePower = (battery: Battery, sleep_after_min = power.value.sleep_after_min) =>
+  attempt(() => setPower(props.session, { battery, sleep_after_min }))
+function chooseBattery(kind: BatteryKind) {
+  if (kind === 'Divider') return changePower(divider.value ? power.value.battery : { Divider: { pin: analogChoices.value[0] ?? 31, ratio_permille: 2000, enable_low: null } })
+  return changePower(kind)
+}
+const changeDivider = (change: Partial<{ pin: Pin; ratio_permille: number; enable_low: Pin | null }>) =>
+  divider.value && changePower({ Divider: { ...divider.value, ...change } })
 
 const roles = computed(() => {
   const map = new Map<Pin, PinRole>()
@@ -258,6 +281,52 @@ async function updateFirmware() {
           Computers pair with the main half only, so after a swap pair them with the new main half. Each half keeps
           its own pairings, for when you swap back.
         </p>
+      </div>
+
+      <div v-if="hasPower" class="card col" data-test="power">
+        <h2>Battery and sleep</h2>
+        <label class="field">
+          Battery level, as computers show it over Bluetooth
+          <select class="input" :value="batteryKind" data-test="battery-kind" @change="chooseBattery(($event.target as HTMLSelectElement).value as BatteryKind)">
+            <option value="None">Not measured (shown as full)</option>
+            <option value="Vddh">From the chip's VDDH supply (nice!nano, Glove80)</option>
+            <option value="Divider">Through a divider on a pin</option>
+          </select>
+        </label>
+        <div v-if="board.battery && JSON.stringify(board.battery) !== JSON.stringify(power.battery)" class="row wrap">
+          <button class="btn small" data-test="battery-board" @click="changePower(board.battery!)">Use the {{ board.name }}'s way</button>
+        </div>
+        <template v-if="divider">
+          <div class="row wrap">
+            <label class="field">
+              Pin
+              <select class="input" :value="divider.pin" data-test="battery-pin" @change="changeDivider({ pin: Number(($event.target as HTMLSelectElement).value) })">
+                <option v-for="pin in [...new Set([divider.pin, ...analogChoices])]" :key="pin" :value="pin">{{ name(pin) }}</option>
+              </select>
+            </label>
+            <label class="field">
+              Battery voltage ÷ pin voltage
+              <input class="input" type="number" min="1" max="20" step="0.01" :value="divider.ratio_permille / 1000" data-test="battery-ratio" @change="changeDivider({ ratio_permille: Math.round(Number(($event.target as HTMLInputElement).value) * 1000) })" />
+            </label>
+            <label class="field">
+              Switched on by pulling low
+              <select class="input" :value="divider.enable_low ?? ''" data-test="battery-enable" @change="changeDivider({ enable_low: ($event.target as HTMLSelectElement).value === '' ? null : Number(($event.target as HTMLSelectElement).value) })">
+                <option value="">nothing, always on</option>
+                <option v-for="pin in [...new Set([...(divider.enable_low === null ? [] : [divider.enable_low]), ...enableChoices])].filter((pin) => pin !== divider!.pin)" :key="pin" :value="pin">{{ name(pin) }}</option>
+              </select>
+            </label>
+          </div>
+          <div v-if="info.mcu === 'Nrf52840'" class="row wrap">
+            <button class="btn small" data-test="battery-xiao" @click="changePower(XIAO_BATTERY)">Seeed XIAO nRF52840</button>
+          </div>
+        </template>
+        <label class="field">
+          On battery, switch off
+          <select class="input" :value="power.sleep_after_min" data-test="sleep-after" @change="changePower(power.battery, Number(($event.target as HTMLSelectElement).value))">
+            <option v-for="minutes in [...new Set([...SLEEP_CHOICES, power.sleep_after_min])]" :key="minutes" :value="minutes">{{ sleepLabel(minutes) }}</option>
+          </select>
+        </label>
+        <p class="muted small">Any key wakes it again; that key press itself is not typed. On USB power the keyboard stays on.</p>
       </div>
 
       <div v-if="canTuneScan && hardware.matrix !== 'None'" class="card col" data-test="sensor-keys">

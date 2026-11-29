@@ -1,4 +1,4 @@
-use jmk_proto::{LinkConfig, Pin};
+use jmk_proto::{Battery, LinkConfig, Pin};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pull {
@@ -26,6 +26,10 @@ pub trait Pins {
     /// hardware configuration is accepted.
     fn supports_link(&self, _link: &LinkConfig) -> bool {
         false
+    }
+    /// Whether the battery can be measured this way.
+    fn supports_battery(&self, battery: &Battery) -> bool {
+        *battery == Battery::None
     }
     /// Whether a light chain can be run from this pin.
     fn supports_lights(&self, _pin: Pin) -> bool {

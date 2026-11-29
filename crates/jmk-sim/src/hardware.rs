@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
 use jmk_device::{Link, Pins, Pull};
-use jmk_proto::{LinkConfig, Pin};
+use jmk_proto::{Battery, LinkConfig, Pin};
 use serde::{Deserialize, Serialize};
 
 /// Something soldered between pins. Each wire is a switch that can be
@@ -194,6 +194,11 @@ impl Pins for SimPins {
             LinkConfig::Uart { .. } | LinkConfig::Wire { .. } => true,
             LinkConfig::Ble { .. } => self.0.borrow().radio,
         }
+    }
+
+    /// A board with a radio has a battery to measure, any way.
+    fn supports_battery(&self, battery: &Battery) -> bool {
+        *battery == Battery::None || self.0.borrow().radio
     }
 
     fn supports_lights(&self, _pin: Pin) -> bool {

@@ -1247,6 +1247,22 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   await tap(page, 17)
   await expect(typed(page)).toHaveText('ar')
 
+  // How the battery is measured and when the board sleeps, per half.
+  await page.click('[data-test=nav-hardware]')
+  const power = page.locator('[data-test=power]')
+  await expect(power.locator('[data-test=battery-kind]')).toHaveValue('None')
+  await power.locator('[data-test=battery-kind]').selectOption('Divider')
+  await power.locator('[data-test=battery-ratio]').fill('2.5')
+  await power.locator('[data-test=battery-ratio]').dispatchEvent('change')
+  await power.locator('[data-test=sleep-after]').selectOption('30')
+  // Saved by itself, and kept: a setting the keyboard refused would be back as before.
+  await expect(page.locator('[data-test=save]')).toHaveText('Saved')
+  await page.click('[data-test=nav-keymap]')
+  await page.click('[data-test=nav-hardware]')
+  await expect(power.locator('[data-test=battery-kind]')).toHaveValue('Divider')
+  await expect(power.locator('[data-test=battery-ratio]')).toHaveValue('2.5')
+  await expect(power.locator('[data-test=sleep-after]')).toHaveValue('30')
+
   // A board with a radio offers keys for Bluetooth profiles.
   await page.click('[data-test=nav-keymap]')
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')

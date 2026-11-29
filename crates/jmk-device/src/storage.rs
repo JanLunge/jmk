@@ -7,7 +7,7 @@
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use jmk_core::{Combo, ComboOptions};
-use jmk_proto::{Doubles, HardwareConfig, Indicators, LayersWith, LightingConfig, ScanConfig, MAX_COMBOS, MAX_KEYS};
+use jmk_proto::{Doubles, HardwareConfig, Indicators, LayersWith, LightingConfig, PowerConfig, ScanConfig, MAX_COMBOS, MAX_KEYS};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::config::Config;
@@ -137,6 +137,7 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     put(buf, &mut used, &config.indicators)?;
     put(buf, &mut used, &config.layers_with)?;
     put(buf, &mut used, &config.scan)?;
+    put(buf, &mut used, &config.power)?;
     Some(used)
 }
 
@@ -169,13 +170,14 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     config.letter_rows = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     config.more_wiring = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     let combos: Vec<Combo, MAX_COMBOS> = combos;
-    let (combo_options, doubles, indicators, layers_with, scan) =
+    let (combo_options, doubles, indicators, layers_with, scan, power) =
         newest(bytes, combos.len()).or_else(|| from_0_5_2(bytes, combos.len())).or_else(|| from_0_5_0(bytes))?;
     config.combo_options = combo_options;
     config.doubles = doubles;
     config.indicators = indicators;
     config.layers_with = layers_with;
     config.scan = scan;
+    config.power = power;
     config.hardware = hardware;
     config.layer_count = layer_count;
     config.profiles = profiles;
@@ -183,7 +185,7 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     Some(())
 }
 
-type Newest = (Vec<ComboOptions, MAX_COMBOS>, Doubles, Indicators, LayersWith, ScanConfig);
+type Newest = (Vec<ComboOptions, MAX_COMBOS>, Doubles, Indicators, LayersWith, ScanConfig, PowerConfig);
 
 fn take<T: DeserializeOwned>(bytes: &mut &[u8]) -> Option<T> {
     let (value, rest) = postcard::take_from_bytes(bytes).ok()?;
@@ -198,10 +200,15 @@ fn scan_fits(scan: &ScanConfig) -> bool {
     ascending && fits && scan.settle_us <= ScanConfig::MAX_SETTLE_US
 }
 
+/// Whether the firmware would accept this wait before sleeping over USB.
+fn power_fits(power: &PowerConfig) -> bool {
+    power.sleep_after_min <= PowerConfig::MAX_SLEEP_AFTER_MIN
+}
+
 /// What a save holds after the extra wiring: the combo options and doubles,
 /// which firmware 0.4.0 wrote together, then the indicator lights, the
-/// layers that are on with others, and the scan settings. A save may end
-/// before any of these.
+/// layers that are on with others, the scan settings and the power
+/// settings. A save may end before any of these.
 fn newest(mut bytes: &[u8], combos: usize) -> Option<Newest> {
     let mut found = Newest::default();
     if !bytes.is_empty() {
@@ -217,7 +224,10 @@ fn newest(mut bytes: &[u8], combos: usize) -> Option<Newest> {
     if !bytes.is_empty() {
         found.4 = take(&mut bytes)?;
     }
-    (found.0.len() <= combos && scan_fits(&found.4)).then_some(found)
+    if !bytes.is_empty() {
+        found.5 = take(&mut bytes)?;
+    }
+    (found.0.len() <= combos && scan_fits(&found.4) && power_fits(&found.5)).then_some(found)
 }
 
 /// Firmware 0.5.1 and 0.5.2, which only went onto boards used for
@@ -239,7 +249,7 @@ fn from_0_5_2(mut bytes: &[u8], combos: usize) -> Option<Newest> {
 /// board that has a combo: that one loses the inverted key too.
 fn from_0_5_0(mut bytes: &[u8]) -> Option<Newest> {
     let scan: ScanConfig = take(&mut bytes)?;
-    (bytes.is_empty() && scan_fits(&scan)).then(|| (Vec::new(), Vec::new(), Indicators::default(), LayersWith::default(), scan))
+    (bytes.is_empty() && scan_fits(&scan)).then(|| (Vec::new(), Vec::new(), Indicators::default(), LayersWith::default(), scan, PowerConfig::DEFAULT))
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -275,9 +285,14 @@ mod tests {
         let mut plain = sample();
         plain.scan = ScanConfig::default();
         // Without options, doubles, indicator lights, layers on with others
-        // and scan settings the save ends in 0, 0; 0, 0, 0; eight 0 and 0, 0, 0.
-        let head = encode(&plain, buf).unwrap() - 16;
+        // and scan settings the save ends in 0, 0; 0, 0, 0; eight 0 and 0, 0, 0,
+        // and then the power settings, which 0.5.0 did not have.
+        let head = encode(&plain, buf).unwrap() - 16 - power_len(&plain.power);
         head + postcard::to_slice(&config.scan, &mut buf[head..]).unwrap().len()
+    }
+
+    fn power_len(power: &PowerConfig) -> usize {
+        postcard::to_slice(power, &mut [0u8; 64]).unwrap().len()
     }
 
     #[test]
@@ -302,10 +317,19 @@ mod tests {
         let mut config = sample();
         config.combo_options.push(ComboOptions { layers: 5, sequence: true }).unwrap();
         config.doubles.push(7).unwrap();
+        config.power = PowerConfig { battery: jmk_proto::Battery::Divider { pin: 31, ratio_permille: 2961, enable_low: Some(14) }, sleep_after_min: 30 };
         let len = encode(&config, &mut buf).unwrap();
         let mut loaded = Box::new(Config::new());
         assert!(decode(&buf[..len], &mut loaded).is_some());
         assert_eq!((&loaded.combo_options, &loaded.doubles, &loaded.scan), (&config.combo_options, &config.doubles, &config.scan));
+        assert_eq!(loaded.power, config.power);
+
+        // 0.5.3 stopped after the scan settings.
+        let len = len - power_len(&config.power);
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert_eq!(loaded.scan, config.scan);
+        assert_eq!(loaded.power, PowerConfig::DEFAULT);
 
         // 0.4.0 stopped after the doubles: before the indicator lights
         // (0, 0, 0), the layers on with others (eight 0) and the scan settings.

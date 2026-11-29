@@ -51,8 +51,8 @@ tried and what is still open.
   each time.
 - The choice between USB and Bluetooth is not stored; after a restart USB
   comes first again.
-- Battery measurement. `src/battery.rs` is the one place the level comes
-  from; it returns 100 % until measuring is configurable per board.
+- A battery level checked against a real cell: the boards tried so far
+  had none attached (see below).
 - Power saving while awake. The matrix is scanned every millisecond, the
   32 MHz crystal is kept running for USB at all times, and the DC/DC
   converters are off. The keyboard does switch itself off when idle (see
@@ -194,9 +194,19 @@ keyboard; the bring-up build starts that way.
 A bond table written by firmware before profiles is read as profile 1 and
 the other half, so neither has to pair again.
 
+## Battery
+
+Hardware → Battery and sleep says how the level is read
+(`Request::SetPower`): from VDDH (nice!nano, Glove80), or through a divider
+on an analog pin (P0.02 to P0.05, P0.28 to P0.31), perhaps switched on by
+pulling a second pin low (the XIAO nRF52840: P0.31, ratio 2.961, P0.14).
+`src/battery.rs` converts once a minute and reports 3.45 V as empty and
+4.2 V as full, nearly straight in between. Not measured, hosts see 100 %.
+
 ## Sleep
 
-After 15 minutes without a key, with every key released and no USB power,
+After 15 minutes without a key (or as set under Hardware → Battery and
+sleep, where it can also be never), with every key released and no USB power,
 the chip switches off (System OFF, a few µA). The wiring decides how it
 wakes: the lines the matrix drives are held low, and the lines it reads get
 a pull-up and wake the chip when one is pulled low, so any key wakes it.
@@ -277,7 +287,7 @@ On a XIAO nRF52840 Sense, 28 November 2026, numbered as in the list below.
 | 11 | After a restart of the keyboard the Mac reconnects within 2 s. Host side untried. |
 | 12 | Profiles: the Mac, paired before the update, came back as profile 1. Switching to an empty profile let it go; its attempts to come back, about one a second, were each refused; the profile-1 key brought it back within seconds, twice. Pairing a second host and forgetting a profile untried. |
 | 14 | Save while connected: 550 ms, connection kept. Factory reset untried. |
-| 15 | macOS shows 100 %. |
+| 15 | Battery level read without a cell attached: the nice!nano clone's VDDH gives 3.45 V on USB, the XIAO's divider 0.39 V; the chip's own supply reads 3.28 V, which checks the conversion. |
 | 17 | Untried with a cable. Over Bluetooth, XIAO as first half and a nice!nano clone as second: linked 2 s after start, a key on the second half types through the first, over USB and over Bluetooth to the Mac. Encrypted link: back within 9 s after every restart of either half (6 of the first, 4 of the second, the Mac connected throughout); pairs anew after both forget; a second half that alone forgot stays locked out. Main half swapped: encrypted again within 2 s with the stored keys, the roles kept over a restart; a change of main half holds the link for 2.0 s. |
 | 19 | `sleep-soon` build, one-key matrix on P0.02/P0.03: off 20 s after the last key, still off an hour later; bridging the key woke it and keys typed over Bluetooth again. Battery current untried. |
 

@@ -12,13 +12,13 @@ use jmk_core::Millis;
 use jmk_device::WakePlan;
 use jmk_proto::Pin;
 
-/// Without a key for this long and without USB power, the chip switches
-/// off; ZMK's default is the same. `--features sleep-soon` makes it 20 s and
-/// lets it happen on USB power too, for trying it out on a desk.
+/// The configured time without a key (15 minutes unless changed, as in
+/// ZMK) and no USB power switch the chip off. `--features sleep-soon` makes
+/// it 20 s and lets it happen on USB power too, for trying it out on a desk.
 #[cfg(not(feature = "sleep-soon"))]
-pub const SLEEP_AFTER_MS: Millis = 15 * 60 * 1000;
+pub const SLEEP_AFTER_MS: Option<Millis> = None;
 #[cfg(feature = "sleep-soon")]
-pub const SLEEP_AFTER_MS: Millis = 20 * 1000;
+pub const SLEEP_AFTER_MS: Option<Millis> = Some(20 * 1000);
 
 /// Whether switching off is allowed now: not while USB supplies power, as
 /// a keyboard on a cable has no battery to save and should stay reachable.

@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
-/// 17 [`LinkConfig::Ble`] with a main half; 18 [`jmk_core::Basic::Wireless`].
+/// 17 [`LinkConfig::Ble`] with a main half; 18 [`jmk_core::Basic::Wireless`] and
+/// [`Request::SetPower`].
 pub const PROTOCOL_VERSION: u16 = 18;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
@@ -389,6 +390,55 @@ pub struct Indicators {
     pub list: Vec<Indicator, MAX_INDICATORS>,
 }
 
+/// How a board with a battery measures it and saves it. Kept apart from
+/// [`HardwareConfig`] like [`ScanConfig`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerConfig {
+    pub battery: Battery,
+    /// Switch off after this many minutes without a key, on battery; a key
+    /// wakes the board. 0 never does.
+    pub sleep_after_min: u16,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl PowerConfig {
+    pub const DEFAULT: Self = Self { battery: Battery::None, sleep_after_min: 15 };
+    /// The longest wait before sleeping that can be set: a day.
+    pub const MAX_SLEEP_AFTER_MIN: u16 = 24 * 60;
+}
+
+/// Where the battery's voltage can be read. A board's own pins for this may
+/// be reserved ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Battery {
+    /// Not measured; Bluetooth hosts are told it is full.
+    None,
+    /// The cell feeds the chip's high-voltage supply pin (VDDH of an
+    /// nRF52840), as on the nice!nano and the Glove80.
+    Vddh,
+    /// Through a voltage divider on an analog pin. `ratio_permille` is the
+    /// battery's voltage over the pin's, times 1000. `enable_low` is pulled
+    /// low while measuring, for a divider switched by a transistor (the
+    /// XIAO nRF52840's P0.14).
+    Divider { pin: Pin, ratio_permille: u16, enable_low: Option<Pin> },
+}
+
+impl Battery {
+    /// The board's pins it uses.
+    pub fn pins(&self) -> impl Iterator<Item = Pin> + Clone {
+        let (a, b) = match *self {
+            Battery::Divider { pin, enable_low, .. } => (Some(pin), enable_low),
+            Battery::None | Battery::Vddh => (None, None),
+        };
+        a.into_iter().chain(b)
+    }
+}
+
 /// By the number of the layer: the layers, one bit each, that turn it on
 /// while all of them are on. 0 for a layer without such a rule.
 pub type LayersWith = [u8; MAX_LAYERS];
@@ -591,6 +641,11 @@ pub enum Request {
     /// both would stop it talking over the cable, and a restart into its
     /// bootloader, which only a USB cable reaches.
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    GetPower,
+    /// How the battery is measured and when the board sleeps. Takes effect
+    /// at once; a chip that cannot measure that way refuses with
+    /// [`Error::Unsupported`].
+    SetPower(PowerConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +675,7 @@ pub enum Response {
     Indicators(Indicators),
     LayersWith(LayersWith),
     Scan(ScanConfig),
+    Power(PowerConfig),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
