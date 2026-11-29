@@ -20,6 +20,7 @@ struct Led: key x y
 enum ColorOrder: Grb Rgb
 enum Effect: Off Solid Breathing Rainbow Reactive
 struct KeyGeometry: x y w h r
+struct KeyPart: key x y w h
 struct Meta: name controller
 enum Action: Transparent Basic HoldTap
 enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom MouseButtons MouseMove MouseWheel Pointing

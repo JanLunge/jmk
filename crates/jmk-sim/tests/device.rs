@@ -3,7 +3,7 @@
 use jmk_core::keycode as kc;
 use jmk_core::{Action, Basic, Direction, MacroStep, PointingKey};
 use jmk_proto::{
-    ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry,
+    ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry, KeyPart,
     Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PointingConfig, Request, Response, ScanConfig, SensorWiring, Shows, SplitConfig, SplitStatus,
     SplitSync,
 };
@@ -976,6 +976,59 @@ fn a_saved_change_reaches_the_other_half_through_the_cable() {
     left.run(10);
     assert_eq!(left.out(), ["00:1d"]);
     assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
+}
+
+#[test]
+fn second_rectangles_of_keys_are_kept_with_the_layout() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    let key = |x| KeyGeometry { x, y: 0, w: 125, h: 200, r: 0 };
+    let layout = |keys: &[KeyGeometry]| Request::SetLayout { start: 0, keys: keys.iter().copied().collect() };
+    let iso = KeyPart { key: 1, x: -25, y: 0, w: 150, h: 100 };
+    let caps = KeyPart { key: 0, x: 0, y: 0, w: 175, h: 100 };
+    let parts = |list: &[KeyPart]| list.iter().copied().collect::<jmk_proto::KeyParts>();
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[])));
+
+    // Only for keys the layout has, in order, each once.
+    rig.refused(Request::SetKeyParts(parts(&[iso])), Error::OutOfRange);
+    rig.ok(layout(&[key(0), key(125), key(250)]));
+    rig.refused(Request::SetKeyParts(parts(&[iso, caps])), Error::OutOfRange);
+    rig.refused(Request::SetKeyParts(parts(&[iso, iso])), Error::OutOfRange);
+    rig.refused(Request::SetKeyParts(parts(&[KeyPart { key: 3, ..iso }])), Error::OutOfRange);
+    rig.ok(Request::SetKeyParts(parts(&[caps, iso])));
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[caps, iso])));
+
+    // Kept through a restart once saved.
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[caps, iso])));
+
+    // Replacing keys drops their parts: an older app that knows nothing of
+    // them leaves no stray rectangle behind.
+    rig.ok(Request::SetLayout { start: 1, keys: [key(125)].into_iter().collect() });
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[caps])));
+    rig.ok(layout(&[key(0)]));
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[])));
+}
+
+#[test]
+fn the_second_rectangles_of_keys_reach_the_other_half() {
+    let (mut left, mut right) = saved_pair();
+    let digest = split_status(&mut left).digest;
+    let keys: jmk_proto::Vec<KeyGeometry, 16> = (0..8).map(|i| KeyGeometry { x: i * 100, y: 0, w: 100, h: 100, r: 0 }).collect();
+    let iso: jmk_proto::KeyParts = [KeyPart { key: 5, x: -25, y: 0, w: 150, h: 100 }].into_iter().collect();
+    left.ok(Request::SetLayout { start: 0, keys: keys.clone() });
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    let without = split_status(&mut left).digest;
+    assert_ne!(without, digest);
+    // The digest counts them: a keymap that differs only in them differs.
+    left.ok(Request::SetKeyParts(iso.clone()));
+    assert_ne!(split_status(&mut left).digest, without);
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    assert_eq!(right.kb.request(Request::GetKeyParts), Response::KeyParts(iso));
+    let (l, r) = (split_status(&mut left), split_status(&mut right));
+    assert_eq!((l.sync, r.sync, l.digest), (SplitSync::Same, SplitSync::Same, r.digest));
 }
 
 #[test]

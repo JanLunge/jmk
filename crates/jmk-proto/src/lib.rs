@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
-/// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`].
-pub const PROTOCOL_VERSION: u16 = 19;
+/// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`]; 20 keys made
+/// of two rectangles, [`Request::SetKeyParts`].
+pub const PROTOCOL_VERSION: u16 = 20;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
@@ -49,6 +50,9 @@ pub const LETTER_ROW_KEYS: usize = 10;
 /// right. Empty rows when the user never said where the letters are.
 pub type LetterRows = [Vec<u8, LETTER_ROW_KEYS>; 3];
 pub const LAYOUT_KEYS_PER_CHUNK: usize = 16;
+/// Keys that can have a second rectangle, like an ISO Enter. A keyboard has
+/// a handful at most; all of them fit in one message.
+pub const MAX_KEY_PARTS: usize = 16;
 pub const MAX_NAME: usize = 32;
 /// Lights on one chain.
 pub const MAX_LEDS: usize = 120;
@@ -478,6 +482,27 @@ pub struct KeyGeometry {
     pub r: i16,
 }
 
+/// The second rectangle of a key made of two, like an ISO Enter, a stepped
+/// Caps Lock or a big-ass Enter (`x2`, `y2`, `w2`, `h2` in
+/// keyboard-layout-editor). In the units of [`KeyGeometry`]; `x` and `y`
+/// count from the top-left corner of the key's first rectangle, and the key's
+/// rotation turns both rectangles together around the first one's centre.
+/// Kept apart from [`KeyGeometry`] like [`MoreWiring`], so that older
+/// firmware and saves still read, and since few keys have one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPart {
+    /// The key's index in the layout.
+    pub key: u8,
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
+}
+
+/// The keys that have a second rectangle, by ascending [`KeyPart::key`],
+/// each at most once.
+pub type KeyParts = Vec<KeyPart, MAX_KEY_PARTS>;
+
 /// Descriptive data the firmware stores but does not interpret.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
@@ -590,7 +615,8 @@ pub enum Request {
     SetMeta(Meta),
     /// Read up to [`LAYOUT_KEYS_PER_CHUNK`] key shapes from `start`.
     GetLayout { start: u16 },
-    /// Replace the stored key shapes from `start` to the end.
+    /// Replace the stored key shapes from `start` to the end. The second
+    /// rectangles of the keys replaced go too (see [`Request::SetKeyParts`]).
     SetLayout { start: u16, keys: Vec<KeyGeometry, LAYOUT_KEYS_PER_CHUNK> },
     GetSplitStatus,
     /// Write the current configuration to flash.
@@ -676,6 +702,11 @@ pub enum Request {
     /// keyboard turns the wheel again on its own. Mouse keys always turn the
     /// wheel. Refused over the cable, as only the typing half scrolls.
     HostScroll(bool),
+    GetKeyParts,
+    /// The second rectangles of keys made of two. Every key must be in the
+    /// layout already: send this after [`Request::SetLayout`], which drops
+    /// the parts of the keys it replaces.
+    SetKeyParts(KeyParts),
 }
 
 /// How long one [`Request::HostScroll`] lasts.
@@ -709,6 +740,7 @@ pub enum Response {
     LayersWith(LayersWith),
     Scan(ScanConfig),
     Pointing(PointingStatus),
+    KeyParts(KeyParts),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
