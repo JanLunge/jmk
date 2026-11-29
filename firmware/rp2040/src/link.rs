@@ -1,11 +1,14 @@
 //! The serial cable between two halves of a split keyboard.
 //!
-//! A cable with a wire for each direction runs on a UART. These chips can
-//! only put one on certain pins, so the pin pair from the configuration
-//! selects the UART. The RP2350 offers more such pins than the RP2040. A cable with a single data wire runs on any pin: see
-//! [`wire`]. A changed link configuration is followed while the keyboard
-//! runs.
+//! A cable with a wire for each direction runs on a UART where the chip has
+//! one on that pin pair, and otherwise on the PIO, which reaches any pin:
+//! see [`two_wires`]. Both run at [`TWO_WIRE_BAUD`], so either end may use
+//! either. The RP2350 offers more UART pins than the RP2040. A cable with a
+//! single data wire runs on any pin: see [`wire`]. Two wires are much
+//! faster, and both halves can talk at once. A changed link configuration
+//! is followed while the keyboard runs.
 
+use embassy_futures::join::join;
 use embassy_futures::select::{select, Either};
 use embassy_rp::bind_interrupts;
 use embassy_rp::pac;
@@ -18,7 +21,7 @@ use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart, Config, TxPin};
 use embassy_rp::Peri;
 use embassy_time::{with_timeout, Duration, Timer};
 use fixed::types::U24F8;
-use jmk_embassy::link::{Queues, BAUD};
+use jmk_embassy::link::Queues;
 use jmk_embassy::wiring::Wiring;
 use jmk_proto::{LinkConfig, Pin};
 
@@ -61,14 +64,21 @@ use ports::{UART0_RX, UART0_TX, UART1_RX, UART1_TX};
 /// listener makes of the pin.
 const WIRE_PINS: usize = if crate::pins::GPIO_COUNT < 32 { crate::pins::GPIO_COUNT } else { 32 };
 
+/// Speed of a cable with two wires, as QMK runs the Svalboard's. Each wire
+/// has one driver, which pulls it up as hard as down.
+const TWO_WIRE_BAUD: u32 = 1_000_000;
+
 pub fn supported(link: &LinkConfig) -> bool {
     match link {
-        LinkConfig::Uart { tx, rx } => {
-            (UART0_TX.contains(tx) && UART0_RX.contains(rx)) || (UART1_TX.contains(tx) && UART1_RX.contains(rx))
-        }
+        LinkConfig::Uart { tx, rx } => tx != rx && (on_uart(*tx, *rx) || ((*tx as usize) < WIRE_PINS && (*rx as usize) < WIRE_PINS)),
         LinkConfig::Wire { pin } => (*pin as usize) < WIRE_PINS,
         LinkConfig::Ble { .. } => false,
     }
+}
+
+/// Whether one of the UARTs can send on `tx` and receive on `rx`.
+fn on_uart(tx: Pin, rx: Pin) -> bool {
+    (UART0_TX.contains(&tx) && UART0_RX.contains(&rx)) || (UART1_TX.contains(&tx) && UART1_RX.contains(&rx))
 }
 
 /// Run the cable on whichever pins are configured at the time, forever.
@@ -78,9 +88,11 @@ pub async fn run(wiring: &Wiring, queues: &Queues, mut pio: Peri<'static, PIO1>)
     let mut link = wiring.link().await;
     loop {
         let cable = async {
-            if let Some(LinkConfig::Wire { pin }) = link {
-                // Dropped with `cable`, which takes the pin off the PIO.
-                return wire(pio.reborrow(), pin, queues).await;
+            match link {
+                // Dropped with `cable`, which takes the pins off the PIO.
+                Some(LinkConfig::Wire { pin }) => return wire(pio.reborrow(), pin, queues).await,
+                Some(LinkConfig::Uart { tx, rx }) if !on_uart(tx, rx) => return two_wires(pio.reborrow(), tx, rx, queues).await,
+                _ => {}
             }
             match link.and_then(|link| open(&link, &mut bufs)) {
                 Some(uart) => {
@@ -97,7 +109,7 @@ pub async fn run(wiring: &Wiring, queues: &Queues, mut pio: Peri<'static, PIO1>)
         };
         // The driver leaves its pins on the UART. Take them off, or a UART
         // that moves to other pins keeps listening on the old ones too.
-        if let Some(LinkConfig::Uart { tx, rx }) = link {
+        if let Some(LinkConfig::Uart { tx, rx }) = link.filter(|link| matches!(link, LinkConfig::Uart { tx, rx } if on_uart(*tx, *rx))) {
             for pin in [tx, rx] {
                 pac::IO_BANK0.gpio(pin as usize).ctrl().write(|w| w.set_funcsel(pac::io::vals::Gpio0ctrlFuncsel::NULL as _));
             }
@@ -109,11 +121,11 @@ pub async fn run(wiring: &Wiring, queues: &Queues, mut pio: Peri<'static, PIO1>)
 /// Claims the UART and the two pins. The UART returned before must be gone.
 fn open(link: &LinkConfig, bufs: &mut ([u8; 128], [u8; 128])) -> Option<BufferedUart> {
     let LinkConfig::Uart { tx, rx } = *link else { return None };
-    if !supported(link) {
+    if !on_uart(tx, rx) {
         return None;
     }
     let mut config = Config::default();
-    config.baudrate = BAUD;
+    config.baudrate = TWO_WIRE_BAUD;
 
     // The driver wants pin types, the configuration has numbers: these
     // spell out the pins each UART can use.
@@ -194,21 +206,9 @@ const WIRE_QUIET_US: u64 = 3 * WIRE_BYTE_US;
 /// and the state it carried is sent again anyway.
 async fn wire(pio: Peri<'_, PIO1>, pin: Pin, queues: &Queues) {
     let Pio { mut common, sm0: mut sender, sm1: mut listener, .. } = Pio::new(pio, Irqs);
-
-    macro_rules! claim {
-        ($($number:literal $name:ident),*) => {
-            match pin {
-                // SAFETY: the keyboard logic never touches the cable pin
-                // (it refuses a configuration that uses it twice).
-                $($number => common.make_pio_pin(unsafe { peripherals::$name::steal() }),)*
-                _ => return core::future::pending().await,
-            }
-        };
-    }
-    let mut line = crate::pins::each_gpio!(claim);
+    let Some(mut line) = claim(&mut common, pin) else { return core::future::pending().await };
     line.set_pull(Pull::Up);
-    // Eight PIO cycles to a bit, for both programs.
-    let divider = U24F8::from_bits((clk_sys_freq() as u64 * 256 / (8 * WIRE_BAUD as u64)) as u32);
+    let divider = divider(WIRE_BAUD);
 
     // Sending. The pin's output is fixed at low and the program only
     // switches the pin between driving it and letting go, so it is handed
@@ -236,38 +236,7 @@ async fn wire(pio: Peri<'_, PIO1>, pin: Pin, queues: &Queues) {
     sender.restart();
     sender.set_enable(true);
 
-    // Listening: wait for a start bit, take eight bits from the middle of
-    // each, and keep the byte only if the stop bit is there.
-    let mut asm: Assembler<32> = Assembler::new();
-    let mut start = asm.label();
-    let mut bit = asm.label();
-    let mut good = asm.label();
-    asm.bind(&mut start);
-    asm.wait(0, WaitSource::PIN, 0, false);
-    asm.set_with_delay(SetDestination::X, 7, 10);
-    asm.bind(&mut bit);
-    asm.r#in(InSource::PINS, 1);
-    asm.jmp_with_delay(JmpCondition::XDecNonZero, &mut bit, 6);
-    asm.jmp(JmpCondition::PinHigh, &mut good);
-    // No stop bit: garbled, or the wire is held low. Wait until it is let go.
-    asm.wait(1, WaitSource::PIN, 0, false);
-    asm.jmp(JmpCondition::Always, &mut start);
-    asm.bind(&mut good);
-    asm.r#in(InSource::NULL, 24);
-    // Not waiting for room: if nobody collects, bytes are lost, not the timing.
-    asm.push(false, false);
-    let program = common.load_program(&asm.assemble_program());
-    let mut config = pio::Config::default();
-    config.use_program(&program, &[]);
-    config.set_in_pins(&[&line]);
-    config.set_jmp_pin(&line);
-    config.clock_divider = divider;
-    config.fifo_join = FifoJoin::RxOnly;
-    config.shift_in = ShiftConfig { auto_fill: false, threshold: 32, direction: ShiftDirection::Right };
-    listener.set_config(&config);
-    listener.clear_fifos();
-    listener.restart();
-    listener.set_enable(true);
+    listen(&mut common, &mut listener, &line, divider);
 
     let mut out = [0u8; 64];
     loop {
@@ -297,4 +266,200 @@ async fn wire(pio: Peri<'_, PIO1>, pin: Pin, queues: &Queues) {
         // The listener heard this half talk; none of that is news.
         while listener.rx().try_pull().is_some() {}
     }
+}
+
+/// Serial in both directions on two wires of the PIO's choosing, forever:
+/// for pin pairs no UART reaches. Both directions run at once.
+async fn two_wires(pio: Peri<'_, PIO1>, tx: Pin, rx: Pin, queues: &Queues) {
+    let Pio { mut common, sm0: mut sender, sm1: mut listener, .. } = Pio::new(pio, Irqs);
+    let (Some(out_pin), Some(mut in_pin)) = (claim(&mut common, tx), claim(&mut common, rx)) else {
+        return core::future::pending().await;
+    };
+    // An unplugged cable reads as a quiet line, not as endless zeros.
+    in_pin.set_pull(Pull::Up);
+    let divider = divider(TWO_WIRE_BAUD);
+
+    // Sending, as a UART does: a high stop bit, where it also waits for the
+    // next byte, a low start bit, then eight bits, lowest first.
+    let mut asm: Assembler<32> = Assembler::new_with_side_set(SideSet::new(true, 1, false));
+    let mut bit = asm.label();
+    asm.pull_with_delay_and_side_set(false, true, 7, 1);
+    asm.set_with_delay_and_side_set(SetDestination::X, 7, 7, 0);
+    asm.bind(&mut bit);
+    asm.out(OutDestination::PINS, 1);
+    asm.jmp_with_delay(JmpCondition::XDecNonZero, &mut bit, 6);
+    let program = common.load_program(&asm.assemble_program());
+    sender.set_pins(Level::High, &[&out_pin]);
+    sender.set_pin_dirs(Direction::Out, &[&out_pin]);
+    let mut config = pio::Config::default();
+    config.set_out_pins(&[&out_pin]);
+    config.use_program(&program, &[&out_pin]);
+    config.clock_divider = divider;
+    config.fifo_join = FifoJoin::TxOnly;
+    config.shift_out = ShiftConfig { auto_fill: false, threshold: 32, direction: ShiftDirection::Right };
+    sender.set_config(&config);
+    sender.clear_fifos();
+    sender.restart();
+    sender.set_enable(true);
+
+    listen(&mut common, &mut listener, &in_pin, divider);
+
+    let send = async {
+        let mut out = [0u8; 64];
+        loop {
+            let len = queues.outgoing(&mut out).await;
+            for byte in &out[..len] {
+                sender.tx().wait_push(*byte as u32).await;
+            }
+        }
+    };
+    // At this speed the listener's eight places fill in 80 µs, quicker
+    // than a busy pass of the main loop: DMA moves every byte into a ring
+    // the moment it arrives, and it is collected from there.
+    let receive = async {
+        let ring = RxRing::start(pac::PIO1.rxf(1).as_ptr() as u32);
+        let mut read = 0usize;
+        loop {
+            Timer::after_micros(250).await;
+            let written = ring.written();
+            while read != written {
+                let end = if written > read { written } else { RING };
+                queues.deliver(ring.bytes(read, end));
+                read = end % RING;
+            }
+            ring.keep_going();
+        }
+    };
+    join(send, receive).await;
+}
+
+const RING: usize = 256;
+/// A DMA channel no other driver uses.
+const RX_DMA: usize = 1;
+
+#[repr(C, align(256))]
+struct Ring([u8; RING]);
+static mut RX_BUF: Ring = Ring([0; RING]);
+
+/// Bytes from the listener, written round and round into `RX_BUF` by DMA.
+struct RxRing;
+
+impl RxRing {
+    fn start(fifo: u32) -> Self {
+        let ch = pac::DMA.ch(RX_DMA);
+        ch.ctrl_trig().write(|w| w.set_en(false));
+        while ch.ctrl_trig().read().busy() {}
+        ch.read_addr().write_value(fifo);
+        ch.write_addr().write_value(core::ptr::addr_of_mut!(RX_BUF) as u32);
+        Self::set_count();
+        ch.ctrl_trig().write(|w| {
+            w.set_treq_sel(pac::dma::vals::TreqSel::PIO1_RX1);
+            w.set_data_size(pac::dma::vals::DataSize::SIZE_BYTE);
+            w.set_incr_read(false);
+            w.set_incr_write(true);
+            // The write address wraps within the 256 bytes.
+            w.set_ring_size(8);
+            w.set_ring_sel(true);
+            w.set_chain_to(RX_DMA as u8);
+            w.set_irq_quiet(true);
+            w.set_en(true);
+        });
+        Self
+    }
+
+    #[cfg(not(feature = "rp235x"))]
+    fn set_count() {
+        pac::DMA.ch(RX_DMA).trans_count().write_value(u32::MAX);
+    }
+
+    #[cfg(feature = "rp235x")]
+    fn set_count() {
+        pac::DMA.ch(RX_DMA).trans_count().write(|w| w.set_mode(pac::dma::vals::TransCountMode::ENDLESS));
+    }
+
+    /// Where the next byte will go.
+    fn written(&self) -> usize {
+        let at = pac::DMA.ch(RX_DMA).write_addr().read() as usize % RING;
+        // What DMA wrote before this point must be read after it.
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        at
+    }
+
+    fn bytes(&self, from: usize, to: usize) -> &[u8] {
+        // SAFETY: DMA writes only after `written`; these bytes are done.
+        let start = core::ptr::addr_of!(RX_BUF) as *const u8;
+        unsafe { core::slice::from_raw_parts(start.add(from), to - from) }
+    }
+
+    /// The RP2040 counts down from 2³² bytes, which takes hours; start it
+    /// again should it ever get there.
+    fn keep_going(&self) {
+        let ch = pac::DMA.ch(RX_DMA);
+        if !ch.ctrl_trig().read().busy() {
+            Self::set_count();
+            ch.ctrl_trig().modify(|w| w.set_en(true));
+        }
+    }
+}
+
+impl Drop for RxRing {
+    fn drop(&mut self) {
+        pac::DMA.ch(RX_DMA).ctrl_trig().write(|w| w.set_en(false));
+    }
+}
+
+/// Hand a GPIO to the PIO by its number. `None` if the chip has no such pin.
+fn claim<'d>(common: &mut pio::Common<'d, PIO1>, pin: Pin) -> Option<pio::Pin<'d, PIO1>> {
+    macro_rules! arms {
+        ($($number:literal $name:ident),*) => {
+            match pin {
+                // SAFETY: the keyboard logic never touches the cable's pins
+                // (it refuses a configuration that uses one twice).
+                $($number => Some(common.make_pio_pin(unsafe { peripherals::$name::steal() })),)*
+                _ => None,
+            }
+        };
+    }
+    crate::pins::each_gpio!(arms)
+}
+
+/// The PIO clock divider for eight cycles to a bit at `baud`, for both programs.
+fn divider(baud: u32) -> U24F8 {
+    U24F8::from_bits((clk_sys_freq() as u64 * 256 / (8 * baud as u64)) as u32)
+}
+
+/// Start the listener on `pin`.
+fn listen<'d>(common: &mut pio::Common<'d, PIO1>, listener: &mut pio::StateMachine<'d, PIO1, 1>, pin: &pio::Pin<'d, PIO1>, divider: U24F8) {
+    // Listening: wait for a start bit, take eight bits from the middle of
+    // each, and keep the byte only if the stop bit is there.
+    let mut asm: Assembler<32> = Assembler::new();
+    let mut start = asm.label();
+    let mut bit = asm.label();
+    let mut good = asm.label();
+    asm.bind(&mut start);
+    asm.wait(0, WaitSource::PIN, 0, false);
+    asm.set_with_delay(SetDestination::X, 7, 10);
+    asm.bind(&mut bit);
+    asm.r#in(InSource::PINS, 1);
+    asm.jmp_with_delay(JmpCondition::XDecNonZero, &mut bit, 6);
+    asm.jmp(JmpCondition::PinHigh, &mut good);
+    // No stop bit: garbled, or the wire is held low. Wait until it is let go.
+    asm.wait(1, WaitSource::PIN, 0, false);
+    asm.jmp(JmpCondition::Always, &mut start);
+    asm.bind(&mut good);
+    asm.r#in(InSource::NULL, 24);
+    // Not waiting for room: if nobody collects, bytes are lost, not the timing.
+    asm.push(false, false);
+    let program = common.load_program(&asm.assemble_program());
+    let mut config = pio::Config::default();
+    config.use_program(&program, &[]);
+    config.set_in_pins(&[pin]);
+    config.set_jmp_pin(pin);
+    config.clock_divider = divider;
+    config.fifo_join = FifoJoin::RxOnly;
+    config.shift_in = ShiftConfig { auto_fill: false, threshold: 32, direction: ShiftDirection::Right };
+    listener.set_config(&config);
+    listener.clear_fifos();
+    listener.restart();
+    listener.set_enable(true);
 }

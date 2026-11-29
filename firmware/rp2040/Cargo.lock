@@ -788,9 +788,11 @@ dependencies = [
  "embassy-usb",
  "embedded-io-async 0.7.0",
  "embedded-storage",
+ "heapless 0.9.3",
  "jmk-core",
  "jmk-device",
  "jmk-proto",
+ "log",
  "static_cell",
 ]
 

@@ -28,7 +28,7 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::Driver;
 use embassy_nrf::wdt::{self, HaltConfig, Watchdog, WatchdogHandle};
 use embassy_nrf::{bind_interrupts, pac, rng, usb};
-use jmk_core::{KeyboardReport, Output, Wireless};
+use jmk_core::{KeyboardReport, MouseReport, Output, Wireless};
 use jmk_device::{Board, Config, Device, Storage};
 use jmk_embassy::queue::{ConfigQueues, HidQueues};
 use jmk_embassy::usb::Usb;
@@ -93,6 +93,7 @@ impl<'a> RoutedOutput<'a> {
             let mut left = queues(self.over_usb);
             left.keyboard(&KeyboardReport::default());
             left.consumer(0);
+            left.mouse(&MouseReport::default());
             self.over_usb = over_usb;
         }
         queues(over_usb)
@@ -106,6 +107,10 @@ impl Output for RoutedOutput<'_> {
 
     fn consumer(&mut self, usage: u16) {
         self.route().consumer(usage);
+    }
+
+    fn mouse(&mut self, report: &MouseReport) {
+        self.route().mouse(report);
     }
 
     fn wireless(&mut self, command: Wireless) {
@@ -122,6 +127,7 @@ impl Output for RoutedOutput<'_> {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    jmk_embassy::logger::init();
     let mut chip = ChipConfig::default();
     chip.time_interrupt_priority = APP_PRIORITY;
     chip.lfclk_source = lfclk::CHIP_SOURCE;

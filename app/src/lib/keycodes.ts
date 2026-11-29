@@ -130,13 +130,61 @@ export const EXTRA_KEYS: KeyInfo[] = [
   ...[0x87, 0x88, 0x89, 0x8a, 0x8b, 0x90, 0x91, 0x85, 0x67].map((usage) => KEY_GROUPS.flatMap((g) => g.keys).find((key) => key.usage === usage)!),
 ]
 
-/** Consumer-page usages (media keys). */
+/**
+ * Consumer-page usages (media keys), from the USB HID Usage Tables 1.7, §15 Consumer Page (0x0C):
+ * https://www.usb.org/sites/default/files/hut1_7.pdf
+ */
 export const MEDIA_KEYS: KeyInfo[] = [
+  // §15.7 Transport Controls
   k(0xcd, '⏯', 'Play / Pause'), k(0xb5, '⏭', 'Next track'), k(0xb6, '⏮', 'Previous track'), k(0xb7, '⏹', 'Stop'),
-  k(0xe2, 'Mute'), k(0xe9, 'Vol+', 'Volume up'), k(0xea, 'Vol−', 'Volume down'), k(0x6f, 'Bri+', 'Brightness up'),
-  k(0x70, 'Bri−', 'Brightness down'), k(0x192, 'Calc', 'Calculator'), k(0x18a, 'Mail'), k(0x223, 'WWW', 'Browser home'),
-  k(0x224, 'Back', 'Browser back'), k(0x225, 'Fwd', 'Browser forward'), k(0x227, 'Refr', 'Browser refresh'),
+  k(0xb3, 'FF', 'Fast forward'), k(0xb4, 'REW', 'Rewind'),
+  // Both are in §15.7, and hosts do not all act on both. Stop/Eject is the one known to work on macOS and Linux.
+  k(0xcc, '⏏', 'Stop / Eject (0xCC)'), k(0xb8, 'Ej', 'Eject (0xB8)'),
+  // §15.9 Audio Controls
+  k(0xe2, 'Mute'), k(0xe9, 'Vol+', 'Volume up'), k(0xea, 'Vol−', 'Volume down'),
+  // §15.5 Display Controls
+  k(0x6f, 'Bri+', 'Brightness up'), k(0x70, 'Bri−', 'Brightness down'),
+  // §15.15 Application Launch Buttons
+  k(0x192, 'Calc', 'Calculator'), k(0x18a, 'Mail'), k(0x183, 'Plyr', 'Media player'),
+  k(0x194, 'PC', 'My Computer'), k(0x19f, 'CPnl', 'Control panel'), k(0x1cb, 'Asst', 'Assistant'),
+  // §15.16 Generic GUI Application Controls
+  k(0x223, 'WWW', 'Browser home'), k(0x224, 'Back', 'Browser back'), k(0x225, 'Fwd', 'Browser forward'),
+  k(0x227, 'Refr', 'Browser refresh'), k(0x226, 'Halt', 'Browser stop'), k(0x221, 'Srch', 'Search'),
+  k(0x22a, 'Fav', 'Browser bookmarks'), k(0x29f, 'Wins', 'Mission Control'),
+  // Not in the tables: macOS opens Launchpad for 0x2A0, which they name "AC Soft Key Left".
+  k(0x2a0, 'Apps', 'Launchpad (macOS)'),
 ]
+
+/** Mouse buttons and the keys that move the cursor or scroll. */
+export const MOUSE_ACTIONS: { basic: Basic; label: string; name: string }[] = [
+  { basic: { MouseButtons: 0x01 }, label: 'LMB', name: 'Left mouse button' },
+  { basic: { MouseButtons: 0x02 }, label: 'RMB', name: 'Right mouse button' },
+  { basic: { MouseButtons: 0x04 }, label: 'MMB', name: 'Middle mouse button' },
+  { basic: { MouseButtons: 0x08 }, label: 'MB4', name: 'Mouse back button' },
+  { basic: { MouseButtons: 0x10 }, label: 'MB5', name: 'Mouse forward button' },
+  { basic: { MouseMove: 'Up' }, label: 'M↑', name: 'Move cursor up' },
+  { basic: { MouseMove: 'Down' }, label: 'M↓', name: 'Move cursor down' },
+  { basic: { MouseMove: 'Left' }, label: 'M←', name: 'Move cursor left' },
+  { basic: { MouseMove: 'Right' }, label: 'M→', name: 'Move cursor right' },
+  { basic: { MouseWheel: 'Up' }, label: 'W↑', name: 'Wheel up' },
+  { basic: { MouseWheel: 'Down' }, label: 'W↓', name: 'Wheel down' },
+  { basic: { MouseWheel: 'Left' }, label: 'W←', name: 'Wheel left' },
+  { basic: { MouseWheel: 'Right' }, label: 'W→', name: 'Wheel right' },
+]
+
+/** Keys for the trackballs; `about` says more where the name is short. */
+export const TRACKBALL_ACTIONS: { basic: Basic; label: string; name: string; about: string }[] = [
+  { basic: { Pointing: 'SwapRoles' }, label: 'Swap', name: 'Swap trackballs', about: 'The ball that moved the pointer scrolls, and the other way round' },
+  { basic: { Pointing: 'Scroll' }, label: 'Scroll', name: 'Scroll while held', about: 'Every trackball scrolls while this key is held' },
+  { basic: { Pointing: 'Slow' }, label: 'Slow', name: 'Slow while held', about: 'The pointer moves a quarter as far while this key is held' },
+  { basic: { Pointing: 'AxisLock' }, label: 'Axis', name: 'Scroll axis lock', about: 'Switches between scrolling along one axis at a time and scrolling freely' },
+  { basic: { Pointing: 'Faster' }, label: 'Ptr+', name: 'Pointer faster', about: 'Each press makes the pointer a step faster' },
+  { basic: { Pointing: 'Slower' }, label: 'Ptr−', name: 'Pointer slower', about: 'Each press makes the pointer a step slower' },
+]
+
+/** The entry above, or among the trackball keys, for this action. */
+const mouseAction = (basic: Basic) =>
+  [...MOUSE_ACTIONS, ...TRACKBALL_ACTIONS].find((each) => JSON.stringify(each.basic) === JSON.stringify(basic))
 
 /**
  * The symbol printed on such a key, for keys that have one people know.
@@ -312,6 +360,8 @@ export function basicLegend(basic: Basic): Legend {
   if ('ToLayer' in basic) return { main: `L${basic.ToLayer}`, sub: 'go to', kind: 'layer', layer: basic.ToLayer }
   if ('OneShotMods' in basic) return { main: modsLabel(basic.OneShotMods), sub: 'one-shot', kind: 'mod' }
   if ('Macro' in basic) return { main: `M${basic.Macro + 1}`, sub: 'macro', kind: 'macro' }
+  if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return { main: mouseAction(basic)?.label ?? 'Mouse', kind: 'media' }
+  if ('Pointing' in basic) return { main: mouseAction(basic)?.label ?? 'Ball', sub: 'trackball', kind: 'media' }
   if ('Wireless' in basic) return { ...wirelessLegend(basic.Wireless), kind: 'special' }
   return { main: `#${basic.Custom}`, sub: 'custom', kind: 'special' }
 }
@@ -340,6 +390,10 @@ export function describeBasic(basic: Basic): string {
   if ('ToLayer' in basic) return `Switch to layer ${basic.ToLayer}`
   if ('OneShotMods' in basic) return `${modsLabel(basic.OneShotMods)} for the next key`
   if ('Macro' in basic) return `Macro ${basic.Macro + 1}`
+  if ('MouseButtons' in basic) return mouseAction(basic)?.name ?? `Mouse buttons 0x${basic.MouseButtons.toString(16)}`
+  if ('MouseMove' in basic) return mouseAction(basic)?.name ?? 'Move cursor'
+  if ('MouseWheel' in basic) return mouseAction(basic)?.name ?? 'Wheel'
+  if ('Pointing' in basic) return mouseAction(basic)?.name ?? 'Trackball key'
   if ('Wireless' in basic) return describeWireless(basic.Wireless)
   return `Custom action ${basic.Custom}`
 }

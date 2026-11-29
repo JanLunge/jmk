@@ -8,7 +8,7 @@ use jmk_core::Output;
 use jmk_core::Millis;
 use jmk_device::{Device, Link, Pins, WakePlan};
 use jmk_proto::frame::{self, Assembler};
-use jmk_proto::{DeviceMessage, Error, Request, Response};
+use jmk_proto::{DeviceMessage, Error, Event, Request, Response};
 
 use crate::queue::ConfigQueues;
 use crate::wiring::Wiring;
@@ -58,11 +58,18 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut assembler = Assembler::new();
     let mut reboot_at: Option<(Instant, bool)> = None;
+    let sensor = |device: &Device<'_, P, F>| device.pointing().sensor.map(|pins| (pins, device.pointing().cpi));
     wiring.set_link(device.hardware().split.link());
     wiring.set_light(device.lighting().pin);
-    wiring.set_battery(device.power().battery);
+    wiring.set_sensor(sensor(device));
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
+    let mut sensed = sensor(device);
+    wiring.set_battery(device.power().battery);
     let mut battery = device.power().battery;
+    // The number of the next log message to send, while someone listens.
+    let mut log_from: Option<u32> = None;
+    let (major, minor, patch) = jmk_proto::FIRMWARE_VERSION;
+    log::info!("firmware {major}.{minor}.{patch} started, protocol {}", jmk_proto::PROTOCOL_VERSION);
     loop {
         feed_watchdog();
         // If a pass overruns its millisecond the ticker is ready again at
@@ -76,6 +83,10 @@ pub async fn run<P: Pins, F: NorFlash>(
                 let now = Instant::now();
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
+                device.set_fine_wheel(crate::usb::fine_wheel());
+                let (x, y) = wiring.take_motion();
+                device.add_motion(x, y);
+                device.set_sensor(wiring.found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
@@ -91,10 +102,22 @@ pub async fn run<P: Pins, F: NorFlash>(
                         }
                     }
                 }
+                // Only while nothing else waits to go to the computer, so a
+                // log message never takes room a reply needs.
+                if let (Some(from), true) = (&mut log_from, config.to_host.is_empty()) {
+                    if let Some(entry) = crate::logger::entry(*from) {
+                        *from = entry.seq.wrapping_add(1);
+                        send(&DeviceMessage::Event(Event::Log { seq: entry.seq, level: entry.level, text: entry.text }));
+                    }
+                }
             }
             Either::First(report) => {
                 let Some(request) = assembler.push::<Request>(&report) else { continue };
                 let response = match request {
+                    Ok(Request::WatchLog(on)) => {
+                        log_from = on.then_some(0);
+                        Response::Ok
+                    }
                     Ok(request) => device.handle(request, &mut out),
                     Err(_) => Response::Error(Error::Malformed),
                 };
@@ -120,6 +143,10 @@ pub async fn run<P: Pins, F: NorFlash>(
             // pause. One of them may be wired to a key now.
             yield_now().await;
             device.claim_pins();
+        }
+        if sensor(device) != sensed {
+            sensed = sensor(device);
+            wiring.set_sensor(sensed);
         }
         if let Some(bootloader) = device.take_reboot() {
             // Give the reply time to reach the host, or the other half, first.

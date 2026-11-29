@@ -28,6 +28,20 @@ export interface KeyboardAccess {
   command: string
 }
 
+/** Whether the desktop shell can scroll for a trackball; see electron/scroll.cjs. */
+export interface ScrollAccess {
+  /** Scrolling can be posted at all in this build. */
+  available: boolean
+  /** macOS lets the app post it (Accessibility permission). */
+  trusted: boolean
+  /** Natural scrolling is on in System Settings. */
+  natural: boolean
+  /** Why it is not available. */
+  problem?: string
+}
+
+export type ScrollPhase = 'began' | 'changed' | 'ended'
+
 export interface Desktop {
   /** Node's name for the operating system: 'darwin', 'win32', 'linux'. */
   platform: string
@@ -51,6 +65,16 @@ export interface Desktop {
    * the dialog, otherwise to what went wrong.
    */
   allowAccess(): Promise<string>
+  /** macOS only: smooth pixel scrolling for a trackball. */
+  scroll?: {
+    access(): Promise<ScrollAccess>
+    /** Have macOS ask for the Accessibility permission. Resolves to whether the app has it. */
+    ask(): Promise<boolean>
+    /** Open the Accessibility list in System Settings. */
+    openSettings(): Promise<void>
+    /** Scroll `dy` pixels up and `dx` pixels left, in macOS's own directions, as part of a gesture. */
+    post(dx: number, dy: number, phase: ScrollPhase): void
+  }
   update: {
     state(): Promise<AppUpdate>
     /** Look for a newer release now; a newer one is downloaded straight away. */

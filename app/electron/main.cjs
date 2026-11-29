@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { serveScrolling } = require('./scroll.cjs')
 const { watchUpdates } = require('./updater.cjs')
 const uf2 = require('./uf2.cjs')
 
@@ -242,6 +243,7 @@ app.whenReady().then(() => {
   ipcMain.handle('jmk:bundled', bundled)
   ipcMain.handle('jmk:access', access)
   ipcMain.handle('jmk:allow-access', allowAccess)
+  if (process.platform === 'darwin') serveScrolling(ipcMain)
   const window = new BrowserWindow({
     width: 1280,
     height: 880,

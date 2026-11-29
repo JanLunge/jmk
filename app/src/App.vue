@@ -5,6 +5,7 @@ import { app, benchOf, closeSession, current, halvesOf, partnerOf, reconnectUsb 
 import { appUpdate, desktop } from './lib/desktop'
 import { updateProgress, updating, watchBootDrives } from './lib/firmware'
 import { role, type Session } from './lib/session'
+import { runSmoothScrolling, scrollingBoards } from './lib/smoothscroll'
 import Editor from './views/Editor.vue'
 import Home from './views/Home.vue'
 import Wizard from './views/Wizard.vue'
@@ -58,6 +59,7 @@ const bench = computed(() => {
 onMounted(() => {
   reconnectUsb()
   watchBootDrives()
+  runSmoothScrolling(() => scrollingBoards(app.sessions, halvesOf))
   // A keyboard plugged in later (or back from a firmware update) opens by itself.
   if ('hid' in navigator) navigator.hid.addEventListener('connect', reconnectUsb)
 })

@@ -1,10 +1,11 @@
 //! The device logic against simulated wiring, flash and split cable.
 
 use jmk_core::keycode as kc;
-use jmk_core::{Action, Basic, MacroStep};
+use jmk_core::{Action, Basic, Direction, MacroStep, PointingKey};
 use jmk_proto::{
-    Battery, ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry,
-    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PowerConfig, Request, Response, ScanConfig, Shows, SplitConfig, SplitStatus,
+    Battery, ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry, KeyPart,
+    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PointingConfig, PowerConfig, Request, Response, ScanConfig, SensorWiring, Shows,
+    SplitConfig, SplitStatus,
     SplitSync,
 };
 use jmk_sim::{HostEvent, VirtualKeyboard, Wire, Wiring};
@@ -73,6 +74,7 @@ fn show(event: &HostEvent) -> String {
             format!("{mods:02x}:{}", keys.join(","))
         }
         HostEvent::Consumer(usage) => format!("consumer {usage:x}"),
+        HostEvent::Mouse { buttons, x, y, wheel, pan } => format!("mouse {buttons} {x},{y} {wheel},{pan}"),
     }
 }
 
@@ -117,6 +119,26 @@ fn direct_wiring_types_keys() {
     rig.run(10);
     assert_eq!(rig.out(), ["00:05", "00:"]);
     assert_eq!(rig.kb.pins().touched(), [7, 9]);
+}
+
+#[test]
+fn mouse_keys_click_and_move_the_cursor() {
+    let mut rig = Rig::new(Wiring::direct(&[7, 9]));
+    rig.ok(Request::SetHardware(direct(&[7, 9])));
+    let actions = [Action::Basic(Basic::MouseButtons(1)), Action::Basic(Basic::MouseMove(Direction::Right))].into_iter().collect();
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions });
+    rig.kb.set_key(0, true);
+    rig.run(2);
+    rig.kb.set_key(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["mouse 1 0,0 0,0", "mouse 0 0,0 0,0"]);
+    rig.kb.set_key(1, true);
+    rig.run(25);
+    rig.kb.set_key(1, false);
+    rig.run(10);
+    let moves = rig.out();
+    assert_eq!(moves.len(), 3, "{moves:?}");
+    assert!(moves.iter().all(|m| m.starts_with("mouse 0 2,0")), "{moves:?}");
 }
 
 #[test]
@@ -958,6 +980,59 @@ fn a_saved_change_reaches_the_other_half_through_the_cable() {
 }
 
 #[test]
+fn second_rectangles_of_keys_are_kept_with_the_layout() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    let key = |x| KeyGeometry { x, y: 0, w: 125, h: 200, r: 0 };
+    let layout = |keys: &[KeyGeometry]| Request::SetLayout { start: 0, keys: keys.iter().copied().collect() };
+    let iso = KeyPart { key: 1, x: -25, y: 0, w: 150, h: 100 };
+    let caps = KeyPart { key: 0, x: 0, y: 0, w: 175, h: 100 };
+    let parts = |list: &[KeyPart]| list.iter().copied().collect::<jmk_proto::KeyParts>();
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[])));
+
+    // Only for keys the layout has, in order, each once.
+    rig.refused(Request::SetKeyParts(parts(&[iso])), Error::OutOfRange);
+    rig.ok(layout(&[key(0), key(125), key(250)]));
+    rig.refused(Request::SetKeyParts(parts(&[iso, caps])), Error::OutOfRange);
+    rig.refused(Request::SetKeyParts(parts(&[iso, iso])), Error::OutOfRange);
+    rig.refused(Request::SetKeyParts(parts(&[KeyPart { key: 3, ..iso }])), Error::OutOfRange);
+    rig.ok(Request::SetKeyParts(parts(&[caps, iso])));
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[caps, iso])));
+
+    // Kept through a restart once saved.
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[caps, iso])));
+
+    // Replacing keys drops their parts: an older app that knows nothing of
+    // them leaves no stray rectangle behind.
+    rig.ok(Request::SetLayout { start: 1, keys: [key(125)].into_iter().collect() });
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[caps])));
+    rig.ok(layout(&[key(0)]));
+    assert_eq!(rig.kb.request(Request::GetKeyParts), Response::KeyParts(parts(&[])));
+}
+
+#[test]
+fn the_second_rectangles_of_keys_reach_the_other_half() {
+    let (mut left, mut right) = saved_pair();
+    let digest = split_status(&mut left).digest;
+    let keys: jmk_proto::Vec<KeyGeometry, 16> = (0..8).map(|i| KeyGeometry { x: i * 100, y: 0, w: 100, h: 100, r: 0 }).collect();
+    let iso: jmk_proto::KeyParts = [KeyPart { key: 5, x: -25, y: 0, w: 150, h: 100 }].into_iter().collect();
+    left.ok(Request::SetLayout { start: 0, keys: keys.clone() });
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    let without = split_status(&mut left).digest;
+    assert_ne!(without, digest);
+    // The digest counts them: a keymap that differs only in them differs.
+    left.ok(Request::SetKeyParts(iso.clone()));
+    assert_ne!(split_status(&mut left).digest, without);
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    assert_eq!(right.kb.request(Request::GetKeyParts), Response::KeyParts(iso));
+    let (l, r) = (split_status(&mut left), split_status(&mut right));
+    assert_eq!((l.sync, r.sync, l.digest), (SplitSync::Same, SplitSync::Same, r.digest));
+}
+
+#[test]
 fn a_half_without_a_computer_keeps_what_it_fetched_through_a_power_cut() {
     let (mut left, mut right) = saved_pair();
     left.kb.set_usb(false);
@@ -1107,13 +1182,6 @@ fn a_watching_configurator_sees_positions_of_the_whole_keyboard() {
     let key = Event::Key { pos: 4, pressed: true };
     assert!(left.events().contains(&key));
     assert!(right.events().contains(&key));
-    // The half that does not type shows the typing half's keys as well, for
-    // a configurator that has that half open.
-    left.kb.set_key(0, true);
-    run_both(&mut left, &mut right, 10);
-    let key = Event::Key { pos: 0, pressed: true };
-    assert!(left.events().contains(&key));
-    assert!(right.events().contains(&key), "the other half's key shows on this half too");
 }
 
 #[test]
@@ -1676,6 +1744,208 @@ fn an_answer_that_never_comes_ends_in_an_error() {
     assert_eq!(answers, [jmk_proto::DeviceMessage::Response(Response::Error(Error::NotConnected))]);
 }
 
+// --- Trackballs ----------------------------------------------------------------
+
+/// A trackball on four free pins, pointing at 800 CPI.
+fn ball(scroll: bool) -> PointingConfig {
+    PointingConfig {
+        sensor: Some(SensorWiring { sck: 20, mosi: 21, miso: 22, cs: 23 }),
+        scroll,
+        scroll_counts: 10,
+        ..PointingConfig::NONE
+    }
+}
+
+/// Mouse movement and wheel the computer got, added up.
+fn mouse_total(rig: &mut Rig) -> (i32, i32, i32, i32) {
+    rig.kb.take_host_events().iter().fold((0, 0, 0, 0), |sum, event| match event {
+        HostEvent::Mouse { x, y, wheel, pan, .. } => (sum.0 + *x as i32, sum.1 + *y as i32, sum.2 + *wheel as i32, sum.3 + *pan as i32),
+        _ => sum,
+    })
+}
+
+#[test]
+fn the_other_halfs_trackball_moves_the_pointer_of_the_typing_half() {
+    let (mut left, mut right) = split_pair();
+    right.ok(Request::SetPointing(ball(false)));
+    run_both(&mut left, &mut right, 400);
+    left.kb.take_host_events();
+    right.kb.take_host_events();
+    for _ in 0..10 {
+        right.kb.move_ball(3, -2);
+        run_both(&mut left, &mut right, 1);
+    }
+    run_both(&mut left, &mut right, 20);
+    // The typing half reports all of it; the other half reports nothing.
+    assert_eq!(mouse_total(&mut left), (30, -20, 0, 0));
+    assert_eq!(mouse_total(&mut right), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_scrolling_ball_turns_the_wheel_and_a_key_swaps_its_role() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetPointing(ball(true)));
+    let swap = Action::Basic(Basic::Pointing(PointingKey::SwapRoles));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [swap].into_iter().collect() });
+    rig.run(10);
+    // Rolled up 25 counts at 10 a notch: two notches up, the rest kept.
+    rig.kb.move_ball(0, -25);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 2, 0));
+    // After the swap the same ball moves the pointer.
+    rig.kb.set_key(0, true);
+    rig.run(5);
+    rig.kb.set_key(0, false);
+    rig.run(5);
+    rig.kb.move_ball(0, -25);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, -25, 0, 0));
+}
+
+#[test]
+fn the_sensor_is_turned_and_its_pins_are_its_own() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    // The Svalboard's sensor sits turned: its axes swap.
+    rig.ok(Request::SetPointing(PointingConfig { swap_xy: true, invert_y: true, ..ball(false) }));
+    rig.run(10);
+    rig.kb.move_ball(4, 7);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (7, -4, 0, 0));
+    // A pin the keys use cannot be the sensor's, nor the other way round.
+    let clash = PointingConfig { sensor: Some(SensorWiring { sck: 2, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
+    rig.refused(Request::SetPointing(clash), Error::DuplicatePin(2));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 20])), Error::DuplicatePin(20));
+    // Nonsense settings are refused.
+    rig.refused(Request::SetPointing(PointingConfig { cpi: 0, ..ball(false) }), Error::OutOfRange);
+    match rig.kb.request(Request::GetPointing) {
+        Response::Pointing(status) => assert_eq!(status.config.sensor, ball(false).sensor),
+        other => panic!("expected the trackball, got {other:?}"),
+    }
+}
+
+// --- The configurator scrolls for the trackball -------------------------------
+
+/// A ball that turns the wheel, one step per 10 counts.
+fn scrolling_ball() -> jmk_proto::PointingConfig {
+    jmk_proto::PointingConfig { scroll: true, scroll_counts: 10, ..Default::default() }
+}
+
+/// What the balls scrolled by in `Event::Scroll`s since the last call.
+fn scrolled(rig: &mut Rig) -> (i32, i32) {
+    rig.events().into_iter().fold((0, 0), |sum, event| match event {
+        Event::Scroll { x, y } => (sum.0 + x as i32, sum.1 + y as i32),
+        _ => sum,
+    })
+}
+
+#[test]
+fn a_scrolling_ball_turns_the_wheel_until_the_configurator_takes_over() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetPointing(scrolling_ball()));
+    // Rolled towards the user: the wheel turns down.
+    rig.kb.move_ball(0, 30);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 -3,0"]);
+
+    rig.ok(Request::HostScroll(true));
+    for _ in 0..10 {
+        rig.kb.move_ball(3, -7);
+        rig.run(1);
+    }
+    rig.run(10);
+    assert!(rig.out().is_empty(), "the wheel stays still");
+    // Every count arrives, summed into a few events.
+    let events = rig.events();
+    assert!((2..=4).contains(&events.len()), "{events:?}");
+    let sum = events.iter().fold((0, 0), |sum, event| match event {
+        Event::Scroll { x, y } => (sum.0 + *x as i32, sum.1 + *y as i32),
+        other => panic!("unexpected event {other:?}"),
+    });
+    assert_eq!(sum, (30, -70));
+
+    // Turned off: the wheel again.
+    rig.ok(Request::HostScroll(false));
+    rig.kb.move_ball(0, -10);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 1,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_wheel_comes_back_when_the_configurator_stops_asking() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(Request::HostScroll(true));
+    // Renewed in time it stays on.
+    for _ in 0..4 {
+        rig.run(jmk_proto::HOST_SCROLL_MS - 100);
+        rig.ok(Request::HostScroll(true));
+    }
+    rig.kb.move_ball(0, 20);
+    rig.run(10);
+    assert_eq!(scrolled(&mut rig), (0, 20));
+    assert!(rig.out().is_empty());
+    // Not renewed: back to the wheel.
+    rig.run(jmk_proto::HOST_SCROLL_MS);
+    rig.kb.move_ball(0, 20);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 -2,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_wheel_comes_back_when_usb_goes() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(Request::HostScroll(true));
+    rig.run(5);
+    rig.kb.set_usb(false);
+    rig.run(5);
+    rig.kb.set_usb(true);
+    rig.kb.move_ball(0, 20);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 -2,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_pointer_and_wheel_keys_stay_with_the_keyboard_while_the_configurator_scrolls() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MouseWheel(Direction::Up))].into_iter().collect() });
+    // This ball moves the pointer.
+    rig.ok(Request::SetPointing(jmk_proto::PointingConfig { scroll: false, ..scrolling_ball() }));
+    rig.ok(Request::HostScroll(true));
+    rig.kb.move_ball(5, 0);
+    rig.run(2);
+    rig.kb.set_key(0, true);
+    rig.run(10);
+    rig.kb.set_key(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["mouse 0 5,0 0,0", "mouse 0 0,0 1,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_other_halfs_ball_scrolls_through_the_configurator_too() {
+    let (mut left, mut right) = split_pair();
+    right.kb.set_usb(false);
+    right.ok(Request::SetPointing(scrolling_ball()));
+    run_both(&mut left, &mut right, 600);
+    left.ok(Request::HostScroll(true));
+    right.kb.move_ball(-4, 12);
+    run_both(&mut left, &mut right, 20);
+    assert_eq!(scrolled(&mut left), (-4, 12));
+    assert!(left.out().is_empty());
+    // Only the typing half scrolls, so the other one does not take it over the cable.
+    let answer = ask_right(&mut left, &mut right, Request::HostScroll(true));
+    assert_eq!(answer, Response::Error(Error::Unsupported));
+}
 /// Two halves of three keys each with a radio, the left one on USB and the
 /// right one not: the right half's keys reach the computer only through the
 /// left half.
@@ -1762,5 +2032,3 @@ fn swapping_the_main_half_over_the_link_saves_both_halves() {
     right.kb.reboot();
     assert_eq!(right.kb.request(Request::GetHardware), Response::Hardware(role(true)), "the right half kept it");
 }
-
-

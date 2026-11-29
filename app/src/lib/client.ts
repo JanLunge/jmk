@@ -11,6 +11,7 @@ import type {
   HoldTapProfile,
   Info,
   KeyGeometry,
+  KeyPart,
   Indicators,
   LightingConfig,
   MacroStep,
@@ -19,6 +20,8 @@ import type {
   MatrixConfig,
   Meta,
   Pin,
+  PointingConfig,
+  PointingStatus,
   Request,
   Response,
   SplitStatus,
@@ -42,15 +45,24 @@ export const isUsualScan = (scan: ScanConfig) => !scan.inverted.length && !scan.
 export const SCAN_PROTOCOL = 15
 /** Firmware that passes requests on to the other half over the cable. */
 export const PEER_PROTOCOL = 16
+/** Firmware that drives a trackball. */
+export const POINTING_PROTOCOL = 18
+/** Firmware that lets the app scroll for the trackball (see `hostScroll`). */
+export const HOST_SCROLL_PROTOCOL = 19
+/** Firmware that keeps the second rectangle of keys made of two, like an ISO Enter. */
+export const KEY_PARTS_PROTOCOL = 20
 /** Firmware whose halves can talk by Bluetooth, with a main half to choose. */
-export const RADIO_PROTOCOL = 17
-/** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth. */
-export const WIRELESS_PROTOCOL = 18
+export const RADIO_PROTOCOL = 22
+/** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
+export const WIRELESS_PROTOCOL = 23
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
 export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
 
 export class KeyboardError extends Error {}
+
+/** The second rectangles of a layout the way the keyboard keeps them. */
+export const keyParts = (keys: KeyGeometry[]): KeyPart[] => keys.flatMap((key, index) => (key.second && key.w > 0 ? [{ key: index, ...key.second }] : []))
 
 export class KeyboardClient {
   onKey: (pos: number, pressed: boolean) => void = () => {}
@@ -59,6 +71,8 @@ export class KeyboardClient {
   onLayers: (layers: number) => void = () => {}
   /** A message from the other half of a split, passed on over the cable (see `CableTransport`). */
   onPeer: (bytes: number[]) => void = () => {}
+  /** Trackball scrolling, in sensor counts with right and down positive, while the app scrolls for it. */
+  onScroll: (x: number, y: number) => void = () => {}
   private readonly channel = nextChannel++
   private queue: Promise<unknown> = Promise.resolve()
   private waiting: ((response: Response) => void) | undefined
@@ -90,6 +104,7 @@ export class KeyboardClient {
     else if ('Resolved' in event) this.onResolved(event.Resolved.pos, event.Resolved.layer)
     else if ('Layers' in event) this.onLayers(event.Layers)
     else if ('Peer' in event) this.onPeer(event.Peer)
+    else if ('Scroll' in event) this.onScroll(event.Scroll.x, event.Scroll.y)
   }
 
   /** Send a request and wait for its reply. Requests run one after another. */
@@ -263,6 +278,16 @@ export class KeyboardClient {
   reboot = (bootloader: boolean) => this.ok({ Reboot: { bootloader } })
   /** Pass a whole request on to the other half; its answer comes through `onPeer`. */
   peer = (bytes: number[]) => this.ok({ Peer: bytes })
+  /** The trackball of this board, and the sensor found on its pins. */
+  pointing = (): Promise<PointingStatus> => this.expect('GetPointing', 'Pointing')
+  /** Set up this board's trackball; takes effect at once, kept by `save`. */
+  setPointing = (pointing: PointingConfig) => this.ok({ SetPointing: pointing })
+  /**
+   * Scroll for the trackball (`true`): its scrolling arrives through
+   * `onScroll` instead of turning the wheel, until this is not asked again
+   * within HOST_SCROLL_MS, USB goes, or `false` is sent.
+   */
+  hostScroll = (on: boolean) => this.ok({ HostScroll: on })
 
   async actions(layer: number, count: number): Promise<Action[]> {
     const actions: Action[] = []
@@ -288,15 +313,29 @@ export class KeyboardClient {
         'Layout',
       )
       keys.push(...chunk.keys)
-      if (keys.length >= chunk.total || chunk.keys.length === 0) return keys
+      if (keys.length >= chunk.total || chunk.keys.length === 0) break
     }
+    if (this.protocol < KEY_PARTS_PROTOCOL) return keys
+    const parts: KeyPart[] = await this.expect('GetKeyParts', 'KeyParts')
+    for (const { key, ...second } of parts) if (keys[key]) keys[key].second = second
+    return keys
   }
 
+  /**
+   * The key shapes, and after them the second rectangles of keys made of
+   * two. Firmware from before those keeps only the first rectangle: the
+   * keys still work, and are drawn plain after a restart of the app.
+   */
   async setLayout(keys: KeyGeometry[]): Promise<void> {
+    const parts = this.protocol < KEY_PARTS_PROTOCOL ? [] : keyParts(keys)
+    if (parts.length > LIMITS.keyParts) throw new KeyboardError(`A keyboard can have at most ${LIMITS.keyParts} keys made of two parts.`)
+    const plain = keys.map(({ x, y, w, h, r }) => ({ x, y, w, h, r }))
     // The first chunk also truncates, so an empty layout needs one request too.
     for (let i = 0; i === 0 || i < keys.length; i += LIMITS.layoutKeysPerChunk) {
-      await this.shared({ SetLayout: { start: i, keys: keys.slice(i, i + LIMITS.layoutKeysPerChunk) } })
+      await this.shared({ SetLayout: { start: i, keys: plain.slice(i, i + LIMITS.layoutKeysPerChunk) } })
     }
+    // Setting the layout dropped them, so only keys that have one need a request.
+    if (parts.length) await this.shared({ SetKeyParts: parts })
   }
 
   async macro(index: number): Promise<MacroStep[]> {

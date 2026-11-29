@@ -24,7 +24,8 @@
     "pack": "electron-builder --publish never"
   },
   "dependencies": {
-    "electron-updater": "6.8.11"
+    "electron-updater": "6.8.11",
+    "koffi": "3.3.8"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -42,6 +42,8 @@ enum Command {
     Usb { id: u32, plugged: bool },
     Key { id: u32, key: usize, pressed: bool },
     Encoder { id: u32, encoder: usize, clockwise: bool },
+    /// Roll a keyboard's trackball by this many sensor counts.
+    Ball { id: u32, x: i32, y: i32 },
     Send { id: u32, report: Vec<u8> },
     /// Let time pass on several keyboards together, a millisecond at a time,
     /// so two halves keep talking. Returns what each one produced.
@@ -129,6 +131,10 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
         }
         Command::Encoder { id, encoder, clockwise } => {
             keyboard(state, id)?.turn_encoder(encoder, clockwise);
+            Ok(Value::Null)
+        }
+        Command::Ball { id, x, y } => {
+            keyboard(state, id)?.move_ball(x, y);
             Ok(Value::Null)
         }
         Command::Send { id, report } => {

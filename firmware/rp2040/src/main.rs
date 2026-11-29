@@ -1,5 +1,5 @@
-//! JMK on the RP2040 and the RP2350: USB keyboard plus the configurator
-//! channel.
+//! JMK on the RP2040 and the RP2350: USB keyboard and mouse, the
+//! configurator channel and a trackball.
 //!
 //! All keyboard behaviour lives in `jmk-device`, and what Embassy ports have
 //! in common in `jmk-embassy`. This file only connects them to the chip:
@@ -14,9 +14,10 @@
 mod lights;
 mod link;
 mod pins;
+mod sensor;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::join4;
+use embassy_futures::join::{join, join4};
 use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::peripherals::{FLASH, USB};
@@ -45,6 +46,7 @@ static STORAGE_BUF: ConstStaticCell<[u8; 16 * 1024]> = ConstStaticCell::new([0; 
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    jmk_embassy::logger::init();
     let p = embassy_rp::init(Default::default());
 
     let hid_queues = HidQueues::new();
@@ -89,7 +91,8 @@ async fn main(_spawner: Spawner) {
     let usb = Usb::new(Driver::new(p.USB, Irqs));
     let cable = link::run(&wiring, &link_queues, p.PIO1);
     let lights = lights::run(p.PIO0, p.DMA_CH0, &wiring);
-    join4(run, usb.run(&hid_queues, &config_queues), cable, lights).await;
+    let trackball = jmk_embassy::pmw33xx::run(&wiring, sensor::Bus::new);
+    join(join4(run, usb.run(&hid_queues, &config_queues), cable, lights), trackball).await;
 }
 
 fn reboot(bootloader: bool) -> ! {

@@ -19,7 +19,7 @@ use jmk_proto::Vec as PinVec;
 const USAGE: &str = "\
 usage: jmk [--device <chip id>] <command>
 
-  devices                       connected keyboards and their chip ids
+  devices                       connected keyboards with chip id, chip, firmware, name
   info                          firmware, chip and usable pins
   show                          current hardware configuration and layer 0
   matrix <rows> <cols> <col2row|row2col|both>
@@ -29,6 +29,7 @@ usage: jmk [--device <chip id>] <command>
   keys <layer> <usages>         set actions from position 0, HID usages in hex: 04,05
   probe <pins> [seconds]        report connections between pins (default 10 s)
   watch [seconds]               report key positions as they change (default 10 s)
+  log [seconds]                 the firmware's log, kept messages first (until Ctrl-C)
   save                          write the configuration to flash
   factory-reset                 erase the saved configuration
   reboot                        restart the firmware
@@ -141,6 +142,16 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             keyboard.print_events(seconds(rest)?);
             keyboard.ok(Request::WatchKeys(false))
         }
+        ["log", rest @ ..] => {
+            let duration = match rest {
+                [] => None,
+                _ => Some(seconds(rest)?),
+            };
+            let mut keyboard = open()?;
+            keyboard.ok(Request::WatchLog(true))?;
+            keyboard.print_log(duration);
+            keyboard.ok(Request::WatchLog(false))
+        }
         ["save"] => open()?.ok(Request::Save),
         ["factory-reset"] => open()?.ok(Request::FactoryReset),
         ["reboot"] => open()?.ok(Request::Reboot { bootloader: false }),
@@ -233,6 +244,16 @@ impl Keyboard {
         }
     }
 
+    /// The name given to the keyboard in the app, if it has one. Firmware
+    /// that answers something else gets no name rather than an error: only
+    /// `GetInfo` keeps its place in the protocol for ever.
+    fn name(&mut self) -> Option<String> {
+        match self.request(Request::GetMeta) {
+            Ok(Response::Meta(meta)) if !meta.name.is_empty() => Some(meta.name.to_string()),
+            _ => None,
+        }
+    }
+
     fn hardware(&mut self) -> Result<HardwareConfig> {
         match self.request(Request::GetHardware)? {
             Response::Hardware(hardware) => Ok(hardware),
@@ -253,15 +274,41 @@ impl Keyboard {
             }
         }
     }
+
+    /// Print log messages for this long, or until the program is stopped.
+    fn print_log(&mut self, duration: Option<Duration>) {
+        let deadline = duration.map(|d| Instant::now() + d);
+        let mut next = None;
+        loop {
+            let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
+            let message = match self.messages.recv_timeout(wait) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) if deadline.is_none() => continue,
+                Err(_) => return,
+            };
+            let DeviceMessage::Event(Event::Log { seq, level, text }) = message else { continue };
+            if let Some(expected) = next {
+                if seq > expected {
+                    println!("({} messages lost)", seq - expected);
+                }
+            } else if seq > 0 {
+                println!("({seq} older messages no longer kept)");
+            }
+            next = Some(seq + 1);
+            println!("{seq:>5} {:<5} {text}", format!("{level:?}").to_lowercase());
+        }
+    }
 }
 
 fn print_event(event: &Event) {
     match event {
+        Event::Log { level, text, .. } => println!("log {level:?}: {text}"),
         Event::Key { pos, pressed } => println!("key {pos} {}", if *pressed { "down" } else { "up" }),
         Event::Probe(contacts) => println!("contacts: {contacts:?}"),
         Event::Resolved { pos, layer } => println!("key {pos} used layer {layer}"),
         Event::Layers(layers) => println!("active layers: {layers:#b}"),
         Event::Peer(bytes) => println!("message from the other half, {} bytes", bytes.len()),
+        Event::Scroll { x, y } => println!("scroll {x},{y}"),
     }
 }
 
@@ -314,10 +361,13 @@ fn select(device: Option<&str>) -> Result<Found> {
 
 fn devices() {
     for keyboard in keyboards() {
-        match Keyboard::open(&keyboard.hidraw).and_then(|mut k| k.info()) {
-            Ok(info) => {
+        let found = Keyboard::open(&keyboard.hidraw).and_then(|mut k| Ok((k.info()?, k.name())));
+        match found {
+            Ok((info, name)) => {
                 let (major, minor, patch) = info.firmware;
-                println!("{}  {:?}, firmware {major}.{minor}.{patch}", chip_id(&info), info.mcu);
+                // Save the user supplied name for last, because it's the least consistent width
+                let name = name.map(|name| format!(", {name:?}")).unwrap_or_default();
+                println!("{}  {:?}, firmware {major}.{minor}.{patch}{name}", chip_id(&info), info.mcu);
             }
             Err(error) => println!("{}: {error}", keyboard.hidraw.display()),
         }

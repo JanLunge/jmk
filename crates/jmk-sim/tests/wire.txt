@@ -1,7 +1,7 @@
-enum Request: GetInfo Reboot GetHardware SetHardware GetLayerCount SetLayerCount GetActions SetActions GetHoldTapProfiles SetHoldTapProfile GetCombos SetCombos GetMacro SetMacro GetMeta SetMeta GetLayout SetLayout GetSplitStatus Save FactoryReset WatchKeys StartProbe StopProbe HoldLow GetLighting SetLighting IdentifyLed GetLayerColors SetLayerColors GetMacroName SetMacroName GetLetterRows SetLetterRows ResolveSplit SplitAgreed GetMoreWiring SetMoreWiring GetComboOptions SetComboOptions GetDoubles SetDoubles GetIndicators SetIndicators GetLayersWith SetLayersWith GetScan SetScan Peer GetPower GetBattery SetPower
-enum Response: Ok Error Info Hardware LayerCount Actions HoldTapProfiles Combos Macro Meta Layout SplitStatus Lighting LayerColors MacroName LetterRows MoreWiring ComboOptions Doubles Indicators LayersWith Scan Power Battery
+enum Request: GetInfo Reboot GetHardware SetHardware GetLayerCount SetLayerCount GetActions SetActions GetHoldTapProfiles SetHoldTapProfile GetCombos SetCombos GetMacro SetMacro GetMeta SetMeta GetLayout SetLayout GetSplitStatus Save FactoryReset WatchKeys StartProbe StopProbe HoldLow GetLighting SetLighting IdentifyLed GetLayerColors SetLayerColors GetMacroName SetMacroName GetLetterRows SetLetterRows ResolveSplit SplitAgreed GetMoreWiring SetMoreWiring GetComboOptions SetComboOptions GetDoubles SetDoubles GetIndicators SetIndicators GetLayersWith SetLayersWith GetScan SetScan Peer GetPointing SetPointing HostScroll GetKeyParts SetKeyParts WatchLog GetPower GetBattery SetPower
+enum Response: Ok Error Info Hardware LayerCount Actions HoldTapProfiles Combos Macro Meta Layout SplitStatus Lighting LayerColors MacroName LetterRows MoreWiring ComboOptions Doubles Indicators LayersWith Scan Pointing KeyParts Power Battery
 enum Error: Malformed OutOfRange UnusablePin ReservedPin DuplicatePin TooManyKeys Full Unsupported Storage NotConnected
-enum Event: Key Probe Resolved Layers Peer
+enum Event: Key Probe Resolved Layers Peer Scroll Log
 enum DeviceMessage: Response Event
 struct Info: protocol firmware mcu usable_pins max_keys max_layers uid
 enum Mcu: Rp2040 Rp2350 Nrf52840 Simulated
@@ -20,11 +20,12 @@ struct Led: key x y
 enum ColorOrder: Grb Rgb
 enum Effect: Off Solid Breathing Rainbow Reactive
 struct KeyGeometry: x y w h r
+struct KeyPart: key x y w h
 struct Meta: name controller
 struct PowerConfig: battery sleep_after_min
 enum Battery: None Vddh Divider
 enum Action: Transparent Basic HoldTap
-enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom Wireless
+enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom MouseButtons MouseMove MouseWheel Pointing Wireless
 enum Wireless: Profile NextProfile PreviousProfile ForgetProfile PreferUsb PreferBluetooth ToggleOutput
 struct HoldTapProfile: flavor tapping_term_ms require_prior_idle_ms
 enum HoldTapFlavor: TapPreferred Balanced HoldPreferred
