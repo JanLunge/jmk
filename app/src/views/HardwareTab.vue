@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
+import TrackballCard from '../components/TrackballCard.vue'
 import { attempt, toast } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
@@ -254,6 +255,8 @@ async function updateFirmware() {
           on the wrong row; the Svalboard's own firmware waits 90 µs.
         </p>
       </div>
+
+      <TrackballCard :session="session" />
 
       <div v-if="hardware.matrix !== 'None'" class="card col">
         <h2>A key is missing</h2>

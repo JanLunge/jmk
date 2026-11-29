@@ -7,7 +7,7 @@
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use jmk_core::{Combo, ComboOptions};
-use jmk_proto::{Doubles, HardwareConfig, Indicators, LayersWith, LightingConfig, ScanConfig, MAX_COMBOS, MAX_KEYS};
+use jmk_proto::{Doubles, HardwareConfig, Indicators, LayersWith, LightingConfig, PointingConfig, ScanConfig, MAX_COMBOS, MAX_KEYS};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::config::Config;
@@ -137,6 +137,7 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     put(buf, &mut used, &config.indicators)?;
     put(buf, &mut used, &config.layers_with)?;
     put(buf, &mut used, &config.scan)?;
+    put(buf, &mut used, &config.pointing)?;
     Some(used)
 }
 
@@ -169,8 +170,9 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     config.letter_rows = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     config.more_wiring = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     let combos: Vec<Combo, MAX_COMBOS> = combos;
-    let (combo_options, doubles, indicators, layers_with, scan) =
+    let (combo_options, doubles, indicators, layers_with, scan, pointing) =
         newest(bytes, combos.len()).or_else(|| from_0_5_2(bytes, combos.len())).or_else(|| from_0_5_0(bytes))?;
+    config.pointing = pointing;
     config.combo_options = combo_options;
     config.doubles = doubles;
     config.indicators = indicators;
@@ -183,7 +185,7 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     Some(())
 }
 
-type Newest = (Vec<ComboOptions, MAX_COMBOS>, Doubles, Indicators, LayersWith, ScanConfig);
+type Newest = (Vec<ComboOptions, MAX_COMBOS>, Doubles, Indicators, LayersWith, ScanConfig, PointingConfig);
 
 fn take<T: DeserializeOwned>(bytes: &mut &[u8]) -> Option<T> {
     let (value, rest) = postcard::take_from_bytes(bytes).ok()?;
@@ -198,10 +200,15 @@ fn scan_fits(scan: &ScanConfig) -> bool {
     ascending && fits && scan.settle_us <= ScanConfig::MAX_SETTLE_US
 }
 
+/// Whether the firmware would accept these trackball settings over USB.
+pub(crate) fn pointing_fits(pointing: &PointingConfig) -> bool {
+    (50..=16_000).contains(&pointing.cpi) && pointing.scroll_counts > 0
+}
+
 /// What a save holds after the extra wiring: the combo options and doubles,
 /// which firmware 0.4.0 wrote together, then the indicator lights, the
-/// layers that are on with others, and the scan settings. A save may end
-/// before any of these.
+/// layers that are on with others, the scan settings and the trackball. A
+/// save may end before any of these.
 fn newest(mut bytes: &[u8], combos: usize) -> Option<Newest> {
     let mut found = Newest::default();
     if !bytes.is_empty() {
@@ -217,7 +224,10 @@ fn newest(mut bytes: &[u8], combos: usize) -> Option<Newest> {
     if !bytes.is_empty() {
         found.4 = take(&mut bytes)?;
     }
-    (found.0.len() <= combos && scan_fits(&found.4)).then_some(found)
+    if !bytes.is_empty() {
+        found.5 = take(&mut bytes)?;
+    }
+    (found.0.len() <= combos && scan_fits(&found.4) && pointing_fits(&found.5)).then_some(found)
 }
 
 /// Firmware 0.5.1 and 0.5.2, which only went onto boards used for
@@ -239,7 +249,7 @@ fn from_0_5_2(mut bytes: &[u8], combos: usize) -> Option<Newest> {
 /// board that has a combo: that one loses the inverted key too.
 fn from_0_5_0(mut bytes: &[u8]) -> Option<Newest> {
     let scan: ScanConfig = take(&mut bytes)?;
-    (bytes.is_empty() && scan_fits(&scan)).then(|| (Vec::new(), Vec::new(), Indicators::default(), LayersWith::default(), scan))
+    (bytes.is_empty() && scan_fits(&scan)).then(|| (Vec::new(), Vec::new(), Indicators::default(), LayersWith::default(), scan, PointingConfig::NONE))
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -275,8 +285,10 @@ mod tests {
         let mut plain = sample();
         plain.scan = ScanConfig::default();
         // Without options, doubles, indicator lights, layers on with others
-        // and scan settings the save ends in 0, 0; 0, 0, 0; eight 0 and 0, 0, 0.
-        let head = encode(&plain, buf).unwrap() - 16;
+        // and scan settings the save ends in 0, 0; 0, 0, 0; eight 0 and 0, 0, 0,
+        // and then the trackball, which 0.5.0 did not write.
+        let pointing = postcard::to_slice(&plain.pointing, &mut [0u8; 32]).unwrap().len();
+        let head = encode(&plain, buf).unwrap() - 16 - pointing;
         head + postcard::to_slice(&config.scan, &mut buf[head..]).unwrap().len()
     }
 
@@ -310,9 +322,36 @@ mod tests {
         // 0.4.0 stopped after the doubles: before the indicator lights
         // (0, 0, 0), the layers on with others (eight 0) and the scan settings.
         let scan = postcard::to_slice(&config.scan, &mut [0u8; 64]).unwrap().len();
+        let pointing = postcard::to_slice(&config.pointing, &mut [0u8; 32]).unwrap().len();
         let mut loaded = Box::new(Config::new());
-        assert!(decode(&buf[..len - scan - 11], &mut loaded).is_some());
+        assert!(decode(&buf[..len - pointing - scan - 11], &mut loaded).is_some());
         assert_eq!((&loaded.combo_options, &loaded.doubles), (&config.combo_options, &config.doubles));
         assert_eq!(loaded.scan, ScanConfig::default());
+    }
+
+    #[test]
+    fn the_trackball_is_kept_and_a_save_from_before_it_has_none() {
+        let mut buf = std::vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        config.pointing = PointingConfig {
+            sensor: Some(jmk_proto::SensorWiring { sck: 26, mosi: 27, miso: 24, cs: 25 }),
+            cpi: 1200,
+            swap_xy: true,
+            invert_x: false,
+            invert_y: true,
+            scroll: true,
+            scroll_counts: 30,
+        };
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert_eq!(loaded.pointing, config.pointing);
+        assert_eq!(loaded.scan, config.scan);
+
+        // Firmware 0.6.0 ended with the scan settings.
+        let pointing = postcard::to_slice(&config.pointing, &mut [0u8; 32]).unwrap().len();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len - pointing], &mut loaded).is_some());
+        assert_eq!((&loaded.pointing, &loaded.scan), (&PointingConfig::NONE, &config.scan));
     }
 }

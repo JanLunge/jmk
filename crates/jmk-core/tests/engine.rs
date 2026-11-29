@@ -605,10 +605,10 @@ fn mouse_keys_are_held_state_not_reports() {
     rig.press(2, 2);
     rig.press(3, 3);
     let (moving, wheel) = (Direction::Up.bit(), Direction::Down.bit());
-    assert_eq!(rig.engine.mouse_keys(), MouseKeys { buttons: 3, moving, wheel });
+    assert_eq!(rig.engine.mouse_keys(), MouseKeys { buttons: 3, moving, wheel, pointing: 0 });
     rig.release(0, 4);
     rig.release(2, 5);
-    assert_eq!(rig.engine.mouse_keys(), MouseKeys { buttons: 2, moving: 0, wheel });
+    assert_eq!(rig.engine.mouse_keys(), MouseKeys { buttons: 2, moving: 0, wheel, pointing: 0 });
     // The engine sends no keyboard report for them; the cursor stage reads them.
     assert!(rig.out().is_empty());
 }

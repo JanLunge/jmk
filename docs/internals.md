@@ -129,6 +129,43 @@ RP2354A), and the image the app carries is that one. `--no-default-features
 cable with a single data wire is limited to GPIO 0 to 31, and the app does
 not know that yet, nor does it carry that image.
 
+## Trackballs
+
+A board's trackball is a PixArt PMW3360 or PMW3389 on four pins of its own,
+set with `Request::SetPointing` and saved after the scan settings (older saves
+end before it and have none). The RP2040 port drives the sensor's SPI by hand
+(`firmware/rp2040/src/sensor.rs`), as the SPI blocks only reach fixed pins;
+the driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
+Embassy port. It wakes the sensor, tells the models apart by their product
+ID, sets the sensitivity and reads a motion burst once a millisecond. A burst
+that moves further than a hand could in the time since the last one is a
+misread and dropped: one bad byte otherwise becomes a leap, often the wrong
+way. No firmware is uploaded into the sensor ("SROM"); QMK does without it too.
+
+The movement goes to the cursor stage (`crates/jmk-device/src/cursor.rs`),
+which also runs the mouse keys. On the half that types it moves the pointer or
+turns the wheel, as that ball's own half is set up; the other half sends its
+ball's movement over the cable (link message `TYPE_MOTION`), every
+millisecond on a cable with two wires and added up over 8 ms on a cable of
+one. The roles swap with a key; another key makes every ball scroll while
+held, one slows the pointer to a quarter, two step its speed between a
+quarter and four times, and one switches scrolling between keeping to one
+axis (the one the ball first moves along, until it rests for 300 ms) and
+free. The swap, the axis and the speed are not saved.
+
+Scrolling is in whole notches, one per `scroll_counts` of sensor movement.
+The USB mouse also offers a Resolution Multiplier per wheel
+(`MOUSE_FINE_WHEEL_DESCRIPTOR` in `crates/jmk-embassy/src/usb.rs`): Windows and
+Linux set it, and then get 1/120 of a notch per step for smooth scrolling.
+macOS does not, and keeps getting notches. Bluetooth keeps the plain mouse.
+
+A cable with two wires now runs on any RP pin pair: on a UART where one
+reaches those pins, and on PIO1 otherwise, both at 1 Mbaud, so either end
+may use either. The PIO's input holds 8 bytes, 80 µs at that speed, which a
+busy pass of the main loop outlasts: DMA channel 1 moves every byte into a
+ring the moment it arrives. The Svalboard sends on GP0 from the left half
+and on GP1 from the right, as its own firmware does.
+
 ## Protocol stability
 
 `Request::GetInfo` and `Request::Reboot` keep their wire positions for ever,

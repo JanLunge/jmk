@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Writes svalboard.jmk.json: the Svalboard (V2b PFET controller board) as a JMK keyboard file.
+"""Writes svalboard.jmk.json: the Svalboard (V2b PFET and "lightly" controller boards) as a JMK keyboard file.
 
 Wiring and key order follow the Svalboard's own firmware (github.com/svalboard/vial-qmk,
-keyboards/svalboard: info.json, config.h, matrix.c and keymaps/vial/keymap.c).
+keyboards/svalboard: info.json, config.h, matrix.c and keymaps/vial/keymap.c), the trackballs
+its trackball/ folder (a PMW3389 on each half; the left one scrolls, the right one points).
+A Svalboard without trackballs works with the file as well: POG shows the ball as not found,
+and it can be switched off on the Hardware tab.
 """
 import json, pathlib
 
@@ -129,10 +132,23 @@ def hardware(half):
         'reserved_pins': [],
         'debounce_ms': 5,
         'encoders': [],
-        # The split cable runs straight through, GP0 to GP0 and GP1 to GP1: the stock firmware
-        # sends on GP0 from the left and on GP1 from the right. GP1 has no UART transmitter,
-        # so the halves take turns on the GP0 wire.
-        'split': {'Half': {'link': {'Wire': {'pin': 0}}, 'offset': half * PER_HALF}},
+        # The split cable runs straight through, GP0 to GP0 and GP1 to GP1. As in the stock
+        # firmware the left half sends on GP0 and the right one on GP1, each on a wire of its
+        # own: the right half's sender runs on the PIO, as GP1 has no UART transmitter.
+        'split': {'Half': {'link': {'Uart': {'tx': half, 'rx': 1 - half}}, 'offset': half * PER_HALF}},
+    }
+
+def trackball(half):
+    """The ball on the flat cable's connector: SPI on GP26/27/24 with chip select on GP25.
+    The sensor sits turned, so its axes are swapped; the left ball scrolls."""
+    return {
+        'sensor': {'sck': 26, 'mosi': 27, 'miso': 24, 'cs': 25},
+        'cpi': 800 if half == 0 else 1200,
+        'swap_xy': True,
+        'invert_x': False,
+        'invert_y': False,
+        'scroll': half == 0,
+        'scroll_counts': 200,
     }
 
 definition = {
@@ -140,7 +156,7 @@ definition = {
     'name': 'Svalboard',
     'controller': 'generic',
     'mcu': 'Rp2040',
-    'halves': [{'hardware': hardware(0)}, {'hardware': hardware(1)}],
+    'halves': [{'hardware': hardware(0), 'pointing': trackball(0)}, {'hardware': hardware(1), 'pointing': trackball(1)}],
     'layout': layout,
     'keymap': {
         'layers': layers,

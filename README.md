@@ -36,7 +36,8 @@ What has actually run on hardware:
 | RP2040 (Pi Pico and friends) | Runs on my own boards. This is the one to use. |
 | RP2350 (Pi Pico 2 and friends) | Compiles, from the same code as the RP2040. Has not run on a board yet. |
 | nRF52840 (nice!nano and friends) | Compiles. will wireup my first bluetooth board soon with it (wireless is not supported yet). |
-| Split keyboards over a cable | Works both with 2 pin and 1pin serial connections |
+| Split keyboards over a cable | Works both with 2 pin and 1pin serial connections; two wires run on any RP2040 pins at 1 Mbaud |
+| Trackballs (PMW3360/PMW3389) | Both halves of a Svalboard, one pointing, one scrolling |
 | widirng types | Direct pin, matrix, duplex matrix and rotary encoders work |
 | RGB lights (WS2812) | RP2040 only (RP2350: built in, not tried). |
 
@@ -57,6 +58,10 @@ What has actually run on hardware:
 - firmware update from the app in one click, no reset button, both halves of a split
 - the half of a split without a USB cable is set up through the other half
   and the cable between them
+- trackballs (PixArt PMW3360 and PMW3389) on either half of a split: each one
+  points or scrolls, with keys to swap them, scroll while held, keep scrolling
+  to one axis or let it go free, and slow down or speed up the pointer;
+  high-resolution scrolling where the computer supports it (Windows, Linux)
 - virtual keyboards that run the real firmware logic, so you can try all of
   it without hardware
 

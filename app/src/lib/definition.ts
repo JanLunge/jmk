@@ -1,6 +1,6 @@
 // A keyboard written down as a file: what "Save as file" produces. Applying one to a keyboard configures it completely.
 
-import type { Action, Combo, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin } from './protocol'
+import type { Action, Combo, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, PointingConfig } from './protocol'
 
 export const DEFINITION_SCHEMA = 1
 
@@ -22,8 +22,11 @@ export interface Definition {
   name: string
   controller: string
   mcu: Mcu
-  /** One entry for a keyboard in one piece; central half first for a split. */
-  halves: { hardware: HardwareConfig }[]
+  /**
+   * One entry for a keyboard in one piece; central half first for a split.
+   * `pointing` is that half's trackball, if it has one.
+   */
+  halves: { hardware: HardwareConfig; pointing?: PointingConfig }[]
   /** One shape per key position, across both halves. */
   layout: KeyGeometry[]
   keymap: Keymap

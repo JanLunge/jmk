@@ -4,7 +4,8 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use embassy_futures::join::join;
-use embassy_usb::class::hid::{Config as HidConfig, HidBootProtocol, HidReaderWriter, HidSubclass, HidWriter, State};
+use embassy_usb::class::hid::{Config as HidConfig, HidBootProtocol, HidReaderWriter, HidSubclass, HidWriter, ReportId, RequestHandler, State};
+use embassy_usb::control::OutResponse;
 use embassy_usb::driver::Driver;
 use embassy_usb::{Builder, Config, Handler, UsbDevice};
 use jmk_proto::frame::REPORT_SIZE;
@@ -95,6 +96,90 @@ const MOUSE_DESCRIPTOR: &[u8] = &[
     0xC0, //   End Collection (Physical)
     0xC0, // End Collection (Application)
 ];
+/// The mouse as USB presents it: [`MOUSE_DESCRIPTOR`] with high-resolution
+/// scrolling. Each wheel sits in a logical collection with a Resolution
+/// Multiplier, a two-bit feature the computer sets to 1 if it understands
+/// it: from then on a wheel step is 1/120 of a notch, and a trackball
+/// scrolls smoothly. Windows and Linux do this; a computer that does not
+/// (macOS) leaves it at 0 and gets whole notches. See Microsoft's "Enhanced
+/// Wheel Support in Windows" and HID Usage Tables §4.3 (Resolution
+/// Multiplier). The input report is the same as without; the feature
+/// report is one byte: vertical in bits 0-1, horizontal in bits 2-3.
+const MOUSE_FINE_WHEEL_DESCRIPTOR: &[u8] = &[
+    0x05, 0x01, // Usage Page (Generic Desktop)
+    0x09, 0x02, // Usage (Mouse)
+    0xA1, 0x01, // Collection (Application)
+    0x09, 0x01, //   Usage (Pointer)
+    0xA1, 0x00, //   Collection (Physical)
+    //
+    // Byte 0: buttons 1 to 5, then 3 bits of padding; as in MOUSE_DESCRIPTOR.
+    0x05, 0x09, //     Usage Page (Button)
+    0x19, 0x01, //     Usage Minimum (Button 1)
+    0x29, 0x05, //     Usage Maximum (Button 5)
+    0x15, 0x00, //     Logical Minimum (0)
+    0x25, 0x01, //     Logical Maximum (1)
+    0x95, 0x05, //     Report Count (5)
+    0x75, 0x01, //     Report Size (1 bit)
+    0x81, 0x02, //     Input (Data, Variable, Absolute)
+    0x95, 0x01, //     Report Count (1)
+    0x75, 0x03, //     Report Size (3 bits)
+    0x81, 0x01, //     Input (Constant): padding
+    //
+    // Bytes 1 to 4: X, then Y, 16 bits each.
+    0x05, 0x01, //     Usage Page (Generic Desktop)
+    0x09, 0x30, //     Usage (X)
+    0x09, 0x31, //     Usage (Y)
+    0x16, 0x01, 0x80, //     Logical Minimum (-32767)
+    0x26, 0xFF, 0x7F, //     Logical Maximum (32767)
+    0x75, 0x10, //     Report Size (16 bits)
+    0x95, 0x02, //     Report Count (2)
+    0x81, 0x06, //     Input (Data, Variable, Relative)
+    //
+    // Byte 5: the wheel, with its multiplier.
+    0xA1, 0x02, //     Collection (Logical)
+    0x09, 0x48, //       Usage (Resolution Multiplier)
+    0x15, 0x00, //       Logical Minimum (0)
+    0x25, 0x01, //       Logical Maximum (1)
+    0x35, 0x01, //       Physical Minimum (1)
+    0x45, 0x78, //       Physical Maximum (120)
+    0x75, 0x02, //       Report Size (2 bits)
+    0x95, 0x01, //       Report Count (1)
+    0xB1, 0x02, //       Feature (Data, Variable, Absolute)
+    0x35, 0x00, //       Physical Minimum (0): back to none for what follows
+    0x45, 0x00, //       Physical Maximum (0)
+    0x09, 0x38, //       Usage (Wheel)
+    0x15, 0x81, //       Logical Minimum (-127)
+    0x25, 0x7F, //       Logical Maximum (127)
+    0x75, 0x08, //       Report Size (8 bits)
+    0x81, 0x06, //       Input (Data, Variable, Relative)
+    0xC0, //     End Collection (Logical)
+    //
+    // Byte 6: horizontal scrolling, with its multiplier.
+    0xA1, 0x02, //     Collection (Logical)
+    0x09, 0x48, //       Usage (Resolution Multiplier)
+    0x15, 0x00, //       Logical Minimum (0)
+    0x25, 0x01, //       Logical Maximum (1)
+    0x35, 0x01, //       Physical Minimum (1)
+    0x45, 0x78, //       Physical Maximum (120)
+    0x75, 0x02, //       Report Size (2 bits)
+    0xB1, 0x02, //       Feature (Data, Variable, Absolute)
+    0x35, 0x00, //       Physical Minimum (0)
+    0x45, 0x00, //       Physical Maximum (0)
+    0x05, 0x0C, //       Usage Page (Consumer)
+    0x0A, 0x38, 0x02, //       Usage (AC Pan, 0x0238)
+    0x15, 0x81, //       Logical Minimum (-127)
+    0x25, 0x7F, //       Logical Maximum (127)
+    0x75, 0x08, //       Report Size (8 bits)
+    0x81, 0x06, //       Input (Data, Variable, Relative)
+    0xC0, //     End Collection (Logical)
+    //
+    // The feature byte's other four bits.
+    0x75, 0x04, //     Report Size (4 bits)
+    0xB1, 0x01, //     Feature (Constant): padding
+    //
+    0xC0, //   End Collection (Physical)
+    0xC0, // End Collection (Application)
+];
 /// Bytes in a mouse report, see [`jmk_core::MouseReport::bytes`].
 const MOUSE_REPORT_SIZE: usize = 7;
 
@@ -181,6 +266,41 @@ pub fn locks() -> u8 {
     LOCKS.load(Ordering::Relaxed)
 }
 
+/// The mouse's feature byte as the computer last set it.
+static FINE_WHEEL: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the computer reads the wheel, and the horizontal wheel, in steps
+/// of 1/120 of a notch: see [`MOUSE_FINE_WHEEL_DESCRIPTOR`].
+pub fn fine_wheel() -> (bool, bool) {
+    let set = FINE_WHEEL.load(Ordering::Relaxed);
+    (set & 0b11 != 0, set & 0b1100 != 0)
+}
+
+/// Answers the computer about the mouse's feature byte.
+struct MouseFeature;
+
+impl RequestHandler for MouseFeature {
+    fn get_report(&mut self, id: ReportId, buf: &mut [u8]) -> Option<usize> {
+        match (id, buf.first_mut()) {
+            (ReportId::Feature(_), Some(byte)) => {
+                *byte = FINE_WHEEL.load(Ordering::Relaxed);
+                Some(1)
+            }
+            _ => None,
+        }
+    }
+
+    fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
+        match (id, data.first()) {
+            (ReportId::Feature(_), Some(byte)) => {
+                FINE_WHEEL.store(byte & 0b1111, Ordering::Relaxed);
+                OutResponse::Accepted
+            }
+            _ => OutResponse::Rejected,
+        }
+    }
+}
+
 struct BusState;
 
 impl Handler for BusState {
@@ -188,12 +308,15 @@ impl Handler for BusState {
         if !enabled {
             // The cable was pulled.
             CONFIGURED.store(false, Ordering::Relaxed);
+            FINE_WHEEL.store(0, Ordering::Relaxed);
         }
     }
 
     fn reset(&mut self) {
         CONFIGURED.store(false, Ordering::Relaxed);
         SUSPENDED.store(false, Ordering::Relaxed);
+        // The next computer has to ask for fine steps again.
+        FINE_WHEEL.store(0, Ordering::Relaxed);
     }
 
     fn suspended(&mut self, suspended: bool) {
@@ -228,6 +351,7 @@ impl<D: Driver<'static>> Usb<D> {
         static CONSUMER_STATE: StaticCell<State> = StaticCell::new();
         static CONFIG_STATE: StaticCell<State> = StaticCell::new();
         static MOUSE_STATE: StaticCell<State> = StaticCell::new();
+        static MOUSE_FEATURE: StaticCell<MouseFeature> = StaticCell::new();
         static BUS_STATE: StaticCell<BusState> = StaticCell::new();
 
         let mut config = Config::new(VID, PID);
@@ -292,8 +416,8 @@ impl<D: Driver<'static>> Usb<D> {
             &mut builder,
             MOUSE_STATE.init(State::new()),
             HidConfig {
-                report_descriptor: MOUSE_DESCRIPTOR,
-                request_handler: None,
+                report_descriptor: MOUSE_FINE_WHEEL_DESCRIPTOR,
+                request_handler: Some(MOUSE_FEATURE.init(MouseFeature)),
                 poll_ms: 1,
                 max_packet_size: 8,
                 hid_subclass: HidSubclass::No,
@@ -405,5 +529,50 @@ mod tests {
             // The ID must come directly after the collection opens.
             assert_eq!(descriptor[COLLECTION_HEADER - 2..COLLECTION_HEADER], [0xA1, 0x01]);
         }
+    }
+
+    /// Bits of input and feature reports a descriptor describes, by adding
+    /// up Report Size times Report Count at each Input and Feature item.
+    fn report_bits(descriptor: &[u8]) -> (u32, u32) {
+        let (mut size, mut count, mut input, mut feature) = (0u32, 0u32, 0, 0);
+        let mut at = 0;
+        while at < descriptor.len() {
+            let prefix = descriptor[at];
+            let len = [0, 1, 2, 4][(prefix & 0b11) as usize];
+            let data = descriptor[at + 1..at + 1 + len].iter().rev().fold(0u32, |sum, byte| sum << 8 | *byte as u32);
+            match prefix & 0b1111_1100 {
+                0x74 => size = data,
+                0x94 => count = data,
+                0x80 => input += size * count,
+                0xB0 => feature += size * count,
+                _ => {}
+            }
+            at += 1 + len;
+        }
+        (input, feature)
+    }
+
+    #[test]
+    fn the_mouse_reports_the_same_bytes_with_and_without_fine_wheels() {
+        assert_eq!(report_bits(MOUSE_DESCRIPTOR), (8 * MOUSE_REPORT_SIZE as u32, 0));
+        assert_eq!(report_bits(MOUSE_FINE_WHEEL_DESCRIPTOR), (8 * MOUSE_REPORT_SIZE as u32, 8));
+        // Collections are closed as often as opened.
+        let opened = MOUSE_FINE_WHEEL_DESCRIPTOR.windows(2).filter(|item| item[0] == 0xA1).count();
+        let closed = MOUSE_FINE_WHEEL_DESCRIPTOR.iter().filter(|byte| **byte == 0xC0).count();
+        assert_eq!(opened, closed);
+    }
+
+    #[test]
+    fn the_computer_sets_fine_wheels_with_the_feature_byte() {
+        let mut feature = MouseFeature;
+        assert_eq!(feature.set_report(ReportId::Feature(0), &[0b0101]), OutResponse::Accepted);
+        assert_eq!(fine_wheel(), (true, true));
+        let mut buf = [0u8; 8];
+        assert_eq!(feature.get_report(ReportId::Feature(0), &mut buf), Some(1));
+        assert_eq!(buf[0], 0b0101);
+        assert_eq!(feature.set_report(ReportId::Feature(0), &[0b0001]), OutResponse::Accepted);
+        assert_eq!(fine_wheel(), (true, false));
+        assert_eq!(feature.set_report(ReportId::Out(0), &[1]), OutResponse::Rejected);
+        FINE_WHEEL.store(0, Ordering::Relaxed);
     }
 }

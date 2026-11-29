@@ -23,8 +23,16 @@ export type Basic =
   | { MouseMove: Direction }
   /** Turns the wheel while held. */
   | { MouseWheel: Direction }
+  /** Changes what the trackballs do. */
+  | { Pointing: PointingKey }
 
 export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
+/**
+ * Trackball keys: swap the balls' roles, scroll with every ball while held,
+ * slow the pointer while held, switch scrolling between one axis and free,
+ * and step the pointer faster or slower.
+ */
+export type PointingKey = 'SwapRoles' | 'Scroll' | 'Slow' | 'AxisLock' | 'Faster' | 'Slower'
 
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
 
@@ -208,6 +216,33 @@ export interface SplitStatus {
  */
 export type SplitSync = 'Unknown' | 'Same' | 'Behind' | 'Ahead' | 'Conflict'
 
+/** The four pins of a trackball's sensor. */
+export interface SensorWiring {
+  sck: Pin
+  mosi: Pin
+  miso: Pin
+  cs: Pin
+}
+export type SensorModel = 'Pmw3360' | 'Pmw3389'
+/** A trackball on one board (one half of a split). */
+export interface PointingConfig {
+  /** null for a board without one. */
+  sensor: SensorWiring | null
+  cpi: number
+  swap_xy: boolean
+  invert_x: boolean
+  invert_y: boolean
+  /** The ball turns the wheel instead of moving the pointer. */
+  scroll: boolean
+  /** Sensor counts per step of the wheel. */
+  scroll_counts: number
+}
+export interface PointingStatus {
+  config: PointingConfig
+  /** null while no sensor answers on the configured pins. */
+  found: SensorModel | null
+}
+
 export type Contact = { Ground: Pin } | { Supply: Pin } | { Link: { driven: Pin; sensed: Pin } }
 
 export type Request =
@@ -265,6 +300,8 @@ export type Request =
   | { SetScan: ScanConfig }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
+  | 'GetPointing'
+  | { SetPointing: PointingConfig }
 
 export type DeviceError =
   | 'Malformed'
@@ -301,6 +338,7 @@ export type Response =
   | { Indicators: Indicators }
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
+  | { Pointing: PointingStatus }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

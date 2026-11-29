@@ -52,7 +52,7 @@ import { ALPHAS, letterActions, rowLayout, splitRows } from '../lib/starter'
 import LetterRows from '../components/LetterRows.vue'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../lib/protocol'
 import { LIMITS } from '../lib/protocol'
-import { applyDefinition, canKeepLetterRows, canShareWire, linkFor, isConfigured, knobSpot, linkPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../lib/session'
+import { applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, linkFor, isConfigured, knobSpot, linkPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
 
@@ -194,6 +194,7 @@ async function findCable(quiet = false) {
     const choice = chooseLink(wires, info.mcu, candidate.info.mcu, (half, pin) =>
       half === 'a' ? `${pinLabel(board.value, pin)} on this board` : `${pinLabel(boardOf(candidate), pin)} on the other board`,
       canShareWire(props.session) && canShareWire(candidate),
+      canLinkAnyPins(props.session) && canLinkAnyPins(candidate),
     )
     if (choice.ok) {
       props.session.cable = choice.a
