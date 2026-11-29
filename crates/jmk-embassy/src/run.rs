@@ -43,9 +43,12 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut assembler = Assembler::new();
     let mut reboot_at: Option<(Instant, bool)> = None;
+    let sensor = |device: &Device<'_, P, F>| device.pointing().sensor.map(|pins| (pins, device.pointing().cpi));
     wiring.set_link(device.hardware().split.link());
     wiring.set_light(device.lighting().pin);
+    wiring.set_sensor(sensor(device));
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
+    let mut sensed = sensor(device);
     loop {
         feed_watchdog();
         // If a pass overruns its millisecond the ticker is ready again at
@@ -59,6 +62,9 @@ pub async fn run<P: Pins, F: NorFlash>(
                 let now = Instant::now();
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
+                let (x, y) = wiring.take_motion();
+                device.add_motion(x, y);
+                device.set_sensor(wiring.found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
@@ -90,6 +96,10 @@ pub async fn run<P: Pins, F: NorFlash>(
             // pause. One of them may be wired to a key now.
             yield_now().await;
             device.claim_pins();
+        }
+        if sensor(device) != sensed {
+            sensed = sensor(device);
+            wiring.set_sensor(sensed);
         }
         if let Some(bootloader) = device.take_reboot() {
             // Give the reply time to reach the host, or the other half, first.

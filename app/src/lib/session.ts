@@ -253,6 +253,10 @@ export const linkFor = (pins: { tx: Pin; rx: Pin }): LinkConfig => (pins.tx === 
 export const canTuneCombos = (session: Session) => session.info.protocol >= COMBO_OPTIONS_PROTOCOL
 /** From this protocol on a cable with a single data wire works (RP2040 and RP2350 only). */
 export const ONE_WIRE_PROTOCOL = 10
+/** Protocol version from which an RP2040 or RP2350 runs a cable of two wires on any pins. */
+export const ANY_PINS_PROTOCOL = 18
+export const canLinkAnyPins = (session: Session) =>
+  session.info.protocol >= ANY_PINS_PROTOCOL && (session.info.mcu === 'Rp2040' || session.info.mcu === 'Rp2350')
 export const canShareWire = (session: Session) => session.info.protocol >= ONE_WIRE_PROTOCOL && (session.info.mcu === 'Rp2040' || session.info.mcu === 'Rp2350')
 /** From this protocol on, keys can be mouse buttons, move the cursor and scroll. */
 export const MOUSE_PROTOCOL = 17

@@ -1,8 +1,10 @@
-//! The mouse: turns held mouse buttons and mouse keys into mouse reports.
+//! The mouse: turns held mouse buttons, mouse keys and trackball movement
+//! into mouse reports.
 //!
 //! The engine only says what is held ([`jmk_core::Engine::mouse_keys`]);
 //! how far and how often the cursor moves is decided here, once every
-//! millisecond. Trackpads and inertia will feed into this stage as well.
+//! millisecond. Trackballs add their movement through [`Cursor::point`] and
+//! [`Cursor::scroll`] in between.
 
 use jmk_core::{Direction, Millis, MouseKeys, MouseReport, Output};
 
@@ -22,6 +24,9 @@ const UP: u8 = Direction::Up.bit();
 const DOWN: u8 = Direction::Down.bit();
 const LEFT: u8 = Direction::Left.bit();
 const RIGHT: u8 = Direction::Right.bit();
+
+/// A slow pointer moves this much of the way.
+const SLOW: i32 = 4;
 
 /// Moving or turning the wheel, which repeats while its keys are held.
 #[derive(Clone, Copy, Default)]
@@ -52,6 +57,12 @@ pub(crate) struct Cursor {
     buttons: u8,
     moving: Repeat,
     wheel: Repeat,
+    /// Trackball movement not reported yet: for the pointer in quarters of
+    /// a count (see `SLOW`), for the wheel in sensor counts.
+    pointer: (i32, i32),
+    turned: (i32, i32),
+    /// Sensor counts per wheel step of the ball that last scrolled.
+    counts: i32,
 }
 
 impl Cursor {
@@ -59,18 +70,51 @@ impl Cursor {
         Self::default()
     }
 
+    /// A trackball moved the pointer, right and down positive. A slow
+    /// pointer goes a quarter of the way.
+    pub fn point(&mut self, x: i32, y: i32, slow: bool) {
+        let scale = if slow { 1 } else { SLOW };
+        self.pointer.0 += x * scale;
+        self.pointer.1 += y * scale;
+    }
+
+    /// A trackball turned the wheel: one step per `counts` of movement.
+    /// Rolling it up scrolls up, to the right scrolls right.
+    pub fn scroll(&mut self, x: i32, y: i32, counts: u8) {
+        let counts = counts.max(1) as i32;
+        if counts != self.counts {
+            self.turned = (0, 0);
+            self.counts = counts;
+        }
+        self.turned.0 += x;
+        self.turned.1 += y;
+    }
+
     /// Call every millisecond with what the engine holds.
     pub fn tick(&mut self, keys: MouseKeys, now: Millis, out: &mut impl Output) {
         let mut report = MouseReport { buttons: keys.buttons, ..MouseReport::default() };
+        // What the balls did comes first; the keys add to it.
+        let (x, y) = (self.pointer.0 / SLOW, self.pointer.1 / SLOW);
+        let (x, y) = (x.clamp(i16::MIN as i32, i16::MAX as i32), y.clamp(i16::MIN as i32, i16::MAX as i32));
+        self.pointer.0 -= x * SLOW;
+        self.pointer.1 -= y * SLOW;
+        let pan = (self.turned.0 / self.counts.max(1)).clamp(-127, 127);
+        let up = (-self.turned.1 / self.counts.max(1)).clamp(-127, 127);
+        self.turned.0 -= pan * self.counts.max(1);
+        self.turned.1 += up * self.counts.max(1);
+        report.x = x as i16;
+        report.y = y as i16;
+        report.wheel = up as i8;
+        report.pan = pan as i8;
         if let Some(since) = self.moving.due(keys.moving != 0, now, |_| MOVE_INTERVAL_MS) {
             let speed = speed(now - since);
-            report.x = (axis(keys.moving, RIGHT, LEFT) * speed) as i16;
-            report.y = (axis(keys.moving, DOWN, UP) * speed) as i16;
+            report.x = report.x.saturating_add((axis(keys.moving, RIGHT, LEFT) * speed) as i16);
+            report.y = report.y.saturating_add((axis(keys.moving, DOWN, UP) * speed) as i16);
         }
         let wheel_wait = |held| if held == 0 { WHEEL_DELAY_MS } else { WHEEL_INTERVAL_MS };
         if self.wheel.due(keys.wheel != 0, now, wheel_wait).is_some() {
-            report.wheel = axis(keys.wheel, UP, DOWN) as i8;
-            report.pan = axis(keys.wheel, RIGHT, LEFT) as i8;
+            report.wheel = report.wheel.saturating_add(axis(keys.wheel, UP, DOWN) as i8);
+            report.pan = report.pan.saturating_add(axis(keys.wheel, RIGHT, LEFT) as i8);
         }
         let moved = report.x != 0 || report.y != 0 || report.wheel != 0 || report.pan != 0;
         if moved || report.buttons != self.buttons {

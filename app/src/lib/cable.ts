@@ -82,6 +82,7 @@ export async function findWires(
 
 // The RP2040 and the RP2350 can put a serial port only on certain pins; a
 // pin pair must belong to the same port. Mirrors firmware/rp2040/src/link.rs.
+// Newer firmware runs two wires on any other pins as well (see `anyPins`).
 type Port = { tx: Pin[]; rx: Pin[] }
 const RP2040_PORTS: Port[] = [
   { tx: [0, 12, 16, 28], rx: [1, 13, 17, 29] },
@@ -95,10 +96,15 @@ const RP2350_PORTS: Port[] = [
 ]
 const isRp = (mcu: Mcu) => mcu === 'Rp2040' || mcu === 'Rp2350'
 
-/** Whether this chip can send on `tx` and receive on `rx`. */
-export function canLink(mcu: Mcu, tx: Pin, rx: Pin): boolean {
+/**
+ * Whether this chip can send on `tx` and receive on `rx`. With `anyPins`
+ * its firmware runs two wires on any pins below 32, where no serial port
+ * reaches.
+ */
+export function canLink(mcu: Mcu, tx: Pin, rx: Pin, anyPins = false): boolean {
   if (tx === rx) return false
   if (mcu === 'Nrf52840') return true
+  if (anyPins && tx < 32 && rx < 32) return true
   return (mcu === 'Rp2350' ? RP2350_PORTS : RP2040_PORTS).some((port) => port.tx.includes(tx) && port.rx.includes(rx))
 }
 
@@ -108,7 +114,8 @@ export type LinkChoice = { ok: true; a: LinkPins; b: LinkPins; shared?: true } |
 /**
  * Pick which wire carries which direction. `name` turns a pin into the
  * label printed on the board, for the messages. `oneWire` says that both
- * halves can take turns on a single wire.
+ * halves can take turns on a single wire, `anyPins` that both run two
+ * wires on any pins. Two wires are always preferred: they are much faster.
  */
 export function chooseLink(
   wires: CableWire[],
@@ -116,6 +123,7 @@ export function chooseLink(
   mcuB: Mcu,
   name: (half: 'a' | 'b', pin: Pin) => string = (_, pin) => `pin ${pin}`,
   oneWire = false,
+  anyPins = false,
 ): LinkChoice {
   const share = (wire: CableWire): LinkChoice => ({ ok: true, a: { tx: wire.a, rx: wire.a }, b: { tx: wire.b, rx: wire.b }, shared: true })
   if (wires.length === 0) {
@@ -137,7 +145,7 @@ export function chooseLink(
     for (const back of wires) {
       // `out` carries a to b, `back` carries b to a.
       if (out === back || out.a === back.a || out.b === back.b) continue
-      if (canLink(mcuA, out.a, back.a) && canLink(mcuB, back.b, out.b)) {
+      if (canLink(mcuA, out.a, back.a, anyPins) && canLink(mcuB, back.b, out.b, anyPins)) {
         return { ok: true, a: { tx: out.a, rx: back.a }, b: { tx: back.b, rx: out.b } }
       }
     }

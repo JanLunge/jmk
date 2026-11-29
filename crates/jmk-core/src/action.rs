@@ -35,6 +35,27 @@ pub enum Basic {
     MouseMove(Direction),
     /// Turns the wheel for as long as it is held.
     MouseWheel(Direction),
+    /// Changes what the trackballs do.
+    Pointing(PointingKey),
+}
+
+/// Keys for the trackballs (or other motion sensors) of a keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointingKey {
+    /// Each press swaps the roles of the balls: the one that moved the
+    /// pointer scrolls and the other way round.
+    SwapRoles,
+    /// While held, every ball scrolls.
+    Scroll,
+    /// While held, the pointer moves a quarter as far, for fine work.
+    Slow,
+}
+
+impl PointingKey {
+    /// Its bit in [`MouseKeys::pointing`].
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
 }
 
 /// Which way a mouse key moves the cursor or turns the wheel.
@@ -62,6 +83,8 @@ pub struct MouseKeys {
     pub moving: u8,
     /// One bit per [`Direction`] held by a [`Basic::MouseWheel`] key.
     pub wheel: u8,
+    /// One bit per [`PointingKey`] held.
+    pub pointing: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
