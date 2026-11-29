@@ -53,7 +53,7 @@ pub async fn run<B: SensorBus>(wiring: &Wiring, mut open: impl FnMut(SensorWirin
 }
 
 async fn drive<B: SensorBus>(wiring: &Wiring, open: &mut impl FnMut(SensorWiring) -> B, setting: SensorSetting) -> Infallible {
-    let Some((pins, cpi)) = setting else { return core::future::pending().await };
+    let Some((pins, cpi)) = setting else { match core::future::pending::<Infallible>().await {} };
     let mut bus = open(pins);
     loop {
         let found = start(&mut bus, cpi).await;
