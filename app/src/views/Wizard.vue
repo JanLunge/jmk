@@ -87,7 +87,13 @@ const boards = computed(() => [...boardsFor(info.mcu), genericBoard(info.mcu, in
  */
 const AUTO = 'auto'
 const shapes = boardsFor(info.mcu)
-const boardId = ref(resumed?.boardId || props.session.meta.controller || (shapes.length > 1 ? AUTO : boards.value[0].id))
+/**
+ * nRF52840 boards come in many more shapes than the catalogue knows, and
+ * whole keyboards (the Glove80) carry the chip on their own board: until
+ * the user picks one, every usable pin is looked at.
+ */
+const openEnded = info.mcu === 'Nrf52840'
+const boardId = ref(resumed?.boardId || props.session.meta.controller || (shapes.length > 1 || openEnded ? AUTO : boards.value[0].id))
 const usedPins = computed(() =>
   [...mine.setups.values()].flatMap((setup) => [
     ...setup.collector.keys.flatMap((key) => (key.kind === 'link' ? [key.driven, key.sensed] : [key.pin])),
@@ -95,12 +101,16 @@ const usedPins = computed(() =>
   ]),
 )
 const settledShape = computed(() => shapeFromPins(usedPins.value))
-const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? shapes[shapes.length - 1].id) : boardId.value))
+const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? (openEnded ? 'generic' : shapes[shapes.length - 1].id)) : boardId.value))
 /** Both halves of a split are taken to be built on the same controller. */
 const boardOf = (session: Session) => findBoard(resolvedId.value, session.info.mcu, session.info.usable_pins)
 /** Pins of a board that could carry wiring. */
 const reachable = (session: Session) =>
-  boardId.value === AUTO ? pinsOfAnyShape(session.info.mcu, session.info.usable_pins) : wirablePins(boardOf(session), session.info.usable_pins)
+  boardId.value === AUTO
+    ? openEnded
+      ? wirablePins(genericBoard(session.info.mcu, session.info.usable_pins), session.info.usable_pins)
+      : pinsOfAnyShape(session.info.mcu, session.info.usable_pins)
+    : wirablePins(boardOf(session), session.info.usable_pins)
 const board = computed(() => boardOf(props.session))
 const boardName = computed(() => (boardId.value === AUTO && !settledShape.value ? `${chipLabel(info.mcu)} controller` : board.value.name))
 const reserved = reactive(new Set<Pin>(props.session.hardware.reserved_pins))
@@ -147,7 +157,14 @@ const others = computed(() =>
   }),
 )
 const otherId = ref<string>()
-const other = computed(() => others.value.find((s) => s.id === otherId.value) ?? partnerOf(props.session) ?? others.value[0])
+/**
+ * New boards with a radio, when this one has one too: the halves of a
+ * Bluetooth split, found among however many keyboards are plugged in.
+ */
+const radioCandidates = computed(() => (hasRadio(props.session) ? others.value.filter((s) => hasRadio(s) && isFresh(s)) : []))
+const other = computed(
+  () => others.value.find((s) => s.id === otherId.value) ?? partnerOf(props.session) ?? radioCandidates.value[0] ?? others.value[0],
+)
 
 /** The other half, once a cable to it is known. With it the setup covers both. */
 const secondId = ref(mine.secondId)
@@ -339,8 +356,22 @@ const joinUnasked = computed(
     (step.value === 'shape' || step.value === 'keys'),
 )
 const searchUnasked = computed(() => joinUnasked.value && !radioBoth.value)
-/** Two new boards with a radio each are joined by Bluetooth the same way, without asking. */
-const radioUnasked = computed(() => joinUnasked.value && radioBoth.value)
+/**
+ * Two new boards with a radio each are joined by Bluetooth the same way,
+ * without asking, also next to other keyboards that are set up already:
+ * nothing is searched on those.
+ */
+const radioUnasked = computed(
+  () =>
+    !isSplit.value &&
+    !alone.value &&
+    cable.state === 'idle' &&
+    bothReady.value &&
+    radioBoth.value &&
+    radioCandidates.value.length === 1 &&
+    other.value === radioCandidates.value[0] &&
+    (step.value === 'shape' || step.value === 'keys'),
+)
 
 // --- Finding the keys --------------------------------------------------------
 const setups = mine.setups
