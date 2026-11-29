@@ -52,11 +52,16 @@ use jmk_core::Wireless;
 use crate::battery;
 use crate::bonds::{Bonds, PROFILES};
 
-/// A host, and the other half of a split.
-const CONNECTIONS_MAX: usize = 2;
+/// A host and the other half of a split, and one more: a connection that
+/// ended keeps its place until it is wound down, and a new keyboard
+/// advertising for a host gets visits from every device around (over a
+/// hundred an hour were seen). With two places, a visitor and the remains
+/// of the last one left none for the other half, which was then turned
+/// away on every attempt.
+const CONNECTIONS_MAX: usize = 3;
 /// Signalling, attribute protocol and security manager for each
 /// connection, with one to spare.
-const L2CAP_CHANNELS_MAX: usize = 7;
+const L2CAP_CHANNELS_MAX: usize = 3 * CONNECTIONS_MAX + 1;
 /// The stored host bonds, the other half of a split, and the one a new
 /// pairing adds before the old is dropped.
 const BONDS_MAX: usize = crate::bonds::PROFILES + 2;
