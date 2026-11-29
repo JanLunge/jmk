@@ -3,8 +3,8 @@
 use jmk_core::keycode as kc;
 use jmk_core::{Action, Basic, MacroStep};
 use jmk_proto::{
-    ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry,
-    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, Request, Response, ScanConfig, Shows, SplitConfig, SplitStatus,
+    Battery, ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry,
+    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PowerConfig, Request, Response, ScanConfig, Shows, SplitConfig, SplitStatus,
     SplitSync,
 };
 use jmk_sim::{HostEvent, VirtualKeyboard, Wire, Wiring};
@@ -1684,6 +1684,29 @@ fn radio_pair(left_main: bool, right_main: bool) -> (Rig, Rig) {
         side.set_keys(0, &[kc::A, kc::B, kc::C, kc::D, kc::E, kc::F]);
     }
     (left, right)
+}
+
+#[test]
+fn each_half_knows_both_batteries_once_they_are_measured() {
+    let (mut left, mut right) = radio_pair(true, false);
+    run_both(&mut left, &mut right, 600);
+    let battery = |rig: &mut Rig| match rig.kb.request(Request::GetBattery) {
+        Response::Battery { this, other } => (this.map(|level| level.percent), other.map(|level| level.percent)),
+        reply => panic!("unexpected reply {reply:?}"),
+    };
+    assert_eq!(battery(&mut left), (None, None), "not measured until it is set up");
+    left.kb.pins().set_battery(81);
+    right.kb.pins().set_battery(64);
+    for rig in [&mut left, &mut right] {
+        rig.ok(Request::SetPower(PowerConfig { battery: Battery::Vddh, sleep_after_min: 15 }));
+    }
+    run_both(&mut left, &mut right, 600);
+    assert_eq!(battery(&mut left), (Some(81), Some(64)));
+    assert_eq!(battery(&mut right), (Some(64), Some(81)));
+    // A half that goes away takes its level along.
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 600);
+    assert_eq!(battery(&mut left), (Some(81), None));
 }
 
 #[test]

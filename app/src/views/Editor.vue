@@ -7,8 +7,8 @@ import { carriedVersion, updateDue, updateFirmware, updating } from '../lib/firm
 import { historyOf, redo, startHistory, undo } from '../lib/history'
 import { legend } from '../lib/keycodes'
 import { hasKey } from '../lib/layout'
-import { LIMITS } from '../lib/protocol'
-import { knobPositions, needsRestart, radioLink, refresh, restart, role, setMeta, type Session } from '../lib/session'
+import { LIMITS, type BatteryLevel } from '../lib/protocol'
+import { hasWirelessKeys, knobPositions, needsRestart, radioLink, refresh, restart, role, setMeta, type Session } from '../lib/session'
 import BehaviorsTab from './BehaviorsTab.vue'
 import HardwareTab from './HardwareTab.vue'
 import KeymapTab from './KeymapTab.vue'
@@ -183,6 +183,34 @@ async function checkSplit() {
   busy.value = false
 }
 
+// --- Batteries ------------------------------------------------------------------
+/** How often the batteries are asked for; the firmware measures once a minute. */
+const BATTERY_EVERY_MS = 15_000
+let batteryTimer: ReturnType<typeof setInterval> | undefined
+async function checkBattery() {
+  if (!hasWirelessKeys(props.session) || props.session.closed) return
+  const batteries = await props.session.client.battery().catch(() => undefined)
+  if (batteries) props.session.batteries = batteries
+}
+// A changed way of measuring shows within a second, not at the next round.
+watch(
+  () => JSON.stringify(props.session.power),
+  () => setTimeout(checkBattery, 1000),
+)
+const percent = (level: BatteryLevel) => `${level.percent}%${level.usb_power ? '⚡︎' : ''}`
+const describeBattery = (level: BatteryLevel | null | undefined) =>
+  level ? `${level.percent} % · ${(level.millivolts / 1000).toFixed(2)} V${level.usb_power ? ' · on USB power, charging' : ''}` : 'not measured'
+/** Each half's battery as a short word for the header, left half first; empty while nothing is measured. */
+const batteryWords = computed(() => {
+  const batteries = props.session.batteries
+  if (!batteries || (!batteries.this && !batteries.other)) return ''
+  if (!isHalf.value) return batteries.this ? percent(batteries.this) : ''
+  const mine = sideOf(props.session)
+  const word = (side: string, level: BatteryLevel | null) => (level ? `${side === 'left' ? 'L' : 'R'} ${percent(level)}` : '')
+  const words = { [mine]: word(mine, batteries.this), [other.value]: word(other.value, batteries.other) }
+  return [words.left, words.right].filter(Boolean).join(' · ')
+})
+
 /** The user's answer to two halves that were both changed while apart. */
 async function keep(which: 'this' | 'other') {
   const winner = which === 'this' ? props.session : partner.value
@@ -244,6 +272,12 @@ const facts = computed(() => {
     ['Left half', describe('left')],
     ['Right half', describe('right')],
     ['Cable', split.connected ? 'connected' : 'not connected'],
+    ...(props.session.batteries
+      ? [
+          [`${mine[0].toUpperCase()}${mine.slice(1)} battery`, describeBattery(props.session.batteries.this)],
+          [`${other.value[0].toUpperCase()}${other.value.slice(1)} battery`, describeBattery(props.session.batteries.other)],
+        ]
+      : []),
     ['Keymap', keymap],
     ['Keys', String(keyCount.value)],
     ['Firmware', new Set(versions).size > 1 ? versions.join(' and ') : versions[0]],
@@ -287,9 +321,12 @@ onMounted(async () => {
   if (props.session.unsaved) saveSoon()
   checkSplit()
   timer = setInterval(checkSplit, 1000)
+  checkBattery()
+  batteryTimer = setInterval(checkBattery, BATTERY_EVERY_MS)
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
+  clearInterval(batteryTimer)
   window.removeEventListener('keydown', onShortcut)
   // Leaving with a change still waiting: write it now.
   if (saveTimer) saveNow()
@@ -316,7 +353,9 @@ onBeforeUnmount(() => {
           <span class="glyph" aria-hidden="true">
             <i :class="{ usb: sideOf(session) === 'left' || partnerOpen }" /><u :class="{ cut: !session.split.connected }" /><i :class="{ usb: sideOf(session) === 'right' || partnerOpen }" />
           </span>
-          {{ pill.text }} <span class="caret-down">▾</span>
+          {{ pill.text }}
+          <span v-if="batteryWords" class="battery" title="Battery of each half; ⚡︎ while USB charges it" data-test="battery">{{ batteryWords }}</span>
+          <span class="caret-down">▾</span>
         </button>
         <Transition name="rise">
           <dl v-if="details" class="pop card" data-test="split-details" @click="details = false">
@@ -327,7 +366,7 @@ onBeforeUnmount(() => {
           </dl>
         </Transition>
       </div>
-      <span v-else class="muted small" data-test="key-count">{{ keyCount }} keys</span>
+      <span v-else class="muted small" data-test="key-count">{{ keyCount }} keys<template v-if="batteryWords"> · battery <span data-test="battery">{{ batteryWords }}</span></template></span>
       <span class="grow" />
       <TryBox v-if="!session.demo" />
       <button v-if="outdated" class="btn small primary" :disabled="!!updating" :title="updateHint" data-test="firmware-due" @click="attempt(() => updateFirmware(session))">
@@ -552,6 +591,13 @@ onBeforeUnmount(() => {
 
 .halves {
   gap: 7px;
+}
+
+.battery {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+  padding-left: 6px;
+  border-left: 1px solid currentColor;
 }
 
 .halves.warn {

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
 use jmk_device::{Link, Pins, Pull};
-use jmk_proto::{Battery, LinkConfig, Pin};
+use jmk_proto::{Battery, BatteryLevel, LinkConfig, Pin};
 use serde::{Deserialize, Serialize};
 
 /// Something soldered between pins. Each wire is a switch that can be
@@ -49,6 +49,8 @@ struct State {
     lights_fresh: bool,
     /// The board has a radio, so the halves of a split may talk over it.
     radio: bool,
+    /// What the battery of a board with a radio reads, once measuring is set.
+    battery_percent: u8,
 }
 
 impl SimPins {
@@ -64,12 +66,18 @@ impl SimPins {
             lights: Vec::new(),
             lights_fresh: false,
             radio: false,
+            battery_percent: 76,
         })))
     }
 
     /// Give the board a radio, as an nRF52840 has.
     pub fn set_radio(&self, radio: bool) {
         self.0.borrow_mut().radio = radio;
+    }
+
+    /// What the board's battery reads from now on, 0 to 100.
+    pub fn set_battery(&self, percent: u8) {
+        self.0.borrow_mut().battery_percent = percent.min(100);
     }
 
     /// Run a wire from `mine` to pin `theirs` of another board. A pin either
@@ -199,6 +207,15 @@ impl Pins for SimPins {
     /// A board with a radio has a battery to measure, any way.
     fn supports_battery(&self, battery: &Battery) -> bool {
         *battery == Battery::None || self.0.borrow().radio
+    }
+
+    fn battery(&self, battery: &Battery) -> Option<BatteryLevel> {
+        let state = self.0.borrow();
+        (*battery != Battery::None && state.radio).then(|| {
+            let percent = state.battery_percent;
+            // Straight from 3.45 V (empty) to 4.2 V (full).
+            BatteryLevel { percent, millivolts: 3450 + percent as u16 * 15 / 2, usb_power: false }
+        })
     }
 
     fn supports_lights(&self, _pin: Pin) -> bool {

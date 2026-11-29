@@ -15,7 +15,7 @@
 //! Frame: 0x4A, length, type, payload, CRC-8 over length, type and payload.
 
 use jmk_core::Millis;
-use jmk_proto::MAX_KEYS;
+use jmk_proto::{BatteryLevel, MAX_KEYS};
 
 use crate::peer::{Part, PART};
 use crate::sync::Side;
@@ -59,6 +59,10 @@ const TYPE_CHUNK: u8 = 6;
 const TYPE_CLOCK: u8 = 7;
 const TYPE_ASK: u8 = 8;
 const TYPE_ANSWER: u8 = 9;
+/// The sender's battery: percent, millivolts, flags. Firmware from before
+/// it skips the message.
+const TYPE_BATTERY: u8 = 10;
+const FLAG_USB_POWER: u8 = 1;
 const _: () = assert!(MAX_BODY >= 4 + PART);
 
 const FLAG_CLEAN: u8 = 1;
@@ -87,6 +91,7 @@ pub(crate) enum Message {
     /// The sender's time in milliseconds, its active layers and lock keys.
     Clock(u32, (u8, u8)),
     Part(Part),
+    Battery(BatteryLevel),
 }
 
 fn send(link: &mut impl Link, kind: u8, payload: &[u8]) {
@@ -180,6 +185,11 @@ impl Parser {
                     data,
                 }))
             }
+            (TYPE_BATTERY, [percent, lo, hi, flags, ..]) => Some(Message::Battery(BatteryLevel {
+                percent: *percent,
+                millivolts: u16::from_le_bytes([*lo, *hi]),
+                usb_power: flags & FLAG_USB_POWER != 0,
+            })),
             (TYPE_CLOCK, [a, b, c, d, layers, locks, ..]) => {
                 Some(Message::Clock(u32::from_le_bytes([*a, *b, *c, *d]), (*layers, *locks)))
             }
@@ -220,6 +230,8 @@ pub(crate) struct Own {
     pub about: Side,
     /// Active layers and lock keys.
     pub shows: (u8, u8),
+    /// This half's battery, if it is measured.
+    pub battery: Option<BatteryLevel>,
 }
 
 /// What the other half asked for or sent of its keymap on one tick.
@@ -257,6 +269,8 @@ pub(crate) struct Split {
     /// The typing half's layers and lock keys, as heard and as last sent.
     peer_shows: (u8, u8),
     sent_shows: (u8, u8),
+    /// The other half's battery as it last said.
+    peer_battery: Option<BatteryLevel>,
 }
 
 impl Split {
@@ -280,6 +294,7 @@ impl Split {
             ahead: 0,
             peer_shows: (1, 0),
             sent_shows: (1, 0),
+            peer_battery: None,
         }
     }
 
@@ -324,6 +339,11 @@ impl Split {
         } else {
             (now as i64 + self.ahead) as Millis
         }
+    }
+
+    /// The other half's battery, while it is connected and measures it.
+    pub fn peer_battery(&self, now: Millis) -> Option<BatteryLevel> {
+        self.peer_battery.filter(|_| self.connected(now))
     }
 
     /// The typing half's active layers and lock keys.
@@ -385,6 +405,7 @@ impl Split {
         let mut taps: heapless::Vec<u8, 8> = heapless::Vec::new();
         let mut about = None;
         let mut clock = None;
+        let mut battery = None;
         let mut post = Post::default();
         self.listen(now, link, |message| match message {
             Message::State { host, positions, pressed } => state = Some((host, positions, pressed)),
@@ -398,7 +419,11 @@ impl Split {
             Message::Part(part) => {
                 let _ = post.parts.push(part);
             }
+            Message::Battery(level) => battery = Some(level),
         });
+        if battery.is_some() {
+            self.peer_battery = battery;
+        }
         if let Some((clock, shows)) = clock {
             self.ahead = clock as i64 - now as i64;
             self.peer_shows = shows;
@@ -418,6 +443,7 @@ impl Split {
             self.peer_host = false;
             self.heard_state = false;
             self.peer = None;
+            self.peer_battery = None;
             self.apply([0; BITMAP], &mut on_remote);
         } else {
             if let Some((_, _, pressed)) = state {
@@ -459,6 +485,11 @@ impl Split {
             send(link, TYPE_ABOUT, &payload);
             self.sent_about = Some(about);
             self.last_about = Some(now);
+            if let Some(level) = own.battery {
+                let mv = level.millivolts.to_le_bytes();
+                let flags = if level.usb_power { FLAG_USB_POWER } else { 0 };
+                send(link, TYPE_BATTERY, &[level.percent, mv[0], mv[1], flags]);
+            }
         }
         post
     }

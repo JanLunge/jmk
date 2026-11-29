@@ -1262,6 +1262,9 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   await expect(power.locator('[data-test=battery-kind]')).toHaveValue('Divider')
   await expect(power.locator('[data-test=battery-ratio]')).toHaveValue('2.5')
   await expect(power.locator('[data-test=sleep-after]')).toHaveValue('30')
+  // Measured from now on, and shown with the halves at the top: this half's
+  // battery, and the other half's once it measures too.
+  await expect(page.locator('[data-test=battery]')).toHaveText(/^[LR] 76%$/, { timeout: 10_000 })
 
   // A board with a radio offers keys for Bluetooth profiles.
   await page.click('[data-test=nav-keymap]')

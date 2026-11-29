@@ -7,23 +7,51 @@
 //! analog-to-digital converter a minute, driven through its registers: it
 //! takes some 50 µs, and the pins belong to the pin table, not to a driver.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 
 use embassy_futures::select::{select, Either};
 use embassy_nrf::pac;
 use embassy_nrf::pac::saadc::vals::{ConfigMode, Gain, Psel, Refsel, Resp, Tacq, Val};
 use embassy_time::{Duration, Timer};
 use jmk_embassy::wiring::Wiring;
-use jmk_proto::{Battery, Pin};
+use jmk_proto::{Battery, BatteryLevel, Pin};
 
 /// The level reported while no measurement is configured.
 const UNMEASURED_PERCENT: u8 = 100;
 
-static LEVEL: AtomicU8 = AtomicU8::new(UNMEASURED_PERCENT);
+/// No measurement yet, or none configured.
+const UNKNOWN: u8 = u8::MAX;
 
-/// Charge in percent. Read when a host connects and once a minute after.
+/// This board's last measurement.
+static LEVEL: AtomicU8 = AtomicU8::new(UNKNOWN);
+static MILLIVOLTS: AtomicU16 = AtomicU16::new(0);
+/// The other half's level as it reported it over the link.
+static OTHER: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+/// Charge in percent for the Bluetooth battery service: the lower of the
+/// two halves, so the one that runs out first is the one hosts see. Read
+/// when a host connects and once a minute after.
 pub fn level_percent() -> u8 {
-    LEVEL.load(Ordering::Relaxed)
+    match LEVEL.load(Ordering::Relaxed).min(OTHER.load(Ordering::Relaxed)) {
+        UNKNOWN => UNMEASURED_PERCENT,
+        level => level,
+    }
+}
+
+/// This board's battery as last measured, for the configurator and the
+/// other half.
+pub fn status() -> Option<BatteryLevel> {
+    let percent = LEVEL.load(Ordering::Relaxed);
+    (percent != UNKNOWN).then(|| BatteryLevel {
+        percent,
+        millivolts: MILLIVOLTS.load(Ordering::Relaxed),
+        usb_power: pac::POWER.usbregstatus().read().vbusdetect(),
+    })
+}
+
+/// What the other half last said about its battery.
+pub fn set_other(level: Option<BatteryLevel>) {
+    OTHER.store(level.map_or(UNKNOWN, |level| level.percent), Ordering::Relaxed);
 }
 
 /// Whether the battery can be measured this way on this chip: a divider
@@ -39,20 +67,24 @@ pub fn supported(battery: &Battery) -> bool {
 /// keyboard runs.
 pub async fn run(wiring: &Wiring) -> ! {
     let mut battery = wiring.battery().await;
+    #[cfg(feature = "bringup")]
+    let mut noted = None;
     loop {
-        let level = match millivolts(&battery) {
-            Some(mv) => percent(mv),
-            None => UNMEASURED_PERCENT,
-        };
+        let mv = millivolts(&battery);
+        MILLIVOLTS.store(mv.unwrap_or(0).min(u16::MAX as u32) as u16, Ordering::Relaxed);
+        let level = mv.map_or(UNKNOWN, percent);
         LEVEL.store(level, Ordering::Relaxed);
+        // Only changes: once a minute would fill the record within hours.
         #[cfg(feature = "bringup")]
-        crate::bringup::note(format_args!(
+        if core::mem::replace(&mut noted, Some(level)) != Some(level) {
+            crate::bringup::note(format_args!(
             "battery {:?}: {:?} mV, {} %; supply {} mV",
             battery,
             millivolts(&battery),
             level,
-            convert(Psel::Vdd).max(0) as u32 * 3600 / 4096
-        ));
+                convert(Psel::Vdd).max(0) as u32 * 3600 / 4096
+            ));
+        }
         if let Either::First(changed) = select(wiring.battery(), Timer::after(Duration::from_secs(60))).await {
             battery = changed;
         }

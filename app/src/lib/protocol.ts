@@ -127,6 +127,17 @@ export interface PowerConfig {
   battery: Battery
   sleep_after_min: number
 }
+/** A battery as last measured; `usb_power`: USB supplies power, so it charges. */
+export interface BatteryLevel {
+  percent: number
+  millivolts: number
+  usb_power: boolean
+}
+/** This board's battery and, for a split, the other half's while connected; null where not measured. */
+export interface Batteries {
+  this: BatteryLevel | null
+  other: BatteryLevel | null
+}
 export const DEFAULT_POWER: PowerConfig = { battery: 'None', sleep_after_min: 15 }
 /** The nRF52840's analog pins, AIN0 to AIN7. */
 export const ANALOG_PINS: Pin[] = [2, 3, 4, 5, 28, 29, 30, 31]
@@ -287,6 +298,7 @@ export type Request =
   | 'GetScan'
   | { SetScan: ScanConfig }
   | 'GetPower'
+  | 'GetBattery'
   | { SetPower: PowerConfig }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
@@ -327,6 +339,7 @@ export type Response =
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
   | { Power: PowerConfig }
+  | { Battery: Batteries }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

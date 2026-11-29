@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
-/// 17 [`LinkConfig::Ble`] with a main half; 18 [`jmk_core::Basic::Wireless`] and
-/// [`Request::SetPower`].
+/// 17 [`LinkConfig::Ble`] with a main half; 18 [`jmk_core::Basic::Wireless`],
+/// [`Request::SetPower`] and [`Request::GetBattery`].
 pub const PROTOCOL_VERSION: u16 = 18;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
@@ -428,6 +428,16 @@ pub enum Battery {
     Divider { pin: Pin, ratio_permille: u16, enable_low: Option<Pin> },
 }
 
+/// A battery's state as last measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryLevel {
+    /// Charge, 0 to 100.
+    pub percent: u8,
+    pub millivolts: u16,
+    /// USB supplies power, so the battery charges if the board has a charger.
+    pub usb_power: bool,
+}
+
 impl Battery {
     /// The board's pins it uses.
     pub fn pins(&self) -> impl Iterator<Item = Pin> + Clone {
@@ -642,6 +652,9 @@ pub enum Request {
     /// bootloader, which only a USB cable reaches.
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
     GetPower,
+    /// The battery of this half and of the other, as far as each is
+    /// measured; answered with [`Response::Battery`].
+    GetBattery,
     /// How the battery is measured and when the board sleeps. Takes effect
     /// at once; a chip that cannot measure that way refuses with
     /// [`Error::Unsupported`].
@@ -676,6 +689,8 @@ pub enum Response {
     LayersWith(LayersWith),
     Scan(ScanConfig),
     Power(PowerConfig),
+    /// `other`: the other half of a split, while it is connected.
+    Battery { this: Option<BatteryLevel>, other: Option<BatteryLevel> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

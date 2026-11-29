@@ -270,7 +270,8 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                         clean: !host || now_digest == stored_digest,
                         force,
                     };
-                    let own = Own { host, first, positions: local, uid, about, shows };
+                    let battery = pins.battery(&config.power.battery);
+                    let own = Own { host, first, positions: local, uid, about, shows, battery };
                     post = split.tick(now, link, own, |remote| match remote {
                         Remote::Key { pos, pressed } => key(theirs + pos as usize, pressed, false),
                         Remote::Tap(pos) => {
@@ -278,6 +279,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                             key(theirs + pos as usize, false, false);
                         }
                     });
+                    pins.other_battery(split.peer_battery(now));
                     let now_leads = split.leading(now, host, first);
                     if now_leads != leads {
                         // Hand over cleanly: nothing stays held on the half
@@ -687,6 +689,11 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 layout.truncate(start as usize);
                 layout.extend_from_slice(&keys).map_err(|_| Error::TooManyKeys)?;
                 Ok(Response::Ok)
+            }
+            Request::GetBattery => {
+                let this = self.pins.battery(&self.config.power.battery);
+                let other = if self.config.hardware.split == SplitConfig::None { None } else { self.split.peer_battery(self.now) };
+                Ok(Response::Battery { this, other })
             }
             Request::GetSplitStatus => {
                 let digest = *self.digest.get_or_insert_with(|| self.config.shared_digest());

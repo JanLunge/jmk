@@ -24,6 +24,7 @@ import type {
   MacroStep,
   Meta,
   PowerConfig,
+  Batteries,
   SplitStatus,
 } from './protocol'
 import { DEFAULT_POWER, LIMITS } from './protocol'
@@ -59,6 +60,8 @@ export interface Session {
   indicators: Indicators
   /** How the battery is measured and when the board sleeps; on boards with a radio. */
   power: PowerConfig
+  /** The batteries as last asked for; on boards with a radio. */
+  batteries?: Batteries
   /** The light pin the firmware started with; before protocol 9 a change needs a restart. */
   bootLightPin: Pin | null
   /** A virtual keyboard's lights as they shine right now, in chain order. */
