@@ -199,7 +199,7 @@ watch(
 )
 const percent = (level: BatteryLevel) => `${level.percent}%${level.usb_power ? '⚡︎' : ''}`
 const describeBattery = (level: BatteryLevel | null | undefined) =>
-  level ? `${level.percent} % · ${(level.millivolts / 1000).toFixed(2)} V${level.usb_power ? ' · on USB power, charging' : ''}` : 'not measured'
+  level ? `${level.percent} % · ${(level.millivolts / 1000).toFixed(2)} V${level.usb_power ? ' · on USB power' : ''}` : 'not measured'
 /** Each half's battery as a short word for the header, left half first; empty while nothing is measured. */
 const batteryWords = computed(() => {
   const batteries = props.session.batteries
@@ -271,7 +271,7 @@ const facts = computed(() => {
   return [
     ['Left half', describe('left')],
     ['Right half', describe('right')],
-    ['Cable', split.connected ? 'connected' : 'not connected'],
+    [radioLink(props.session.hardware) ? 'Bluetooth' : 'Cable', split.connected ? 'connected' : 'not connected'],
     ...(props.session.batteries
       ? [
           [`${mine[0].toUpperCase()}${mine.slice(1)} battery`, describeBattery(props.session.batteries.this)],
@@ -354,7 +354,7 @@ onBeforeUnmount(() => {
             <i :class="{ usb: sideOf(session) === 'left' || partnerOpen }" /><u :class="{ cut: !session.split.connected }" /><i :class="{ usb: sideOf(session) === 'right' || partnerOpen }" />
           </span>
           {{ pill.text }}
-          <span v-if="batteryWords" class="battery" title="Battery of each half; ⚡︎ while USB charges it" data-test="battery">{{ batteryWords }}</span>
+          <span v-if="batteryWords" class="battery" title="Battery of each half; ⚡︎ while it has USB power" data-test="battery">{{ batteryWords }}</span>
           <span class="caret-down">▾</span>
         </button>
         <Transition name="rise">

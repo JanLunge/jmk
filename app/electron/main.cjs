@@ -7,6 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { watchUpdates } = require('./updater.cjs')
+const uf2 = require('./uf2.cjs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 const ORIGIN = 'app://jmk'
@@ -139,13 +140,12 @@ async function bootDrives() {
   return Promise.all(
     drives.map(async (drive) => {
       // Unreadable for a moment while the drive mounts.
-      const info = await fs.promises.readFile(path.join(drive, 'INFO_UF2.TXT'), 'utf8').catch(() => '')
-      const field = (name) => (info.match(new RegExp(`^${name}:\\s*(.+)$`, 'm')) || [])[1]?.trim() || ''
-      const id = field('Board-ID')
-      const model = field('Model')
+      const info = uf2.readInfo(await fs.promises.readFile(path.join(drive, 'INFO_UF2.TXT'), 'utf8').catch(() => ''))
+      const id = info.boardId
+      const model = info.model
       const says = id + ' ' + model
       // An RP2350 calls itself that; an RP2040 says "RPI-RP2" and "Raspberry Pi RP2".
-      const mcu = /RP2350/i.test(says) ? 'rp2350' : /RP2040|RPI-RP2\b/i.test(says) ? 'rp2040' : /nRF52840/i.test(says) ? 'nrf52840' : ''
+      const mcu = /RP2350/i.test(says) ? 'rp2350' : /RP2040|RPI-RP2\b/i.test(says) ? 'rp2040' : uf2.isNrf52840(info) ? 'nrf52840' : ''
       return { path: drive, model: model || id || path.basename(drive), mcu }
     }),
   )
@@ -157,6 +157,22 @@ const firmwareDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'fi
 function bundled() {
   if (!fs.existsSync(firmwareDir())) return []
   return fs.readdirSync(firmwareDir()).flatMap((name) => /^jmk-([a-z0-9]+)\.uf2$/.exec(name)?.[1] ?? [])
+}
+
+/**
+ * The nRF52840 image for this drive: placed behind the SoftDevice its
+ * bootloader keeps, if any, and marked with the family number it accepts.
+ */
+async function nrfImage(drive) {
+  const info = uf2.readInfo(await fs.promises.readFile(path.join(drive, 'INFO_UF2.TXT'), 'utf8'))
+  const plan = uf2.nrfPlan(info)
+  if (plan.error) throw new Error(plan.error)
+  const file = path.join(firmwareDir(), plan.file)
+  if (!fs.existsSync(file)) throw new Error(`This app does not include the firmware for this board (${plan.file}).`)
+  const data = await fs.promises.readFile(file)
+  // A file built for another place would not start; never send one.
+  if (uf2.firstAddress(data) !== plan.start) throw new Error(`${plan.file} is not built for this board.`)
+  return uf2.restamp(data, plan.family)
 }
 
 async function flash(_event, mcu, onto) {
@@ -172,7 +188,7 @@ async function flash(_event, mcu, onto) {
       // make the copy report an error although it succeeded.
       // Plain bytes, not copyFile: that also copies the file's attributes,
       // which the small file system of a bootloader drive refuses.
-      const data = await fs.promises.readFile(image)
+      const data = mcu === 'nrf52840' ? await nrfImage(drive) : await fs.promises.readFile(image)
       await fs.promises.writeFile(path.join(drive, path.basename(image)), data).catch(async (error) => {
         if (!(await reachable(drive))) return
         // macOS asks once whether an app may use removable drives; a "no" (or
