@@ -365,7 +365,7 @@ export type Request =
   | 'GetPower'
   | 'GetBattery'
   | { SetPower: PowerConfig }
-  /** I2C devices, such as touchpads, on the pins nothing else uses. */
+  /** I2C devices, such as touchpads, on the pins not in use or reserved. */
   | 'FindSensors'
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
