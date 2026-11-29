@@ -13,13 +13,15 @@ use serde::{Deserialize, Serialize};
 /// 2 added the layer events and [`Request::HoldLow`]; 3 added lighting; 4 layer colours;
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
-/// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`].
-pub const PROTOCOL_VERSION: u16 = 16;
+/// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
+/// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`]; 20 keys made
+/// of two rectangles, [`Request::SetKeyParts`].
+pub const PROTOCOL_VERSION: u16 = 20;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 5, 3);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 9, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -48,6 +50,9 @@ pub const LETTER_ROW_KEYS: usize = 10;
 /// right. Empty rows when the user never said where the letters are.
 pub type LetterRows = [Vec<u8, LETTER_ROW_KEYS>; 3];
 pub const LAYOUT_KEYS_PER_CHUNK: usize = 16;
+/// Keys that can have a second rectangle, like an ISO Enter. A keyboard has
+/// a handful at most; all of them fit in one message.
+pub const MAX_KEY_PARTS: usize = 16;
 pub const MAX_NAME: usize = 32;
 /// Lights on one chain.
 pub const MAX_LEDS: usize = 120;
@@ -225,6 +230,90 @@ impl ScanConfig {
     pub const MAX_SETTLE_US: u16 = 200;
 }
 
+/// A PixArt PMW3360 or PMW3389 motion sensor, as in most trackballs, on four
+/// pins of its own. The firmware tells the two apart by what they report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SensorWiring {
+    /// Clock, data to the sensor, data from it, and chip select.
+    pub sck: Pin,
+    pub mosi: Pin,
+    pub miso: Pin,
+    pub cs: Pin,
+}
+
+impl SensorWiring {
+    pub fn pins(&self) -> [Pin; 4] {
+        [self.sck, self.mosi, self.miso, self.cs]
+    }
+}
+
+/// The sensors the firmware knows, as found on the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SensorModel {
+    Pmw3360,
+    Pmw3389,
+}
+
+impl SensorModel {
+    /// The sensitivity it can be set to, in counts per inch, and the step.
+    pub const fn cpi_range(self) -> (u16, u16, u16) {
+        match self {
+            SensorModel::Pmw3360 => (100, 12_000, 100),
+            SensorModel::Pmw3389 => (50, 16_000, 50),
+        }
+    }
+}
+
+/// A trackball (or another motion sensor) on this board. Each half of a
+/// split has its own; kept apart from [`HardwareConfig`] like [`MoreWiring`],
+/// so that older firmware and saves still read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointingConfig {
+    /// `None` for a board without one.
+    pub sensor: Option<SensorWiring>,
+    /// Counts per inch the sensor reports; rounded to what it can do.
+    pub cpi: u16,
+    /// How the sensor sits: its axes are swapped first, then turned round.
+    /// Right and down are positive afterwards.
+    pub swap_xy: bool,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    /// The ball turns the wheel instead of moving the pointer. A key can
+    /// swap the roles of the two balls of a split; see
+    /// [`jmk_core::PointingKey::SwapRoles`].
+    pub scroll: bool,
+    /// Sensor counts per step of the wheel while scrolling.
+    pub scroll_counts: u8,
+}
+
+impl PointingConfig {
+    pub const DEFAULT_CPI: u16 = 800;
+    pub const DEFAULT_SCROLL_COUNTS: u8 = 40;
+    pub const NONE: PointingConfig = PointingConfig {
+        sensor: None,
+        cpi: Self::DEFAULT_CPI,
+        swap_xy: false,
+        invert_x: false,
+        invert_y: false,
+        scroll: false,
+        scroll_counts: Self::DEFAULT_SCROLL_COUNTS,
+    };
+}
+
+impl Default for PointingConfig {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// [`Response::Pointing`]: the configuration and the sensor found with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointingStatus {
+    pub config: PointingConfig,
+    /// `None` while no sensor answers on the configured pins.
+    pub found: Option<SensorModel>,
+}
+
 impl HardwareConfig {
     /// Every group of switches on the board, in the order of their positions.
     pub fn wiring<'a>(&'a self, more: &'a [MatrixConfig]) -> impl Iterator<Item = &'a MatrixConfig> + Clone {
@@ -393,6 +482,27 @@ pub struct KeyGeometry {
     pub r: i16,
 }
 
+/// The second rectangle of a key made of two, like an ISO Enter, a stepped
+/// Caps Lock or a big-ass Enter (`x2`, `y2`, `w2`, `h2` in
+/// keyboard-layout-editor). In the units of [`KeyGeometry`]; `x` and `y`
+/// count from the top-left corner of the key's first rectangle, and the key's
+/// rotation turns both rectangles together around the first one's centre.
+/// Kept apart from [`KeyGeometry`] like [`MoreWiring`], so that older
+/// firmware and saves still read, and since few keys have one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPart {
+    /// The key's index in the layout.
+    pub key: u8,
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
+}
+
+/// The keys that have a second rectangle, by ascending [`KeyPart::key`],
+/// each at most once.
+pub type KeyParts = Vec<KeyPart, MAX_KEY_PARTS>;
+
 /// Descriptive data the firmware stores but does not interpret.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
@@ -505,7 +615,8 @@ pub enum Request {
     SetMeta(Meta),
     /// Read up to [`LAYOUT_KEYS_PER_CHUNK`] key shapes from `start`.
     GetLayout { start: u16 },
-    /// Replace the stored key shapes from `start` to the end.
+    /// Replace the stored key shapes from `start` to the end. The second
+    /// rectangles of the keys replaced go too (see [`Request::SetKeyParts`]).
     SetLayout { start: u16, keys: Vec<KeyGeometry, LAYOUT_KEYS_PER_CHUNK> },
     GetSplitStatus,
     /// Write the current configuration to flash.
@@ -579,7 +690,27 @@ pub enum Request {
     /// both would stop it talking over the cable, and a restart into its
     /// bootloader, which only a USB cable reaches.
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    GetPointing,
+    /// The trackball of this board. Takes effect at once; the sensor is set
+    /// up again on its pins. Its pins must be free like those of the wiring.
+    SetPointing(PointingConfig),
+    /// The configurator scrolls for the trackball (`true`), or leaves it to
+    /// the wheel again. While on, a ball that would turn the wheel is sent
+    /// as [`Event::Scroll`] instead, so the computer can scroll by the
+    /// pixel; macOS does not take finer steps from the wheel. Ask again at
+    /// least every [`HOST_SCROLL_MS`]: without that, and when USB goes, the
+    /// keyboard turns the wheel again on its own. Mouse keys always turn the
+    /// wheel. Refused over the cable, as only the typing half scrolls.
+    HostScroll(bool),
+    GetKeyParts,
+    /// The second rectangles of keys made of two. Every key must be in the
+    /// layout already: send this after [`Request::SetLayout`], which drops
+    /// the parts of the keys it replaces.
+    SetKeyParts(KeyParts),
 }
+
+/// How long one [`Request::HostScroll`] lasts.
+pub const HOST_SCROLL_MS: u64 = 1500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Response {
@@ -608,6 +739,8 @@ pub enum Response {
     Indicators(Indicators),
     LayersWith(LayersWith),
     Scan(ScanConfig),
+    Pointing(PointingStatus),
+    KeyParts(KeyParts),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,6 +783,10 @@ pub enum Event {
     /// while it was asked that way to watch keys. A request that got no
     /// answer in time is answered here with [`Error::NotConnected`].
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    /// While [`Request::HostScroll`] is on: what the balls would have turned
+    /// the wheel by, in sensor counts with right and down positive like
+    /// pointer movement. Movement is summed and sent every few milliseconds.
+    Scroll { x: i16, y: i16 },
 }
 
 /// Everything the device sends.

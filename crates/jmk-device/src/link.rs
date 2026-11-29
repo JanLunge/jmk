@@ -10,7 +10,10 @@
 //! piece: see [`crate::sync`]. The half that types also sends its clock, by
 //! which the lights of both move, and what its indicator lights go by.
 //! Requests from the computer for the other half and what it answers travel
-//! in parts as well: see [`crate::peer`].
+//! in parts as well: see [`crate::peer`]. The half that does not type sends
+//! how far its trackball moved: every millisecond on a cable with two wires,
+//! added up over a few on a cable of one, which is slow and shared by both
+//! directions.
 //!
 //! Frame: 0x4A, length, type, payload, CRC-8 over length, type and payload.
 
@@ -59,6 +62,10 @@ const TYPE_CHUNK: u8 = 6;
 const TYPE_CLOCK: u8 = 7;
 const TYPE_ASK: u8 = 8;
 const TYPE_ANSWER: u8 = 9;
+const TYPE_MOTION: u8 = 10;
+/// Trackball movement is added up for this long before it goes over a cable
+/// of one wire.
+const MOTION_MS_ONE_WIRE: Millis = 8;
 const _: () = assert!(MAX_BODY >= 4 + PART);
 
 const FLAG_CLEAN: u8 = 1;
@@ -87,6 +94,19 @@ pub(crate) enum Message {
     /// The sender's time in milliseconds, its active layers and lock keys.
     Clock(u32, (u8, u8)),
     Part(Part),
+    Motion(Motion),
+}
+
+/// How far a trackball moved, with the axes as the user sees them, and
+/// what its half's settings say it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Motion {
+    pub x: i16,
+    pub y: i16,
+    /// The ball scrolls, by its own half's settings.
+    pub scroll: bool,
+    /// Sensor counts per step of the wheel.
+    pub counts: u8,
 }
 
 fn send(link: &mut impl Link, kind: u8, payload: &[u8]) {
@@ -183,6 +203,12 @@ impl Parser {
             (TYPE_CLOCK, [a, b, c, d, layers, locks, ..]) => {
                 Some(Message::Clock(u32::from_le_bytes([*a, *b, *c, *d]), (*layers, *locks)))
             }
+            (TYPE_MOTION, [flags, counts, x0, x1, y0, y1]) => Some(Message::Motion(Motion {
+                x: i16::from_le_bytes([*x0, *x1]),
+                y: i16::from_le_bytes([*y0, *y1]),
+                scroll: flags & 1 != 0,
+                counts: *counts,
+            })),
             (kind @ (TYPE_ASK | TYPE_ANSWER), [id, index, count, bytes @ ..])
                 if !bytes.is_empty() && bytes.len() <= PART && index < count =>
             {
@@ -206,6 +232,7 @@ impl Parser {
 pub(crate) enum Remote {
     Key { pos: u8, pressed: bool },
     Tap(u8),
+    Motion(Motion),
 }
 
 /// What this half tells the other about itself.
@@ -220,6 +247,8 @@ pub(crate) struct Own {
     pub about: Side,
     /// Active layers and lock keys.
     pub shows: (u8, u8),
+    /// The cable has a wire for each direction, and is fast.
+    pub two_wires: bool,
 }
 
 /// What the other half asked for or sent of its keymap on one tick.
@@ -257,6 +286,9 @@ pub(crate) struct Split {
     /// The typing half's layers and lock keys, as heard and as last sent.
     peer_shows: (u8, u8),
     sent_shows: (u8, u8),
+    /// This half's trackball movement not sent yet, and when it was last sent.
+    motion: Motion,
+    motion_sent: Option<Millis>,
 }
 
 impl Split {
@@ -280,6 +312,8 @@ impl Split {
             ahead: 0,
             peer_shows: (1, 0),
             sent_shows: (1, 0),
+            motion: Motion { x: 0, y: 0, scroll: false, counts: 1 },
+            motion_sent: None,
         }
     }
 
@@ -365,6 +399,12 @@ impl Split {
         self.dirty = true;
     }
 
+    /// Add trackball movement to send to the typing half.
+    pub fn add_motion(&mut self, x: i32, y: i32, scroll: bool, counts: u8) {
+        let add = |sum: i16, more: i32| (sum as i32 + more).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.motion = Motion { x: add(self.motion.x, x), y: add(self.motion.y, y), scroll, counts };
+    }
+
     /// Send an encoder click.
     pub fn send_tap(&mut self, link: &mut impl Link, pos: u16) {
         send(link, TYPE_TAP, &[pos as u8]);
@@ -386,6 +426,7 @@ impl Split {
         let mut about = None;
         let mut clock = None;
         let mut post = Post::default();
+        let mut moved: heapless::Vec<Motion, 8> = heapless::Vec::new();
         self.listen(now, link, |message| match message {
             Message::State { host, positions, pressed } => state = Some((host, positions, pressed)),
             Message::Tap(pos) => {
@@ -397,6 +438,9 @@ impl Split {
             Message::Clock(at, shows) => clock = Some((at, shows)),
             Message::Part(part) => {
                 let _ = post.parts.push(part);
+            }
+            Message::Motion(motion) => {
+                let _ = moved.push(motion);
             }
         });
         if let Some((clock, shows)) = clock {
@@ -426,6 +470,18 @@ impl Split {
             for pos in taps {
                 on_remote(Remote::Tap(pos));
             }
+            for motion in moved {
+                on_remote(Remote::Motion(motion));
+            }
+        }
+        let motion = self.motion;
+        let every = if own.two_wires { 1 } else { MOTION_MS_ONE_WIRE };
+        if (motion.x, motion.y) != (0, 0) && self.motion_sent.is_none_or(|at| now - at >= every) {
+            let [x0, x1] = motion.x.to_le_bytes();
+            let [y0, y1] = motion.y.to_le_bytes();
+            send(link, TYPE_MOTION, &[motion.scroll as u8, motion.counts, x0, x1, y0, y1]);
+            self.motion = Motion { x: 0, y: 0, ..motion };
+            self.motion_sent = Some(now);
         }
         if self.dirty || own.host != self.sent_host || self.last_sent.is_none_or(|at| now - at >= RESEND_MS) {
             let bytes = own.positions.div_ceil(8).min(BITMAP);

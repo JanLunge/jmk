@@ -4,7 +4,7 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, POINTING_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -23,6 +23,8 @@ import type {
   LightingConfig,
   MacroStep,
   Meta,
+  PointingConfig,
+  PointingStatus,
   SplitStatus,
 } from './protocol'
 import { LIMITS } from './protocol'
@@ -56,6 +58,8 @@ export interface Session {
   lighting: LightingConfig
   /** Lights that show caps lock or a layer. */
   indicators: Indicators
+  /** This board's trackball; null on firmware from before trackballs. */
+  pointing: PointingStatus | null
   /** The light pin the firmware started with; before protocol 9 a change needs a restart. */
   bootLightPin: Pin | null
   /** A virtual keyboard's lights as they shine right now, in chain order. */
@@ -93,6 +97,16 @@ export interface Session {
 }
 
 let counter = 0
+
+const hostListeners = new Set<(session: Session, event: HostEvent, at: number) => void>()
+/**
+ * Hear what the virtual keyboards type the moment it arrives (`at`, on the
+ * clock of performance.now()), which `typed` alone does not keep. Returns how to stop hearing.
+ */
+export function onHostEvent(listener: (session: Session, event: HostEvent, at: number) => void): () => void {
+  hostListeners.add(listener)
+  return () => void hostListeners.delete(listener)
+}
 
 /** What a change means for the list of steps that can be undone: one more step, or a fresh start. */
 export type ChangeKind = 'edit' | 'reset'
@@ -243,7 +257,16 @@ export const linkFor = (pins: { tx: Pin; rx: Pin }): LinkConfig => (pins.tx === 
 export const canTuneCombos = (session: Session) => session.info.protocol >= COMBO_OPTIONS_PROTOCOL
 /** From this protocol on a cable with a single data wire works (RP2040 and RP2350 only). */
 export const ONE_WIRE_PROTOCOL = 10
+/** Protocol version from which an RP2040 or RP2350 runs a cable of two wires on any pins. */
+export const ANY_PINS_PROTOCOL = 18
+export const canLinkAnyPins = (session: Session) =>
+  session.info.protocol >= ANY_PINS_PROTOCOL && (session.info.mcu === 'Rp2040' || session.info.mcu === 'Rp2350')
 export const canShareWire = (session: Session) => session.info.protocol >= ONE_WIRE_PROTOCOL && (session.info.mcu === 'Rp2040' || session.info.mcu === 'Rp2350')
+/** From this protocol on, keys can be mouse buttons, move the cursor and scroll. */
+export const MOUSE_PROTOCOL = 17
+export const canMouse = (session: Session) => session.info.protocol >= MOUSE_PROTOCOL
+/** Firmware that drives trackballs and has keys for them. */
+export const canTrackball = (session: Session) => session.info.protocol >= POINTING_PROTOCOL
 
 /** Where this board's positions start in the keymap. */
 export const splitOffset = (hardware: HardwareConfig) => (hardware.split === 'None' ? 0 : hardware.split.Half.offset)
@@ -290,6 +313,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     split: { ...NO_SPLIT },
     lighting: noLighting(),
     indicators: { pin: null, active_low: false, list: [] },
+    pointing: null,
     bootLightPin: null,
     lights: [],
     pressed: new Set<number>(),
@@ -324,7 +348,9 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
   if (transport instanceof VirtualTransport) {
     transport.onLights = (colors) => (session.lights = colors)
     transport.onHost = (event) => {
+      const at = performance.now()
       session.typed.push(event)
+      for (const listener of hostListeners) listener(session, event, at)
       if (session.typed.length > 200) session.typed.splice(0, session.typed.length - 200)
     }
   }
@@ -368,6 +394,7 @@ export async function refresh(session: Session): Promise<void> {
   if (canIndicate(session)) session.indicators = await client.indicators()
   if (canColorLayers(session)) session.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
+  if (session.info.protocol >= POINTING_PROTOCOL) session.pointing = await client.pointing()
   session.pressed.clear()
   session.usedLayer.clear()
   for (const listener of listeners) listener(session, 'reset')
@@ -391,6 +418,18 @@ export async function setHardware(session: Session, hardware: HardwareConfig): P
   session.usedLayer.clear()
   await fitLayers(session)
   touch(session, 'reset')
+}
+
+/**
+ * Set up this board's trackball. It takes effect at once; the sensor is
+ * asked again shortly after, as setting it up takes a moment.
+ */
+export async function setPointing(session: Session, config: PointingConfig): Promise<void> {
+  await session.client.setPointing(config)
+  session.pointing = { config, found: session.pointing?.found ?? null }
+  touch(session)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  session.pointing = await session.client.pointing()
 }
 
 export async function setAction(session: Session, layer: number, pos: number, action: Action): Promise<void> {
@@ -569,7 +608,8 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
  * hardware so the file can set up both.
  */
 export function exportDefinition(session: Session, otherHalf?: HardwareConfig): Definition {
-  const halves = [{ hardware: session.hardware }]
+  const own = session.pointing?.config.sensor ? session.pointing.config : undefined
+  const halves: Definition['halves'] = [{ hardware: session.hardware, pointing: own }]
   if (otherHalf) halves.push({ hardware: otherHalf })
   return JSON.parse(
     JSON.stringify({
@@ -600,6 +640,8 @@ export async function applyDefinition(session: Session, definition: Definition, 
   await applyKeymap(session, definition.keymap)
   if (canKeepLetterRows(session)) await session.client.setLetterRows(fitRows(definition.letterRows))
   if (half === 0 && definition.lighting && canLight(session)) await session.client.setLighting(definition.lighting)
+  const pointing = definition.halves[half]?.pointing
+  if (pointing && canTrackball(session)) await session.client.setPointing(pointing)
   await session.client.save()
   await refresh(session)
   session.unsaved = false

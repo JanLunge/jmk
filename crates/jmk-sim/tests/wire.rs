@@ -21,7 +21,7 @@
 
 use jmk_core::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep};
 use jmk_proto::{
-    ColorOrder, Contact, DeviceMessage, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Info, KeyGeometry, Led, LightZone,
+    ColorOrder, Contact, DeviceMessage, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Info, KeyGeometry, KeyPart, Led, LightZone,
     LightingConfig, LinkConfig, MatrixConfig, Mcu, Meta, Request, Response, SplitConfig, SplitStatus, SplitSync,
 };
 use serde::de::{value::Error as Noted, Deserialize, Deserializer, Error as _, Visitor};
@@ -75,7 +75,7 @@ fn types() -> Vec<(&'static str, Shape)> {
         Request, Response, Error, Event, DeviceMessage,
         // What they carry.
         Info, Mcu, HardwareConfig, MatrixConfig, DiodeDirection, EncoderConfig, SplitConfig, LinkConfig,
-        SplitStatus, SplitSync, Contact, LightingConfig, LightZone, Led, ColorOrder, Effect, KeyGeometry, Meta,
+        SplitStatus, SplitSync, Contact, LightingConfig, LightZone, Led, ColorOrder, Effect, KeyGeometry, KeyPart, Meta,
         // The keymap.
         Action, Basic, HoldTapProfile, HoldTapFlavor, Combo, ComboOptions, MacroStep,
     ]

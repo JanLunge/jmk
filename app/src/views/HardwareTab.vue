@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
-import { attempt, toast } from '../lib/app'
+import SmoothScrollCard from '../components/SmoothScrollCard.vue'
+import TrackballCard from '../components/TrackballCard.vue'
+import { attempt, halvesOf, toast } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
@@ -12,6 +14,7 @@ import { SCAN_PROTOCOL } from '../lib/client'
 import { switchCount, wiringParts } from '../lib/definition'
 import { MAX_SETTLE_US, NO_SCAN, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
 import { addKey, linkPins, refresh, role, setHardware, splitOffset, type Session } from '../lib/session'
+import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
 const props = defineProps<{ session: Session }>()
@@ -54,6 +57,9 @@ function describe(part: MatrixConfig): string {
   return `Matrix: ${lines}. The chip switches the ${diodes === 'Col2Row' ? 'rows' : 'columns'} and reads the ${diodes === 'Col2Row' ? 'columns' : 'rows'}.`
 }
 const summary = computed(() => wiringParts(hardware.value).map(describe).filter(Boolean).join(' ') || 'No keys set up.')
+
+/** The Mac app can scroll for this keyboard's trackball by the pixel. */
+const smoothScrollHere = computed(() => canSmoothScroll(props.session) && hasTrackball(halvesOf(props.session)))
 
 const change = (patch: Partial<HardwareConfig>) => attempt(() => setHardware(props.session, { ...hardware.value, ...patch }))
 
@@ -150,7 +156,7 @@ async function onAddProbe(contacts: Contact[]) {
   adding.value = 'idle'
   collector = undefined
   if (pos === undefined) return
-  toast('Key added. Move it into place under Layout, and give it something to do under Keymap.')
+  toast('Key added. Under Keymap, give it something to do and move it into place with Edit layout.')
 }
 onBeforeUnmount(stopAdding)
 
@@ -255,6 +261,9 @@ async function updateFirmware() {
         </p>
       </div>
 
+      <TrackballCard :session="session" />
+      <SmoothScrollCard v-if="smoothScrollHere" />
+
       <div v-if="hardware.matrix !== 'None'" class="card col">
         <h2>A key is missing</h2>
         <p v-if="role(session) !== 'single'" class="muted" data-test="add-key-split">
@@ -294,6 +303,7 @@ async function updateFirmware() {
         </div>
         <p class="muted small">If one click registers twice or only every second click, try another knob type.</p>
       </div>
+
 
       <div class="card col">
         <h2>Firmware</h2>

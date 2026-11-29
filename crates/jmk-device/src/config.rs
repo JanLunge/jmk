@@ -1,7 +1,7 @@
 use heapless::{String, Vec};
 use jmk_core::{Action, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, Keymap, MacroStep};
 use jmk_proto::{
-    Doubles, HardwareConfig, Indicators, KeyGeometry, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
+    Doubles, HardwareConfig, Indicators, KeyGeometry, KeyParts, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, PointingConfig, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
     MAX_LAYERS, MAX_MACROS, MAX_MACRO_NAME, MAX_MACRO_STEPS,
 };
 
@@ -20,6 +20,8 @@ pub struct Config {
     pub combo_options: Vec<ComboOptions, MAX_COMBOS>,
     pub meta: Meta,
     pub layout: Vec<KeyGeometry, MAX_KEYS>,
+    /// The second rectangles of keys in `layout` made of two.
+    pub key_parts: KeyParts,
     /// The steps of all macros, one macro after the other.
     pub macro_steps: Vec<MacroStep, MAX_MACRO_STEPS>,
     /// Where each macro's steps end within `macro_steps`.
@@ -40,6 +42,8 @@ pub struct Config {
     pub layers_with: [u8; MAX_LAYERS],
     /// Which switches read the other way round, and how long lines settle.
     pub scan: ScanConfig,
+    /// This board's trackball.
+    pub pointing: PointingConfig,
     /// How many times the shared part was saved with a change in it; see
     /// [`crate::sync`].
     pub revision: u32,
@@ -48,7 +52,8 @@ pub struct Config {
 }
 
 /// The part both halves of a split hold alike: the keyboard's name, keymap,
-/// behaviours, layers, macros, key shapes, layer colours and what the lights show.
+/// behaviours, layers, macros, key shapes (both rectangles), layer colours and
+/// what the lights show.
 /// The wiring, the light chain and the controller's name are each half's own.
 struct Shared<'a>(&'a Config);
 
@@ -57,45 +62,50 @@ impl serde::Serialize for Shared<'_> {
         use serde::ser::SerializeTuple;
         let config = self.0;
         let layers = &config.actions[..config.layer_count as usize];
-        let mut parts = serializer.serialize_tuple(8 + layers.len())?;
-        parts.serialize_element(&config.layer_count)?;
-        parts.serialize_element(&config.profiles)?;
-        parts.serialize_element(&config.combos)?;
-        parts.serialize_element(&config.layout)?;
-        parts.serialize_element(&config.macro_ends)?;
-        parts.serialize_element(&config.macro_steps)?;
-        parts.serialize_element(&config.layer_colors)?;
-        parts.serialize_element(&config.meta.name)?;
+        let mut out = serializer.serialize_tuple(8 + layers.len())?;
+        out.serialize_element(&config.layer_count)?;
+        out.serialize_element(&config.profiles)?;
+        out.serialize_element(&config.combos)?;
+        out.serialize_element(&config.layout)?;
+        out.serialize_element(&config.macro_ends)?;
+        out.serialize_element(&config.macro_steps)?;
+        out.serialize_element(&config.layer_colors)?;
+        out.serialize_element(&config.meta.name)?;
         for layer in layers {
-            parts.serialize_element(&layer[..])?;
+            out.serialize_element(&layer[..])?;
         }
         // Only when there are any, so that a keymap without named macros reads
         // the same as on firmware from before macros had names.
         let lights = (config.lighting.keys, config.lighting.underglow);
-        let with = config.layers_with != [0; MAX_LAYERS];
+        let parts = !config.key_parts.is_empty();
+        let with = parts || config.layers_with != [0; MAX_LAYERS];
         let lit = with || lights != Default::default();
         let options = lit || config.combo_options.iter().any(|options| *options != ComboOptions::default());
         let rows = options || config.letter_rows.iter().any(|row| !row.is_empty());
         if rows || config.macro_names.iter().any(|name| !name.is_empty()) {
-            parts.serialize_element(&config.macro_names)?;
+            out.serialize_element(&config.macro_names)?;
         }
         // Likewise the letter rows, which came after the names.
         if rows {
-            parts.serialize_element(&config.letter_rows)?;
+            out.serialize_element(&config.letter_rows)?;
         }
         // And the combo options, which came after the rows.
         if options {
-            parts.serialize_element(&config.combo_options)?;
+            out.serialize_element(&config.combo_options)?;
         }
         // And what the lights show, which came after the options.
         if lit {
-            parts.serialize_element(&lights)?;
+            out.serialize_element(&lights)?;
         }
         // And the layers that turn others on, which came after the lights.
         if with {
-            parts.serialize_element(&config.layers_with)?;
+            out.serialize_element(&config.layers_with)?;
         }
-        parts.end()
+        // And the second rectangles of keys, which came after those.
+        if parts {
+            out.serialize_element(&config.key_parts)?;
+        }
+        out.end()
     }
 }
 
@@ -147,6 +157,7 @@ impl Config {
             combo_options: Vec::new(),
             meta: Self::EMPTY_META,
             layout: Vec::new(),
+            key_parts: Vec::new(),
             macro_steps: Vec::new(),
             macro_ends: [0; MAX_MACROS],
             lighting: LightingConfig::NONE,
@@ -158,6 +169,7 @@ impl Config {
             indicators: Indicators { pin: None, active_low: false, list: Vec::new() },
             layers_with: [0; MAX_LAYERS],
             scan: ScanConfig { inverted: Vec::new(), settle_us: 0, drive_idle_high: false },
+            pointing: PointingConfig::NONE,
             revision: 0,
             base: None,
         }
@@ -174,6 +186,7 @@ impl Config {
             combo_options,
             meta,
             layout,
+            key_parts,
             macro_steps,
             macro_ends,
             lighting,
@@ -185,6 +198,7 @@ impl Config {
             indicators,
             layers_with,
             scan,
+            pointing,
             revision,
             base,
         } = self;
@@ -196,6 +210,7 @@ impl Config {
         combo_options.clear();
         *meta = Self::EMPTY_META;
         layout.clear();
+        key_parts.clear();
         macro_steps.clear();
         *macro_ends = [0; MAX_MACROS];
         *lighting = LightingConfig::NONE;
@@ -207,6 +222,7 @@ impl Config {
         *indicators = Self::new().indicators;
         *layers_with = [0; MAX_LAYERS];
         *scan = ScanConfig::default();
+        *pointing = PointingConfig::NONE;
         *revision = 0;
         *base = None;
     }
@@ -271,7 +287,8 @@ impl Config {
         self.combo_options = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
         (self.lighting.keys, self.lighting.underglow) = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
         self.layers_with = if bytes.is_empty() { [0; MAX_LAYERS] } else { take(&mut bytes)? };
-        bytes.is_empty().then_some(())
+        self.key_parts = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
+        (bytes.is_empty() && parts_fit(&self.key_parts, self.layout.len())).then_some(())
     }
 
     fn macro_range(&self, index: usize) -> Option<core::ops::Range<usize>> {
@@ -306,6 +323,13 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// Whether second rectangles are fit to keep with a layout of `keys` keys:
+/// each for a key there, in ascending order, each at most once.
+pub fn parts_fit(parts: &KeyParts, keys: usize) -> bool {
+    let ascending = parts.windows(2).all(|pair| pair[0].key < pair[1].key);
+    ascending && parts.last().is_none_or(|part| (part.key as usize) < keys)
 }
 
 #[derive(Debug, PartialEq, Eq)]

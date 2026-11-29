@@ -28,6 +28,71 @@ pub enum Basic {
     Macro(u8),
     /// Handed to the firmware's plugin hooks via [`crate::Output::custom`].
     Custom(u16),
+    /// Mouse buttons, one bit each: bit 0 is the left button, then right,
+    /// middle, back, forward.
+    MouseButtons(u8),
+    /// Moves the cursor for as long as it is held.
+    MouseMove(Direction),
+    /// Turns the wheel for as long as it is held.
+    MouseWheel(Direction),
+    /// Changes what the trackballs do.
+    Pointing(PointingKey),
+}
+
+/// Keys for the trackballs (or other motion sensors) of a keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointingKey {
+    /// Each press swaps the roles of the balls: the one that moved the
+    /// pointer scrolls and the other way round.
+    SwapRoles,
+    /// While held, every ball scrolls.
+    Scroll,
+    /// While held, the pointer moves a quarter as far, for fine work.
+    Slow,
+    /// Each press switches between scrolling along one axis at a time (the
+    /// one the ball first moves along, until it rests) and scrolling freely,
+    /// as on a canvas. Scrolling starts out kept to one axis.
+    AxisLock,
+    /// Each press makes the pointer a step faster or slower, from a quarter
+    /// to four times its speed. Back to normal when the keyboard restarts.
+    Faster,
+    Slower,
+}
+
+impl PointingKey {
+    /// Its bit in [`MouseKeys::pointing`].
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// Which way a mouse key moves the cursor or turns the wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    /// Its bit in [`MouseKeys::moving`] and [`MouseKeys::wheel`].
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// The mouse keys held right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseKeys {
+    /// As in [`Basic::MouseButtons`].
+    pub buttons: u8,
+    /// One bit per [`Direction`] held by a [`Basic::MouseMove`] key.
+    pub moving: u8,
+    /// One bit per [`Direction`] held by a [`Basic::MouseWheel`] key.
+    pub wheel: u8,
+    /// One bit per [`PointingKey`] held.
+    pub pointing: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,7 +4,7 @@
 import { computed, ref } from 'vue'
 import { carriesKey } from '../lib/drag'
 import type { Legend } from '../lib/keycodes'
-import { bounds, hasKey, knobKey } from '../lib/layout'
+import { bounds, hasKey, knobKey, labelBox, outline, UNIT, type Bounds } from '../lib/layout'
 import type { KeyGeometry } from '../lib/protocol'
 
 const props = withDefaults(
@@ -32,6 +32,10 @@ const props = withDefaults(
     lights?: { x: number; y: number; color: string; under: boolean; marked?: boolean }[]
     /** Largest key size in pixels; the drawing shrinks to fit its box. */
     maxUnit?: number
+    /** The part of the picture to show, when it must hold still while keys are moved. Otherwise what the keys cover. */
+    frame?: Bounds
+    /** Draw the keys on a grid of key units, for arranging them. It thins out a couple of units past the keys, beyond the edge of the picture. */
+    grid?: boolean
   }>(),
   { maxUnit: 62 },
 )
@@ -57,9 +61,23 @@ function land(pos: number, event: DragEvent) {
 }
 
 const PAD = 14
-const box = computed(() => bounds(props.layout))
+const box = computed(() => props.frame ?? bounds(props.layout))
 const viewBox = computed(() => `${box.value.x - PAD} ${box.value.y - PAD} ${box.value.w + 2 * PAD} ${box.value.h + 2 * PAD}`)
-const maxWidth = computed(() => ((box.value.w + 2 * PAD) / 100) * props.maxUnit)
+const maxWidth = computed(() => ((box.value.w + 2 * PAD) / UNIT) * props.maxUnit)
+
+/** Room for the grid, far past any keyboard. */
+const FIELD = { x: -60 * UNIT, y: -60 * UNIT, width: 160 * UNIT, height: 160 * UNIT }
+/** How far past the keys the grid is whole, and where it has gone. */
+const GRID_WHOLE = UNIT / 2
+const GRID_GONE = UNIT * 2.5
+const fades = computed(() => {
+  const { x, y, w, h } = box.value
+  const edge = (size: number) => (GRID_GONE - GRID_WHOLE) / (size + 2 * GRID_GONE)
+  return [
+    { id: 'x', x1: x - GRID_GONE, x2: x + w + GRID_GONE, y1: 0, y2: 0, edge: edge(w) },
+    { id: 'y', x1: 0, x2: 0, y1: y - GRID_GONE, y2: y + h + GRID_GONE, edge: edge(h) },
+  ]
+})
 
 const isKnob = (pos: number) => !!props.knobs?.includes(pos)
 /** Per knob in the picture, the switch it sits on (-1: none). */
@@ -72,13 +90,18 @@ const keys = computed(() =>
     .filter(({ key, pos }) => hasKey(key) && !isKnob(pos) && !underKnob.value.has(pos))
     .map(({ key, pos }) => {
       const legend = props.legend?.(pos)
+      // The legend sits in the larger part of a key made of two, like an ISO Enter.
+      const label = labelBox(key)
       return {
         pos,
-        key,
         legend,
         tint: props.tint?.(pos),
         transform: `rotate(${key.r / 10} ${key.x + key.w / 2} ${key.y + key.h / 2})`,
-        fontSize: fontSize(legend?.main ?? '', key.w),
+        fontSize: fontSize(legend?.main ?? '', label.w),
+        // The cap's edge and its top face, each one outline around both parts of the key.
+        base: outline(key, 3, 13),
+        top: outline(key, { top: 6, right: 9, bottom: 14, left: 9 }, 9),
+        label: { x: label.x + label.w / 2, y: label.y + label.h / 2 },
       }
     }),
 )
@@ -139,14 +162,34 @@ function fontSize(text: string, width: number): number {
       <filter id="jmk-glow" x="-150%" y="-150%" width="400%" height="400%">
         <feGaussianBlur stdDeviation="16" />
       </filter>
+      <template v-if="grid">
+        <pattern id="jmk-grid" :width="UNIT" :height="UNIT" patternUnits="userSpaceOnUse">
+          <path :d="`M ${UNIT} 0 H 0 V ${UNIT}`" class="grid-line" />
+        </pattern>
+        <!-- The grid is whole under the keys and thins out around them, once across and once down. -->
+        <template v-for="fade in fades" :key="fade.id">
+          <linearGradient :id="'jmk-fade-' + fade.id" gradientUnits="userSpaceOnUse" :x1="fade.x1" :y1="fade.y1" :x2="fade.x2" :y2="fade.y2">
+            <stop offset="0" stop-color="#fff" stop-opacity="0" />
+            <stop :offset="fade.edge" stop-color="#fff" />
+            <stop :offset="1 - fade.edge" stop-color="#fff" />
+            <stop offset="1" stop-color="#fff" stop-opacity="0" />
+          </linearGradient>
+          <mask :id="'jmk-mask-' + fade.id" maskUnits="userSpaceOnUse" v-bind="FIELD">
+            <rect v-bind="FIELD" :fill="`url(#jmk-fade-${fade.id})`" />
+          </mask>
+        </template>
+      </template>
     </defs>
+    <g v-if="grid" class="grid" mask="url(#jmk-mask-x)">
+      <rect v-bind="FIELD" fill="url(#jmk-grid)" mask="url(#jmk-mask-y)" />
+    </g>
     <g v-if="lights" class="glows">
       <template v-for="(light, index) in lights" :key="index">
         <circle v-if="light.under && light.color !== '#000000'" :cx="light.x" :cy="light.y" r="46" :fill="light.color" filter="url(#jmk-glow)" />
       </template>
     </g>
     <g
-      v-for="{ pos, key, legend, tint, transform, fontSize } in keys"
+      v-for="{ pos, legend, tint, transform, fontSize, base, top, label } in keys"
       :key="pos"
       class="key"
       :class="[
@@ -171,18 +214,12 @@ function fontSize(text: string, width: number): number {
       @pointerup="interactive && emit('up', pos, $event)"
     >
       <g class="cap">
-        <rect class="base" :x="key.x + 3" :y="key.y + 3" :width="key.w - 6" :height="key.h - 6" rx="13" />
-        <rect class="top" :x="key.x + 9" :y="key.y + 6" :width="key.w - 18" :height="key.h - 20" rx="9" />
-        <text
-          v-if="legend?.main"
-          class="main"
-          :x="key.x + key.w / 2"
-          :y="key.y + (legend.sub ? key.h / 2 - 8 : key.h / 2 - 3)"
-          :font-size="fontSize"
-        >
+        <path class="base" :d="base" />
+        <path class="top" :d="top" />
+        <text v-if="legend?.main" class="main" :x="label.x" :y="label.y + (legend.sub ? -8 : -3)" :font-size="fontSize">
           {{ legend.main }}
         </text>
-        <text v-if="legend?.sub" class="sub" :x="key.x + key.w / 2" :y="key.y + key.h / 2 + 19">{{ legend.sub }}</text>
+        <text v-if="legend?.sub" class="sub" :x="label.x" :y="label.y + 19">{{ legend.sub }}</text>
       </g>
     </g>
     <g v-for="dial in dials" :key="'knob' + dial.pos" class="dial" :class="{ interactive }" :transform="dial.transform" :data-knob="dial.pos">
@@ -233,6 +270,18 @@ function fontSize(text: string, width: number): number {
   touch-action: none;
 }
 
+/* Only to look at: what lies under it stays clickable. */
+.grid {
+  pointer-events: none;
+}
+
+.grid-line {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.5;
+  opacity: 0.6;
+}
+
 .cap {
   transition: transform 0.09s var(--ease);
   transform-box: fill-box;
@@ -243,6 +292,7 @@ function fontSize(text: string, width: number): number {
   fill: var(--cap);
   stroke: transparent;
   stroke-width: 3;
+  stroke-linejoin: round;
   transition:
     stroke 0.15s,
     fill 0.15s;

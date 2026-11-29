@@ -17,6 +17,22 @@ export type Basic =
   | { OneShotMods: number }
   | { Macro: number }
   | { Custom: number }
+  /** Mouse buttons, one bit each: left, right, middle, back, forward. */
+  | { MouseButtons: number }
+  /** Moves the cursor while held. */
+  | { MouseMove: Direction }
+  /** Turns the wheel while held. */
+  | { MouseWheel: Direction }
+  /** Changes what the trackballs do. */
+  | { Pointing: PointingKey }
+
+export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
+/**
+ * Trackball keys: swap the balls' roles, scroll with every ball while held,
+ * slow the pointer while held, switch scrolling between one axis and free,
+ * and step the pointer faster or slower.
+ */
+export type PointingKey = 'SwapRoles' | 'Scroll' | 'Slow' | 'AxisLock' | 'Faster' | 'Slower'
 
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
 
@@ -150,13 +166,29 @@ export interface Indicators {
   list: Indicator[]
 }
 
-/** Hundredths of a key unit; rotation in tenths of a degree. w = 0 marks a position without a key. */
-export interface KeyGeometry {
+/** A rectangle in hundredths of a key unit. */
+export interface KeyRect {
   x: number
   y: number
   w: number
   h: number
+}
+
+/** Hundredths of a key unit; rotation in tenths of a degree. w = 0 marks a position without a key. */
+export interface KeyGeometry extends KeyRect {
   r: number
+  /**
+   * A second rectangle for a key made of two, like an ISO Enter (`x2`, `y2`,
+   * `w2`, `h2` in keyboard-layout-editor). Its `x` and `y` count from the
+   * key's top-left corner; the key's rotation turns both around the first
+   * rectangle's centre. The keyboard keeps these apart, as `KeyPart`s.
+   */
+  second?: KeyRect
+}
+
+/** A key's second rectangle the way the keyboard keeps it: `key` is its index in the layout. */
+export interface KeyPart extends KeyRect {
+  key: number
 }
 
 export interface Meta {
@@ -199,6 +231,33 @@ export interface SplitStatus {
  * half is fetching this one's. Conflict: both changed while apart.
  */
 export type SplitSync = 'Unknown' | 'Same' | 'Behind' | 'Ahead' | 'Conflict'
+
+/** The four pins of a trackball's sensor. */
+export interface SensorWiring {
+  sck: Pin
+  mosi: Pin
+  miso: Pin
+  cs: Pin
+}
+export type SensorModel = 'Pmw3360' | 'Pmw3389'
+/** A trackball on one board (one half of a split). */
+export interface PointingConfig {
+  /** null for a board without one. */
+  sensor: SensorWiring | null
+  cpi: number
+  swap_xy: boolean
+  invert_x: boolean
+  invert_y: boolean
+  /** The ball turns the wheel instead of moving the pointer. */
+  scroll: boolean
+  /** Sensor counts per step of the wheel. */
+  scroll_counts: number
+}
+export interface PointingStatus {
+  config: PointingConfig
+  /** null while no sensor answers on the configured pins. */
+  found: SensorModel | null
+}
 
 export type Contact = { Ground: Pin } | { Supply: Pin } | { Link: { driven: Pin; sensed: Pin } }
 
@@ -257,6 +316,13 @@ export type Request =
   | { SetScan: ScanConfig }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
+  | 'GetPointing'
+  | { SetPointing: PointingConfig }
+  /** The app scrolls for the trackball while this is renewed (see HOST_SCROLL_MS), or stops with false. */
+  | { HostScroll: boolean }
+  | 'GetKeyParts'
+  /** By ascending key; every key must be in the layout. Send after `SetLayout`, which drops the parts of the keys it replaces. */
+  | { SetKeyParts: KeyPart[] }
 
 export type DeviceError =
   | 'Malformed'
@@ -293,6 +359,8 @@ export type Response =
   | { Indicators: Indicators }
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
+  | { Pointing: PointingStatus }
+  | { KeyParts: KeyPart[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
@@ -303,10 +371,15 @@ export type DeviceEvent =
   | { Layers: number }
   /** A message from the other half of a split, in the bytes it would send over USB. */
   | { Peer: number[] }
+  /** While the app scrolls for the trackball: what it would have turned the wheel by, in sensor counts, right and down positive. */
+  | { Scroll: { x: number; y: number } }
 export type DeviceMessage = { Response: Response } | { Event: DeviceEvent }
 
 /** What a virtual keyboard's computer would receive. */
-export type HostEvent = { Keyboard: { mods: number; keys: number[] } } | { Consumer: number }
+export type HostEvent =
+  | { Keyboard: { mods: number; keys: number[] } }
+  | { Consumer: number }
+  | { Mouse: { buttons: number; x: number; y: number; wheel: number; pan: number } }
 
 /** `Sensor`: a light-beam key powered unless `power` is driven high, its comparator driving `out` low while closed. */
 export type Wire =
@@ -320,10 +393,15 @@ export interface Wiring {
   encoders: [Pin, Pin][]
 }
 
+/** How long one `HostScroll` request lasts on the keyboard, in milliseconds. */
+export const HOST_SCROLL_MS = 1500
+
 export const LIMITS = {
   actionsPerChunk: 16,
   macroStepsPerChunk: 32,
   layoutKeysPerChunk: 16,
+  /** Keys that can have a second rectangle. */
+  keyParts: 16,
   macros: 16,
   macroSteps: 512,
   combos: 16,
