@@ -172,14 +172,14 @@ export const MOUSE_ACTIONS: { basic: Basic; label: string; name: string }[] = [
   { basic: { MouseWheel: 'Right' }, label: 'W→', name: 'Wheel right' },
 ]
 
-/** Keys for the trackballs. */
-export const TRACKBALL_ACTIONS: { basic: Basic; label: string; name: string }[] = [
-  { basic: { Pointing: 'SwapRoles' }, label: 'Swap', name: 'Swap the trackballs: pointer and scrolling' },
-  { basic: { Pointing: 'Scroll' }, label: 'Scroll', name: 'Every trackball scrolls while held' },
-  { basic: { Pointing: 'Slow' }, label: 'Slow', name: 'Slow pointer while held' },
-  { basic: { Pointing: 'AxisLock' }, label: 'Axis', name: 'Scroll along one axis or freely (switches)' },
-  { basic: { Pointing: 'Faster' }, label: 'Ptr+', name: 'Pointer faster' },
-  { basic: { Pointing: 'Slower' }, label: 'Ptr−', name: 'Pointer slower' },
+/** Keys for the trackballs; `about` says more where the name is short. */
+export const TRACKBALL_ACTIONS: { basic: Basic; label: string; name: string; about: string }[] = [
+  { basic: { Pointing: 'SwapRoles' }, label: 'Swap', name: 'Swap trackballs', about: 'The ball that moved the pointer scrolls, and the other way round' },
+  { basic: { Pointing: 'Scroll' }, label: 'Scroll', name: 'Scroll while held', about: 'Every trackball scrolls while this key is held' },
+  { basic: { Pointing: 'Slow' }, label: 'Slow', name: 'Slow while held', about: 'The pointer moves a quarter as far while this key is held' },
+  { basic: { Pointing: 'AxisLock' }, label: 'Axis', name: 'Scroll axis lock', about: 'Switches between scrolling along one axis at a time and scrolling freely' },
+  { basic: { Pointing: 'Faster' }, label: 'Ptr+', name: 'Pointer faster', about: 'Each press makes the pointer a step faster' },
+  { basic: { Pointing: 'Slower' }, label: 'Ptr−', name: 'Pointer slower', about: 'Each press makes the pointer a step slower' },
 ]
 
 /** The entry above, or among the trackball keys, for this action. */

@@ -307,7 +307,7 @@ const summary = computed(() => {
         <template v-if="canTrackball(session)">
           <h3 class="trackball-title">Trackball</h3>
           <div class="grid big">
-            <button v-for="each in TRACKBALL_ACTIONS" :key="each.name" class="key-btn" :class="{ on: same(each.basic) }" :title="each.name" :data-test="'trackball-' + each.label" draggable="true" @dragstart="drag($event, { basic: each.basic })" @click="choose(each.basic)">
+            <button v-for="each in TRACKBALL_ACTIONS" :key="each.name" class="key-btn" :class="{ on: same(each.basic) }" :title="each.about" :data-test="'trackball-' + each.label" draggable="true" @dragstart="drag($event, { basic: each.basic })" @click="choose(each.basic)">
               {{ each.name }}
             </button>
           </div>
