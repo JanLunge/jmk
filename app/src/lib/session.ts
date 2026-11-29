@@ -6,7 +6,7 @@ import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
-import { localPositions, wiringParts } from './definition'
+import { localPositions, partPins, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
 import { DEFINITION_SCHEMA } from './definition'
 import type {
@@ -262,6 +262,30 @@ export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undef
   if (split === 'None' || 'Ble' in split.Half.link) return undefined
   if ('Wire' in split.Half.link) return { tx: split.Half.link.Wire.pin, rx: split.Half.link.Wire.pin }
   return split.Half.link.Uart
+}
+
+/**
+ * Pins this board already uses, as the keyboard checks them: reserved pins,
+ * keys, knobs, the cable, the lights, the plain light, the battery and the
+ * trackball's sensor. A new part goes on a pin outside this set.
+ */
+export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointing'>): Set<Pin> {
+  const { hardware, lighting, indicators, power, pointing } = session
+  const used = new Set<Pin>(hardware.reserved_pins)
+  wiringParts(hardware).flatMap(partPins).forEach((pin) => used.add(pin))
+  hardware.encoders.forEach((encoder) => [encoder.a, encoder.b].forEach((pin) => used.add(pin)))
+  const link = linkPins(hardware)
+  if (link) [link.tx, link.rx].forEach((pin) => used.add(pin))
+  if (lighting.pin !== null) used.add(lighting.pin)
+  if (indicators.pin !== null) used.add(indicators.pin)
+  if (typeof power.battery === 'object') {
+    const { pin, enable_low } = power.battery.Divider
+    used.add(pin)
+    if (enable_low !== null) used.add(enable_low)
+  }
+  const sensor = pointing?.config.sensor
+  if (sensor) Object.values(sensor).forEach((pin) => used.add(pin))
+  return used
 }
 
 /** A half set up to talk to the other one by Bluetooth: whether it is the main half. */

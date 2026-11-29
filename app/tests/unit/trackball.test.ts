@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
 import { describeBasic, legend, TRACKBALL_ACTIONS } from '../../src/lib/keycodes'
 import type { PointingConfig } from '../../src/lib/protocol'
-import { applyDefinition, canTrackball, exportDefinition, openSession, setPointing, type Session } from '../../src/lib/session'
+import { applyDefinition, canTrackball, exportDefinition, openSession, pinsInUse, setHardware, setPointing, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -48,6 +48,21 @@ describe('trackballs', () => {
     // A pin used twice is refused, and the setting stays as it was.
     await expect(during(setPointing(session, { ...BALL, sensor: { ...BALL.sensor!, sck: 21 } }))).rejects.toThrow()
     expect(session.pointing?.config).toEqual(BALL)
+  })
+
+  it('should avoid using pins already in use', async () => {
+    const session = await macropad()
+    const usable = [...Array(48).keys()].filter((pin) => Math.floor(session.info.usable_pins / 2 ** pin) % 2 === 1)
+    // Keys on the first two pins, where a trackball once went by default.
+    const keys = usable.slice(0, 2)
+    await during(setHardware(session, { ...session.hardware, matrix: { Direct: { pins: keys, active_high: false } } }))
+    const used = pinsInUse(session)
+    expect([...used]).toEqual(expect.arrayContaining(keys))
+    // The first four pins not in use, taken without looking as the
+    // trackball card does, are accepted.
+    const [sck, mosi, miso, cs] = usable.filter((pin) => !used.has(pin))
+    await during(setPointing(session, { ...BALL, sensor: { sck, mosi, miso, cs } }))
+    expect(pinsInUse(session)).toEqual(new Set([...used, sck, mosi, miso, cs]))
   })
 
   it('travel with a keyboard file', async () => {
