@@ -47,6 +47,8 @@ What has actually run on hardware:
   without diodes, a duplex matrix, or a mix of them on one board
 - rotary knobs, split keyboards over a serial cable, RGB underglow and
   per-key lights
+- trackballs (PMW3360/3389) that move the pointer or scroll, with
+  pixel-smooth scrolling on macOS through the desktop app
 - layers, hold-tap, combos (keys together or one after the other, per layer), one-shot modifiers, macros you can record
 - keymap editor: click or drag keys, or just type on your normal keyboard to
   fill in key after key

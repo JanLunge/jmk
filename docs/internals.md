@@ -217,3 +217,40 @@ through `pkexec` when it sees a keyboard it may not open.
   its own sandbox whatever the rule says.
 - A firmware update copies a file onto the drive the board shows up as, which
   the desktop has to mount by itself, as GNOME and KDE do.
+
+## Smooth trackball scrolling on macOS
+
+A ball that scrolls turns the USB wheel: one step per `scroll_counts` of
+movement (`crates/jmk-device/src/cursor.rs`). macOS ignores the finer steps
+a wheel can announce and makes every step a jump of several lines, so a
+slowly rolled ball scrolls in jerks. The Mac app can scroll for the ball
+instead, by the pixel, the way a trackpad does.
+
+- The app sends `Request::HostScroll(true)` (protocol 19) to each board on
+  USB that belongs to a keyboard with a trackball, every 500 ms. While it
+  lasts, ball movement that would turn the wheel (the scroll branch of
+  `move_cursor` in `device.rs`, the other half's ball over the cable
+  included) is summed and sent as `Event::Scroll { x, y }` every 4 ms, in
+  sensor counts with right and down positive. Wheel keys stay on USB.
+- The keyboard turns the wheel again by itself when no request came for
+  `HOST_SCROLL_MS` (1.5 s), when USB goes, or on `HostScroll(false)`, which
+  the app sends when the setting is turned off or the window closes. So
+  quitting POG, a crash or unplugging never leaves the ball dead for long.
+- Only the typing half scrolls. The other half refuses the request when it
+  comes over the cable (`Request::Peer`), since its events would not reach
+  the computer.
+- `app/src/lib/smoothscroll.ts` turns counts into pixels (speed in pixels
+  per count, fractions kept for the next step) and frames them as a gesture:
+  began, changed, and ended after an 80 ms pause. The direction follows
+  macOS's natural scrolling setting like the wheel does, and can be reversed.
+- `app/electron/scroll.cjs` posts them with Core Graphics:
+  `CGEventCreateScrollWheelEvent2` in pixel units, marked continuous, with
+  the scroll phase set, so apps rubber-band and scroll as for a trackpad.
+  It reaches Core Graphics through koffi, a foreign function interface that
+  comes ready-built for each platform: building the app needs no compiler or
+  helper program, and the events come from POG itself.
+- Posting events for other apps needs the Accessibility permission. The
+  setting asks macOS for it (`CGRequestPostEventAccess`) and links to the
+  list in System Settings; until it is given, the keyboard is not asked and
+  the ball keeps the wheel. Started with `npm start` from a terminal, macOS
+  asks on behalf of the terminal app, not POG.
