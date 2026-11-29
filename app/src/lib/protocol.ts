@@ -302,6 +302,8 @@ export type Request =
   | { Peer: number[] }
   | 'GetPointing'
   | { SetPointing: PointingConfig }
+  /** The app scrolls for the trackball while this is renewed (see HOST_SCROLL_MS), or stops with false. */
+  | { HostScroll: boolean }
 
 export type DeviceError =
   | 'Malformed'
@@ -349,6 +351,8 @@ export type DeviceEvent =
   | { Layers: number }
   /** A message from the other half of a split, in the bytes it would send over USB. */
   | { Peer: number[] }
+  /** While the app scrolls for the trackball: what it would have turned the wheel by, in sensor counts, right and down positive. */
+  | { Scroll: { x: number; y: number } }
 export type DeviceMessage = { Response: Response } | { Event: DeviceEvent }
 
 /** What a virtual keyboard's computer would receive. */
@@ -368,6 +372,9 @@ export interface Wiring {
   switches: Wire[]
   encoders: [Pin, Pin][]
 }
+
+/** How long one `HostScroll` request lasts on the keyboard, in milliseconds. */
+export const HOST_SCROLL_MS = 1500
 
 export const LIMITS = {
   actionsPerChunk: 16,
