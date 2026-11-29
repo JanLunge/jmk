@@ -350,12 +350,19 @@ export function pairByCable(session: Session): void {
 
 /**
  * Write a keyboard's settings to its flash. The other half of a split is
- * brought level first if it differs, and saved too.
+ * brought level first if it differs, and saved too, unless each half was
+ * changed while the two were apart: then the user is asked which keymap
+ * to keep (see `reconcile`), and nothing is overwritten here.
  */
 export async function saveAll(session: Session): Promise<void> {
   await save(session)
   const partner = partnerOf(session)
   if (!partner || !isReadyHalf(session) || !isReadyHalf(partner)) return
+  if (!cabled(session, partner)) {
+    session.split = await session.client.splitStatus()
+    partner.split = await partner.client.splitStatus()
+    if (decide(session.split, partner.split) === 'conflict') return
+  }
   await alignHalves(session, partner)
   if (partner.unsaved) await save(partner)
   // Joined by their cable the halves notice by themselves that they agree.
