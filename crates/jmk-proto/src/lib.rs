@@ -14,13 +14,13 @@ use serde::{Deserialize, Serialize};
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
 /// halves of a split share what their lights show; 13 lights that show a state;
 /// 14 layers that are on while others are; 15 [`Request::SetScan`]; 16 [`Request::Peer`];
-/// 17 mouse keys; 18 [`Request::SetPointing`].
-pub const PROTOCOL_VERSION: u16 = 18;
+/// 17 mouse keys; 18 [`Request::SetPointing`]; 19 [`Request::HostScroll`].
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 7, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 8, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -668,7 +668,18 @@ pub enum Request {
     /// The trackball of this board. Takes effect at once; the sensor is set
     /// up again on its pins. Its pins must be free like those of the wiring.
     SetPointing(PointingConfig),
+    /// The configurator scrolls for the trackball (`true`), or leaves it to
+    /// the wheel again. While on, a ball that would turn the wheel is sent
+    /// as [`Event::Scroll`] instead, so the computer can scroll by the
+    /// pixel; macOS does not take finer steps from the wheel. Ask again at
+    /// least every [`HOST_SCROLL_MS`]: without that, and when USB goes, the
+    /// keyboard turns the wheel again on its own. Mouse keys always turn the
+    /// wheel. Refused over the cable, as only the typing half scrolls.
+    HostScroll(bool),
 }
+
+/// How long one [`Request::HostScroll`] lasts.
+pub const HOST_SCROLL_MS: u64 = 1500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Response {
@@ -740,6 +751,10 @@ pub enum Event {
     /// while it was asked that way to watch keys. A request that got no
     /// answer in time is answered here with [`Error::NotConnected`].
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    /// While [`Request::HostScroll`] is on: what the balls would have turned
+    /// the wheel by, in sensor counts with right and down positive like
+    /// pointer movement. Movement is summed and sent every few milliseconds.
+    Scroll { x: i16, y: i16 },
 }
 
 /// Everything the device sends.

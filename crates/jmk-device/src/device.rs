@@ -5,7 +5,7 @@ use jmk_proto::{
     Contact, DeviceMessage, Error, Event, HardwareConfig, Info, LightingConfig, MatrixConfig, Mcu, Pin, PointingConfig, PointingStatus, Request, Response, ScanConfig,
     SensorModel, SensorWiring, SplitConfig, SplitStatus, SplitSync,
     ACTIONS_PER_CHUNK, LAYOUT_KEYS_PER_CHUNK, MACRO_STEPS_PER_CHUNK, MAX_CONTACTS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
-    MAX_LAYERS, MAX_MACROS, PROTOCOL_VERSION,
+    HOST_SCROLL_MS, MAX_LAYERS, MAX_MACROS, PROTOCOL_VERSION,
 };
 
 use crate::config::{Config, MacroError};
@@ -28,6 +28,9 @@ const RETRY_MS: Millis = 60;
 /// been gone this long: nobody is listening any more. Longer than a restart
 /// of the link takes after a change to the setup.
 const PEER_WATCH_MS: Millis = 1000;
+/// Time between two [`Event::Scroll`]s. Smooth enough for any screen, and
+/// leaves the settings channel room for replies.
+const SCROLL_EVENT_MS: Millis = 4;
 
 /// A keymap on its way from the other half.
 struct Fetch {
@@ -110,6 +113,13 @@ pub struct Device<'a, P, F> {
     speed: usize,
     /// The trackball keys held on the last pass, one bit per [`PointingKey`].
     pointing_held: u8,
+    /// Until when the configurator scrolls for the balls; see
+    /// [`Request::HostScroll`].
+    host_scroll: Option<Millis>,
+    /// Ball movement for the configurator's scrolling not sent yet, and
+    /// when the last [`Event::Scroll`] went.
+    scrolled: (i32, i32),
+    scroll_sent: Millis,
 }
 
 impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
@@ -165,6 +175,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             axis_lock: true,
             speed: crate::cursor::NORMAL_SPEED,
             pointing_held: 0,
+            host_scroll: None,
+            scrolled: (0, 0),
+            scroll_sent: 0,
         }
     }
 
@@ -205,6 +218,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// types for both. Assumed true until the port says otherwise.
     pub fn set_host(&mut self, present: bool) {
         self.host = present;
+        if !present {
+            // Nobody is there to scroll for the balls any more.
+            self.host_scroll = None;
+        }
     }
 
     /// Tell the device which lock keys are on, as in the keyboard's output
@@ -217,7 +234,15 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// `link` leads to the other half; pass `&mut ()` if there is none.
     pub fn poll(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, mut event: impl FnMut(Event)) {
         self.now = now;
-        let Self { scanner, config, engine, cursor, pins, watch_keys, reported_layers, split, lights, leading, digest, peer_watch, swapped, axis_lock, speed, pointing_held, .. } = self;
+        if self.host_scroll.is_some_and(|until| now >= until) {
+            // The configurator stopped asking: the wheel takes over again.
+            self.host_scroll = None;
+        }
+        if self.host_scroll.is_none() {
+            self.scrolled = (0, 0);
+        }
+        let host_scrolls = self.host_scroll.is_some();
+        let Self { scanner, config, engine, cursor, pins, watch_keys, reported_layers, split, lights, leading, digest, peer_watch, swapped, axis_lock, speed, pointing_held, scrolled, scroll_sent, .. } = self;
         // This board's trackball, with its axes as the user sees them.
         let ball = {
             let (x, y) = core::mem::take(&mut self.motion);
@@ -354,13 +379,21 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 }
                 for motion in balls {
                     if *leading {
-                        move_cursor(cursor, motion, keys, *swapped, crate::cursor::SPEEDS[*speed]);
+                        let to_host = if host_scrolls { Some(&mut *scrolled) } else { None };
+                        move_cursor(cursor, motion, keys, *swapped, crate::cursor::SPEEDS[*speed], to_host);
                     } else if is_half {
                         // The other half types and moves the pointer.
                         split.add_motion(motion.x as i32, motion.y as i32, motion.scroll, motion.counts);
                     }
                 }
                 cursor.tick(keys, now, out);
+                if *scrolled != (0, 0) && now - *scroll_sent >= SCROLL_EVENT_MS {
+                    let x = scrolled.0.clamp(i16::MIN as i32, i16::MAX as i32);
+                    let y = scrolled.1.clamp(i16::MIN as i32, i16::MAX as i32);
+                    *scrolled = (scrolled.0 - x, scrolled.1 - y);
+                    *scroll_sent = now;
+                    event(Event::Scroll { x: x as i16, y: y as i16 });
+                }
                 // Tell a watching configurator which layer each press used
                 // and which layers are on, so it can show what a key did.
                 let resolved = engine.take_resolved();
@@ -441,7 +474,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             }
             // Both would stop this half talking over the cable, and the
             // bootloader waits for a USB cable this half may not have.
-            Ok(Request::StartProbe(_) | Request::HoldLow(Some(_)) | Request::Reboot { bootloader: true } | Request::Peer(_)) => {
+            // Scrolling for the balls happens on the half that types, and
+            // its events only reach the computer from there.
+            Ok(Request::StartProbe(_) | Request::HoldLow(Some(_)) | Request::Reboot { bootloader: true } | Request::Peer(_) | Request::HostScroll(_)) => {
                 Response::Error(Error::Unsupported)
             }
             Ok(request) => self.handle(request, out),
@@ -653,6 +688,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     self.sensor = None;
                 }
                 self.config.pointing = pointing;
+                Ok(Response::Ok)
+            }
+            Request::HostScroll(on) => {
+                self.host_scroll = on.then_some(self.now + HOST_SCROLL_MS);
                 Ok(Response::Ok)
             }
             Request::SetScan(scan) => {
@@ -967,12 +1006,16 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 
 /// Hand a ball's movement to the pointer or the wheel. A ball scrolls when
 /// its settings say so, the other way round while the balls are swapped,
-/// and always while a scroll key is held.
-fn move_cursor(cursor: &mut Cursor, motion: Motion, keys: MouseKeys, swapped: bool, speed: u16) {
+/// and always while a scroll key is held. Scrolling goes to `to_host`
+/// instead of the wheel while the configurator scrolls.
+fn move_cursor(cursor: &mut Cursor, motion: Motion, keys: MouseKeys, swapped: bool, speed: u16, to_host: Option<&mut (i32, i32)>) {
     let held = |key: PointingKey| keys.pointing & key.bit() != 0;
     let (x, y) = (motion.x as i32, motion.y as i32);
     if motion.scroll != swapped || held(PointingKey::Scroll) {
-        cursor.scroll(x, y, motion.counts);
+        match to_host {
+            Some(sum) => *sum = (sum.0.saturating_add(x), sum.1.saturating_add(y)),
+            None => cursor.scroll(x, y, motion.counts),
+        }
     } else {
         cursor.point(x, y, speed, held(PointingKey::Slow));
     }
