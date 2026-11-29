@@ -43,16 +43,27 @@ export class ReportReader {
   private mods = 0
   private consumer = 0
 
+  /**
+   * Keys and media keys make strokes. Anything else a keyboard sends makes
+   * none: a mouse button is no key to the key log or the typing test.
+   */
   read(event: HostEvent): Stroke[] {
+    if ('Keyboard' in event) return this.keyboard(event.Keyboard)
+    if ('Consumer' in event) return this.media(event.Consumer)
+    return []
+  }
+
+  private media(usage: number): Stroke[] {
     const out: Stroke[] = []
-    if ('Consumer' in event) {
-      const label = (usage: number) => MEDIA_KEYS.find((key) => key.usage === usage)?.label ?? 'Media'
-      if (this.consumer && this.consumer !== event.Consumer) out.push({ key: `c${this.consumer}`, down: false, label: label(this.consumer), kind: 'other' })
-      if (event.Consumer && this.consumer !== event.Consumer) out.push({ key: `c${event.Consumer}`, down: true, label: label(event.Consumer), kind: 'other' })
-      this.consumer = event.Consumer
-      return out
-    }
-    const { mods, keys } = event.Keyboard
+    const label = (usage: number) => MEDIA_KEYS.find((key) => key.usage === usage)?.label ?? 'Media'
+    if (this.consumer && this.consumer !== usage) out.push({ key: `c${this.consumer}`, down: false, label: label(this.consumer), kind: 'other' })
+    if (usage && this.consumer !== usage) out.push({ key: `c${usage}`, down: true, label: label(usage), kind: 'other' })
+    this.consumer = usage
+    return out
+  }
+
+  private keyboard({ mods, keys }: { mods: number; keys: number[] }): Stroke[] {
+    const out: Stroke[] = []
     const modifier = (bit: number, down: boolean): Stroke => ({ key: `m${bit}`, down, label: MOD_BITS.find((each) => each.bit === bit)!.label, kind: 'other' })
     // Modifiers go down before the keys they change, and come up after them.
     for (const { bit } of MOD_BITS) if (mods & bit && !(this.mods & bit)) out.push(modifier(bit, true))
