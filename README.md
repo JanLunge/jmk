@@ -47,8 +47,6 @@ What has actually run on hardware:
   without diodes, a duplex matrix, or a mix of them on one board
 - rotary knobs, split keyboards over a serial cable, RGB underglow and
   per-key lights
-- trackballs (PMW3360/3389) that move the pointer or scroll, with
-  pixel-smooth scrolling on macOS through the desktop app
 - layers, hold-tap, combos (keys together or one after the other, per layer), one-shot modifiers, macros you can record
 - keymap editor: click or drag keys, or just type on your normal keyboard to
   fill in key after key
@@ -63,7 +61,8 @@ What has actually run on hardware:
 - trackballs (PixArt PMW3360 and PMW3389) on either half of a split: each one
   points or scrolls, with keys to swap them, scroll while held, keep scrolling
   to one axis or let it go free, and slow down or speed up the pointer;
-  high-resolution scrolling where the computer supports it (Windows, Linux)
+  high-resolution scrolling where the computer supports it (Windows, Linux),
+  and pixel-smooth scrolling on macOS through the desktop app
 - virtual keyboards that run the real firmware logic, so you can try all of
   it without hardware
 
