@@ -1770,3 +1770,125 @@ fn the_sensor_is_turned_and_its_pins_are_its_own() {
         other => panic!("expected the trackball, got {other:?}"),
     }
 }
+
+// --- The configurator scrolls for the trackball -------------------------------
+
+/// A ball that turns the wheel, one step per 10 counts.
+fn scrolling_ball() -> jmk_proto::PointingConfig {
+    jmk_proto::PointingConfig { scroll: true, scroll_counts: 10, ..Default::default() }
+}
+
+/// What the balls scrolled by in `Event::Scroll`s since the last call.
+fn scrolled(rig: &mut Rig) -> (i32, i32) {
+    rig.events().into_iter().fold((0, 0), |sum, event| match event {
+        Event::Scroll { x, y } => (sum.0 + x as i32, sum.1 + y as i32),
+        _ => sum,
+    })
+}
+
+#[test]
+fn a_scrolling_ball_turns_the_wheel_until_the_configurator_takes_over() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetPointing(scrolling_ball()));
+    // Rolled towards the user: the wheel turns down.
+    rig.kb.move_ball(0, 30);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 -3,0"]);
+
+    rig.ok(Request::HostScroll(true));
+    for _ in 0..10 {
+        rig.kb.move_ball(3, -7);
+        rig.run(1);
+    }
+    rig.run(10);
+    assert!(rig.out().is_empty(), "the wheel stays still");
+    // Every count arrives, summed into a few events.
+    let events = rig.events();
+    assert!((2..=4).contains(&events.len()), "{events:?}");
+    let sum = events.iter().fold((0, 0), |sum, event| match event {
+        Event::Scroll { x, y } => (sum.0 + *x as i32, sum.1 + *y as i32),
+        other => panic!("unexpected event {other:?}"),
+    });
+    assert_eq!(sum, (30, -70));
+
+    // Turned off: the wheel again.
+    rig.ok(Request::HostScroll(false));
+    rig.kb.move_ball(0, -10);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 1,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_wheel_comes_back_when_the_configurator_stops_asking() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(Request::HostScroll(true));
+    // Renewed in time it stays on.
+    for _ in 0..4 {
+        rig.run(jmk_proto::HOST_SCROLL_MS - 100);
+        rig.ok(Request::HostScroll(true));
+    }
+    rig.kb.move_ball(0, 20);
+    rig.run(10);
+    assert_eq!(scrolled(&mut rig), (0, 20));
+    assert!(rig.out().is_empty());
+    // Not renewed: back to the wheel.
+    rig.run(jmk_proto::HOST_SCROLL_MS);
+    rig.kb.move_ball(0, 20);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 -2,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_wheel_comes_back_when_usb_goes() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(Request::HostScroll(true));
+    rig.run(5);
+    rig.kb.set_usb(false);
+    rig.run(5);
+    rig.kb.set_usb(true);
+    rig.kb.move_ball(0, 20);
+    rig.run(2);
+    assert_eq!(rig.out(), ["mouse 0 0,0 -2,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_pointer_and_wheel_keys_stay_with_the_keyboard_while_the_configurator_scrolls() {
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MouseWheel(Direction::Up))].into_iter().collect() });
+    // This ball moves the pointer.
+    rig.ok(Request::SetPointing(jmk_proto::PointingConfig { scroll: false, ..scrolling_ball() }));
+    rig.ok(Request::HostScroll(true));
+    rig.kb.move_ball(5, 0);
+    rig.run(2);
+    rig.kb.set_key(0, true);
+    rig.run(10);
+    rig.kb.set_key(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["mouse 0 5,0 0,0", "mouse 0 0,0 1,0"]);
+    assert_eq!(scrolled(&mut rig), (0, 0));
+}
+
+#[test]
+fn the_other_halfs_ball_scrolls_through_the_configurator_too() {
+    let (mut left, mut right) = split_pair();
+    right.kb.set_usb(false);
+    right.ok(Request::SetPointing(scrolling_ball()));
+    run_both(&mut left, &mut right, 600);
+    left.ok(Request::HostScroll(true));
+    right.kb.move_ball(-4, 12);
+    run_both(&mut left, &mut right, 20);
+    assert_eq!(scrolled(&mut left), (-4, 12));
+    assert!(left.out().is_empty());
+    // Only the typing half scrolls, so the other one does not take it over the cable.
+    let answer = ask_right(&mut left, &mut right, Request::HostScroll(true));
+    assert_eq!(answer, Response::Error(Error::Unsupported));
+}

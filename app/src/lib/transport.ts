@@ -187,6 +187,11 @@ export class VirtualTransport implements Transport {
     bridge({ op: 'encoder', id: this.id, encoder, clockwise })
   }
 
+  /** Roll its trackball by this many sensor counts, right and down positive. */
+  moveBall(x: number, y: number) {
+    bridge({ op: 'ball', id: this.id, x, y })
+  }
+
   setCable(plugged: boolean) {
     bridge({ op: 'cable', id: this.id, plugged })
   }

@@ -44,6 +44,8 @@ export const SCAN_PROTOCOL = 15
 export const PEER_PROTOCOL = 16
 /** Firmware that drives a trackball. */
 export const POINTING_PROTOCOL = 18
+/** Firmware that lets the app scroll for the trackball (see `hostScroll`). */
+export const HOST_SCROLL_PROTOCOL = 19
 let nextChannel = 1
 
 export class KeyboardError extends Error {}
@@ -55,6 +57,8 @@ export class KeyboardClient {
   onLayers: (layers: number) => void = () => {}
   /** A message from the other half of a split, passed on over the cable (see `CableTransport`). */
   onPeer: (bytes: number[]) => void = () => {}
+  /** Trackball scrolling, in sensor counts with right and down positive, while the app scrolls for it. */
+  onScroll: (x: number, y: number) => void = () => {}
   private readonly channel = nextChannel++
   private queue: Promise<unknown> = Promise.resolve()
   private waiting: ((response: Response) => void) | undefined
@@ -86,6 +90,7 @@ export class KeyboardClient {
     else if ('Resolved' in event) this.onResolved(event.Resolved.pos, event.Resolved.layer)
     else if ('Layers' in event) this.onLayers(event.Layers)
     else if ('Peer' in event) this.onPeer(event.Peer)
+    else if ('Scroll' in event) this.onScroll(event.Scroll.x, event.Scroll.y)
   }
 
   /** Send a request and wait for its reply. Requests run one after another. */
@@ -260,6 +265,12 @@ export class KeyboardClient {
   pointing = (): Promise<PointingStatus> => this.expect('GetPointing', 'Pointing')
   /** Set up this board's trackball; takes effect at once, kept by `save`. */
   setPointing = (pointing: PointingConfig) => this.ok({ SetPointing: pointing })
+  /**
+   * Scroll for the trackball (`true`): its scrolling arrives through
+   * `onScroll` instead of turning the wheel, until this is not asked again
+   * within HOST_SCROLL_MS, USB goes, or `false` is sent.
+   */
+  hostScroll = (on: boolean) => this.ok({ HostScroll: on })
 
   async actions(layer: number, count: number): Promise<Action[]> {
     const actions: Action[] = []
