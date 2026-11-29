@@ -166,13 +166,29 @@ export interface Indicators {
   list: Indicator[]
 }
 
-/** Hundredths of a key unit; rotation in tenths of a degree. w = 0 marks a position without a key. */
-export interface KeyGeometry {
+/** A rectangle in hundredths of a key unit. */
+export interface KeyRect {
   x: number
   y: number
   w: number
   h: number
+}
+
+/** Hundredths of a key unit; rotation in tenths of a degree. w = 0 marks a position without a key. */
+export interface KeyGeometry extends KeyRect {
   r: number
+  /**
+   * A second rectangle for a key made of two, like an ISO Enter (`x2`, `y2`,
+   * `w2`, `h2` in keyboard-layout-editor). Its `x` and `y` count from the
+   * key's top-left corner; the key's rotation turns both around the first
+   * rectangle's centre. The keyboard keeps these apart, as `KeyPart`s.
+   */
+  second?: KeyRect
+}
+
+/** A key's second rectangle the way the keyboard keeps it: `key` is its index in the layout. */
+export interface KeyPart extends KeyRect {
+  key: number
 }
 
 export interface Meta {
@@ -304,6 +320,9 @@ export type Request =
   | { SetPointing: PointingConfig }
   /** The app scrolls for the trackball while this is renewed (see HOST_SCROLL_MS), or stops with false. */
   | { HostScroll: boolean }
+  | 'GetKeyParts'
+  /** By ascending key; every key must be in the layout. Send after `SetLayout`, which drops the parts of the keys it replaces. */
+  | { SetKeyParts: KeyPart[] }
 
 export type DeviceError =
   | 'Malformed'
@@ -341,6 +360,7 @@ export type Response =
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
   | { Pointing: PointingStatus }
+  | { KeyParts: KeyPart[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
@@ -380,6 +400,8 @@ export const LIMITS = {
   actionsPerChunk: 16,
   macroStepsPerChunk: 32,
   layoutKeysPerChunk: 16,
+  /** Keys that can have a second rectangle. */
+  keyParts: 16,
   macros: 16,
   macroSteps: 512,
   combos: 16,

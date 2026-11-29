@@ -1,6 +1,6 @@
 // Not assertions: walks through the app and saves pictures for review.
 import { test, type Page } from '@playwright/test'
-import { openDemo, pickDemo, plugInNew, runSplitWizard, special } from './helpers'
+import { assign, openDemo, pickDemo, plugInNew, runSplitWizard, runWizard, saved, special } from './helpers'
 
 test.use({ colorScheme: 'dark' })
 
@@ -92,4 +92,32 @@ test('editor tabs', async ({ page }) => {
   await page.click('[data-test=macro-slot-0]')
   await page.waitForTimeout(400)
   await shot(page, '12-macros')
+})
+
+test('a key made of two rectangles', async ({ page }) => {
+  await openDemo(page, 'forty')
+  await runWizard(page)
+  await page.click('[data-test=edit-layout]')
+  await page.fill(
+    '[data-test=kle-text]',
+    `["Q","W","E","R","T","Y","U","I","O","P",{x:0.25,w:1.25,h:2,w2:1.5,h2:1,x2:-0.25},"Enter"],
+["A","S","D","F","G","H","J","K","L",";"],
+[{w:1.25},"Shift","Z","X","C","V","B","N","M",",",".","/"],
+["Ctrl","Win","Alt",{w:4.25},"Space","AltGr","Fn","Menu","Ctrl"]`,
+  )
+  await page.click('[data-test=kle-apply]')
+  await page.click('[data-test=view-keys]')
+  await assign(page, 10, 0x28)
+  await saved(page)
+  await page.locator('[data-test=keymap-board] [data-pos="10"]').dispatchEvent('pointerdown')
+  await page.waitForTimeout(400)
+  await shot(page, '20-iso-enter-keymap')
+  await page.click('[data-test=edit-layout]')
+  await page.locator('[data-test=keymap-board] [data-pos="10"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
+  await page.waitForTimeout(400)
+  await shot(page, '21-iso-enter-layout')
+  await page.locator('[data-test=second-h]').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(300)
+  await shot(page, '22-iso-enter-shape-fields')
 })

@@ -4,9 +4,9 @@
 
 import { describeAction, legend, type Legend } from './keycodes'
 import { layerHex } from './layers'
-import { bounds, hasKey, knobKey } from './layout'
+import { bounds, hasKey, knobKey, labelBox, outline } from './layout'
 import { onWith } from './layers'
-import type { Action, Combo, KeyGeometry } from './protocol'
+import type { Action, Combo, KeyGeometry, KeyRect } from './protocol'
 
 export interface PosterSource {
   name: string
@@ -94,9 +94,13 @@ function board(source: PosterSource, scale: number, legends: (pos: number) => st
       )
       return
     }
+    // One outline around both parts of a key made of two; its legend in the larger part.
+    const second = key.second && { x: key.second.x * scale, y: key.second.y * scale, w: key.second.w * scale, h: key.second.h * scale }
+    const label = labelBox(key)
+    const [lx, ly] = [(label.x - box.x) * scale, (label.y - box.y) * scale]
     out.push(
-      `<g${turn}><rect x="${n(x + 2)}" y="${n(y + 2)}" width="${n(w - 4)}" height="${n(h - 4)}" rx="${n(scale * 11)}" fill="${look.fill}" stroke="${look.edge}" stroke-width="1.5"${dash}/>` +
-        `<g transform="translate(${n(x)} ${n(y)})">${legends(pos)}</g></g>`,
+      `<g${turn}><path d="${outline({ x, y, w, h, second }, 2, scale * 11)}" fill="${look.fill}" stroke="${look.edge}" stroke-width="1.5"${dash}/>` +
+        `<g transform="translate(${n(lx)} ${n(ly)})">${legends(pos)}</g></g>`,
     )
   })
   return { body: out.join(''), w: box.w * scale, h: box.h * scale }
@@ -110,7 +114,7 @@ function capLook(theme: Theme, colors: number[], shown: Legend | undefined, thro
 }
 
 /** The lines printed on one key of a layer's own keyboard. */
-function plainLegend(theme: Theme, key: KeyGeometry, scale: number, shown: Legend | undefined, faint: boolean): string {
+function plainLegend(theme: Theme, key: KeyRect, scale: number, shown: Legend | undefined, faint: boolean): string {
   if (!shown?.main && !shown?.sub) return ''
   const w = key.w * scale
   const h = key.h * scale
@@ -172,10 +176,9 @@ export function keymapPoster(source: PosterSource, options: PosterOptions): Post
         source,
         scale,
         (pos) => {
-          const key = source.layout[pos]
           if (source.knobs.includes(pos)) return knobLegend(theme, source, scale, layer, pos)
           const { action, through } = resolved(source, layer, pos)
-          return plainLegend(theme, key, scale, legend(action), through)
+          return plainLegend(theme, labelBox(source.layout[pos]), scale, legend(action), through)
         },
         (pos) => {
           const { action, through } = resolved(source, layer, pos)
@@ -207,7 +210,7 @@ export function keymapPoster(source: PosterSource, options: PosterOptions): Post
       source,
       scale,
       (pos) => {
-        const key = source.layout[pos]
+        const key = labelBox(source.layout[pos])
         const w = key.w * scale
         const h = key.h * scale
         if (source.knobs.includes(pos)) return knobLegend(theme, source, scale, 0, pos)

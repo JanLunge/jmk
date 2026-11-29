@@ -4,7 +4,7 @@
 import { computed, ref } from 'vue'
 import { carriesKey } from '../lib/drag'
 import type { Legend } from '../lib/keycodes'
-import { bounds, hasKey, knobKey, UNIT, type Bounds } from '../lib/layout'
+import { bounds, hasKey, knobKey, labelBox, outline, UNIT, type Bounds } from '../lib/layout'
 import type { KeyGeometry } from '../lib/protocol'
 
 const props = withDefaults(
@@ -90,13 +90,18 @@ const keys = computed(() =>
     .filter(({ key, pos }) => hasKey(key) && !isKnob(pos) && !underKnob.value.has(pos))
     .map(({ key, pos }) => {
       const legend = props.legend?.(pos)
+      // The legend sits in the larger part of a key made of two, like an ISO Enter.
+      const label = labelBox(key)
       return {
         pos,
-        key,
         legend,
         tint: props.tint?.(pos),
         transform: `rotate(${key.r / 10} ${key.x + key.w / 2} ${key.y + key.h / 2})`,
-        fontSize: fontSize(legend?.main ?? '', key.w),
+        fontSize: fontSize(legend?.main ?? '', label.w),
+        // The cap's edge and its top face, each one outline around both parts of the key.
+        base: outline(key, 3, 13),
+        top: outline(key, { top: 6, right: 9, bottom: 14, left: 9 }, 9),
+        label: { x: label.x + label.w / 2, y: label.y + label.h / 2 },
       }
     }),
 )
@@ -184,7 +189,7 @@ function fontSize(text: string, width: number): number {
       </template>
     </g>
     <g
-      v-for="{ pos, key, legend, tint, transform, fontSize } in keys"
+      v-for="{ pos, legend, tint, transform, fontSize, base, top, label } in keys"
       :key="pos"
       class="key"
       :class="[
@@ -209,18 +214,12 @@ function fontSize(text: string, width: number): number {
       @pointerup="interactive && emit('up', pos, $event)"
     >
       <g class="cap">
-        <rect class="base" :x="key.x + 3" :y="key.y + 3" :width="key.w - 6" :height="key.h - 6" rx="13" />
-        <rect class="top" :x="key.x + 9" :y="key.y + 6" :width="key.w - 18" :height="key.h - 20" rx="9" />
-        <text
-          v-if="legend?.main"
-          class="main"
-          :x="key.x + key.w / 2"
-          :y="key.y + (legend.sub ? key.h / 2 - 8 : key.h / 2 - 3)"
-          :font-size="fontSize"
-        >
+        <path class="base" :d="base" />
+        <path class="top" :d="top" />
+        <text v-if="legend?.main" class="main" :x="label.x" :y="label.y + (legend.sub ? -8 : -3)" :font-size="fontSize">
           {{ legend.main }}
         </text>
-        <text v-if="legend?.sub" class="sub" :x="key.x + key.w / 2" :y="key.y + key.h / 2 + 19">{{ legend.sub }}</text>
+        <text v-if="legend?.sub" class="sub" :x="label.x" :y="label.y + 19">{{ legend.sub }}</text>
       </g>
     </g>
     <g v-for="dial in dials" :key="'knob' + dial.pos" class="dial" :class="{ interactive }" :transform="dial.transform" :data-knob="dial.pos">
@@ -293,6 +292,7 @@ function fontSize(text: string, width: number): number {
   fill: var(--cap);
   stroke: transparent;
   stroke-width: 3;
+  stroke-linejoin: round;
   transition:
     stroke 0.15s,
     fill 0.15s;

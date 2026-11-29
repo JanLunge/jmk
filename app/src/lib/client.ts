@@ -11,6 +11,7 @@ import type {
   HoldTapProfile,
   Info,
   KeyGeometry,
+  KeyPart,
   Indicators,
   LightingConfig,
   MacroStep,
@@ -46,9 +47,14 @@ export const PEER_PROTOCOL = 16
 export const POINTING_PROTOCOL = 18
 /** Firmware that lets the app scroll for the trackball (see `hostScroll`). */
 export const HOST_SCROLL_PROTOCOL = 19
+/** Firmware that keeps the second rectangle of keys made of two, like an ISO Enter. */
+export const KEY_PARTS_PROTOCOL = 20
 let nextChannel = 1
 
 export class KeyboardError extends Error {}
+
+/** The second rectangles of a layout the way the keyboard keeps them. */
+export const keyParts = (keys: KeyGeometry[]): KeyPart[] => keys.flatMap((key, index) => (key.second && key.w > 0 ? [{ key: index, ...key.second }] : []))
 
 export class KeyboardClient {
   onKey: (pos: number, pressed: boolean) => void = () => {}
@@ -296,15 +302,29 @@ export class KeyboardClient {
         'Layout',
       )
       keys.push(...chunk.keys)
-      if (keys.length >= chunk.total || chunk.keys.length === 0) return keys
+      if (keys.length >= chunk.total || chunk.keys.length === 0) break
     }
+    if (this.protocol < KEY_PARTS_PROTOCOL) return keys
+    const parts: KeyPart[] = await this.expect('GetKeyParts', 'KeyParts')
+    for (const { key, ...second } of parts) if (keys[key]) keys[key].second = second
+    return keys
   }
 
+  /**
+   * The key shapes, and after them the second rectangles of keys made of
+   * two. Firmware from before those keeps only the first rectangle: the
+   * keys still work, and are drawn plain after a restart of the app.
+   */
   async setLayout(keys: KeyGeometry[]): Promise<void> {
+    const parts = this.protocol < KEY_PARTS_PROTOCOL ? [] : keyParts(keys)
+    if (parts.length > LIMITS.keyParts) throw new KeyboardError(`A keyboard can have at most ${LIMITS.keyParts} keys made of two parts.`)
+    const plain = keys.map(({ x, y, w, h, r }) => ({ x, y, w, h, r }))
     // The first chunk also truncates, so an empty layout needs one request too.
     for (let i = 0; i === 0 || i < keys.length; i += LIMITS.layoutKeysPerChunk) {
-      await this.shared({ SetLayout: { start: i, keys: keys.slice(i, i + LIMITS.layoutKeysPerChunk) } })
+      await this.shared({ SetLayout: { start: i, keys: plain.slice(i, i + LIMITS.layoutKeysPerChunk) } })
     }
+    // Setting the layout dropped them, so only keys that have one need a request.
+    if (parts.length) await this.shared({ SetKeyParts: parts })
   }
 
   async macro(index: number): Promise<MacroStep[]> {

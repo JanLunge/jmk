@@ -83,6 +83,34 @@ A press counts at once and the key is then ignored for the debounce time. A
 release counts once the key has read open for the whole debounce time
 (5 ms unless changed).
 
+## Key shapes
+
+The firmware stores a picture of the keyboard for the app to draw: one
+`KeyGeometry` per key position (`x`, `y`, `w`, `h` in hundredths of a key,
+`r` in tenths of a degree around the key's centre). It never reads it; the
+two halves of a split hold the same one, and it counts in the digest they
+compare.
+
+A key made of two rectangles, like an ISO Enter, a big-ass Enter or a
+stepped Caps Lock, has a `KeyPart` besides: the second rectangle, placed from
+the key's top-left corner like `x2`, `y2`, `w2`, `h2` on
+keyboard-layout-editor, and turned with the key around the first rectangle's
+centre. The parts are a list of their own (`Request::SetKeyParts`, at most
+16, by ascending key) rather than a field of `KeyGeometry`, so that saves and
+messages of older firmware read as before and plain keys cost nothing. They
+come last in a save, after the trackball, and in the halves' digest only
+when there are any, so a keymap without them has the digest it had on older
+firmware. `SetLayout` drops the parts of the keys it replaces: an app that
+knows nothing of them cannot leave a stray rectangle behind, and the app
+sends the parts after the layout.
+
+In the app a key carries its second rectangle as `KeyGeometry.second`, in
+keyboard files too; `client.ts` splits it off for the keyboard and joins it
+on again. `outline()` in `lib/layout.ts` draws the edge around both
+rectangles as one path (an inset outline with rounded corners, for the cap
+and its top face), `labelBox()` puts the legend in the larger rectangle, and
+`contains()` and `touches()` hit and select the whole shape.
+
 ## Build and test
 
 ```sh
