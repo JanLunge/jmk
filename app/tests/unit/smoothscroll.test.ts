@@ -6,7 +6,7 @@ import { HOST_SCROLL_PROTOCOL } from '../../src/lib/client'
 import { DEMOS } from '../../src/lib/demos'
 import { HOST_SCROLL_MS, type PointingConfig } from '../../src/lib/protocol'
 import { openSession, type Session } from '../../src/lib/session'
-import { GESTURE_END_MS, hasTrackball, PixelScroller, pixelsFor } from '../../src/lib/smoothscroll'
+import { GESTURE_END_MS, hasTrackball, PixelScroller, pixelsFor, acceleration, ACCEL_FROM, ACCEL_MAX } from '../../src/lib/smoothscroll'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -101,7 +101,9 @@ describe('a scroll gesture', () => {
   it('keeps the fractions of a pixel and frames the steps as a trackpad gesture', () => {
     vi.useFakeTimers()
     const posted: [number, number, string][] = []
-    const scroller = new PixelScroller((dx, dy, phase) => posted.push([dx, dy, phase]))
+    // Slow rolls, 40 ms apart: no acceleration.
+    let clock = 0
+    const scroller = new PixelScroller((dx, dy, phase) => posted.push([dx, dy, phase]), () => (clock += 40))
     const settings = { speed: 0.4, reverse: false }
     scroller.counts(0, -1, settings, false) // 0.4 px: nothing yet
     scroller.counts(0, -2, settings, false) // 1.2 px: one pixel, 0.2 kept
@@ -114,6 +116,26 @@ describe('a scroll gesture', () => {
     expect(posted.at(-1)).toEqual([0, 0, 'ended'])
     scroller.counts(0, 10, settings, false)
     expect(posted.at(-1)).toEqual([0, -4, 'began'])
+  })
+})
+
+describe('acceleration', () => {
+  it('leaves slow rolls as they are and lets fast ones scroll much further', () => {
+    expect(acceleration(0.5)).toBe(1)
+    expect(acceleration(ACCEL_FROM)).toBe(1)
+    expect(acceleration(5)).toBeGreaterThan(3)
+    expect(acceleration(100)).toBe(ACCEL_MAX)
+    // The same distance rolled in a quick flick goes further than slowly.
+    const total = (gap: number) => {
+      let clock = 0
+      let sum = 0
+      const scroller = new PixelScroller((_dx, dy) => (sum += dy), () => (clock += gap))
+      for (let i = 0; i < 25; i++) scroller.counts(0, -4, { speed: 0.6, reverse: false }, false)
+      return sum
+    }
+    // 100 counts at 0.6 px: 60, less a pixel still in the fractions.
+    expect(total(40)).toBeGreaterThanOrEqual(59)
+    expect(total(1)).toBeGreaterThan(3 * total(40))
   })
 })
 

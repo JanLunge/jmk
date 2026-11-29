@@ -17,6 +17,22 @@ export const RENEW_MS = 500
 export const GESTURE_END_MS = 80
 export const SPEED = { min: 0.1, max: 3, step: 0.1, usual: 0.6 }
 
+/**
+ * How much further a fast roll scrolls than a slow one. Pixel scrolling
+ * reaches macOS past its own acceleration, which only the wheel gets: without
+ * this a long page takes many rolls. Slow rolls stay one to one, for fine
+ * placement; from `ACCEL_FROM` counts per millisecond on, the distance
+ * grows with the speed, up to `ACCEL_MAX` times.
+ */
+export const ACCEL_FROM = 1
+export const ACCEL_MAX = 10
+export function acceleration(countsPerMs: number): number {
+  const over = Math.max(0, countsPerMs - ACCEL_FROM)
+  return Math.min(ACCEL_MAX, 1 + 0.5 * over ** 1.5)
+}
+/** Gaps longer than this count as a fresh start, not as a slow roll. */
+const SPEED_WINDOW_MS = 40
+
 export interface SmoothScrollSettings {
   on: boolean
   /** Pixels per sensor count. */
@@ -82,11 +98,20 @@ export class PixelScroller {
   private rest = { dx: 0, dy: 0 }
   private gesture = false
   private ending: ReturnType<typeof setTimeout> | undefined
+  /** When counts last came, for the speed of the roll. */
+  private last: number | undefined
 
-  constructor(private readonly post: (dx: number, dy: number, phase: ScrollPhase) => void) {}
+  constructor(
+    private readonly post: (dx: number, dy: number, phase: ScrollPhase) => void,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
 
   counts(x: number, y: number, settings: { speed: number; reverse: boolean }, natural: boolean) {
-    const { dx, dy } = pixelsFor(x, y, settings, natural)
+    const now = this.now()
+    const gap = this.last === undefined ? SPEED_WINDOW_MS : Math.min(SPEED_WINDOW_MS, Math.max(1, now - this.last))
+    this.last = now
+    const gain = acceleration(Math.hypot(x, y) / gap)
+    const { dx, dy } = pixelsFor(x * gain, y * gain, settings, natural)
     this.rest.dx += dx
     this.rest.dy += dy
     const whole = { dx: Math.trunc(this.rest.dx), dy: Math.trunc(this.rest.dy) }
