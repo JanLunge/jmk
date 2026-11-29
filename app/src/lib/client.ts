@@ -7,6 +7,7 @@ import type {
   Contact,
   DeviceEvent,
   DeviceMessage,
+  FoundSensor,
   HardwareConfig,
   HoldTapProfile,
   Info,
@@ -55,6 +56,8 @@ export const KEY_PARTS_PROTOCOL = 20
 export const RADIO_PROTOCOL = 22
 /** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
 export const WIRELESS_PROTOCOL = 23
+/** Firmware that looks for I2C devices, such as touchpads, on its free pins. */
+export const FIND_SENSORS_PROTOCOL = 24
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
 export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
@@ -266,6 +269,7 @@ export class KeyboardClient {
   power = (): Promise<PowerConfig> => this.expect('GetPower', 'Power')
   battery = (): Promise<Batteries> => this.expect('GetBattery', 'Battery')
   setPower = (power: PowerConfig) => this.ok({ SetPower: power })
+  findSensors = (): Promise<FoundSensor[]> => this.expect('FindSensors', 'Sensors')
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

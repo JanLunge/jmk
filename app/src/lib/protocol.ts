@@ -149,6 +149,12 @@ export interface BatteryLevel {
   millivolts: number
   usb_power: boolean
 }
+/** A device that answered on I2C, by its 7-bit address (0x2A a Cirque Pinnacle, 0x74 an Azoteq IQS5xx), and its pins. */
+export interface FoundSensor {
+  address: number
+  sda: Pin
+  scl: Pin
+}
 /** This board's battery and, for a split, the other half's while connected; null where not measured. */
 export interface Batteries {
   this: BatteryLevel | null
@@ -359,6 +365,8 @@ export type Request =
   | 'GetPower'
   | 'GetBattery'
   | { SetPower: PowerConfig }
+  /** I2C devices, such as touchpads, on the pins nothing else uses. */
+  | 'FindSensors'
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
   | 'GetPointing'
@@ -410,6 +418,7 @@ export type Response =
   | { KeyParts: KeyPart[] }
   | { Power: PowerConfig }
   | { Battery: Batteries }
+  | { Sensors: FoundSensor[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

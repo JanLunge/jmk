@@ -503,7 +503,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             // bootloader waits for a USB cable this half may not have.
             // Scrolling for the balls happens on the half that types, and
             // its events only reach the computer from there.
-            Ok(Request::StartProbe(_) | Request::HoldLow(Some(_)) | Request::Reboot { bootloader: true } | Request::Peer(_) | Request::HostScroll(_)) => {
+            Ok(Request::StartProbe(_) | Request::HoldLow(Some(_)) | Request::Reboot { bootloader: true } | Request::Peer(_) | Request::HostScroll(_) | Request::FindSensors) => {
                 Response::Error(Error::Unsupported)
             }
             Ok(request) => self.handle(request, out),
@@ -946,6 +946,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 }
                 Ok(Response::Ok)
             }
+            Request::FindSensors => {
+                let Some(rule) = self.pins.i2c_pins() else { return Err(Error::Unsupported) };
+                if !matches!(self.mode, Mode::Typing) {
+                    return Err(Error::Unsupported);
+                }
+                let free = self.free_pins();
+                Ok(Response::Sensors(crate::i2c::find(&mut self.pins, free, rule)))
+            }
             Request::HoldLow(Some(pin)) => {
                 self.check_free([pin].into_iter())?;
                 self.stop_probe();
@@ -1020,6 +1028,17 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 
     /// Pins the user wants to probe must be free: not reserved, not a
     /// light's and not the trackball's.
+    /// Pins that are not used in the configuration, one bit per pin.
+    fn free_pins(&self) -> u64 {
+        let config = &self.config;
+        let used = config.hardware.used_pins(&config.more_wiring)
+            .chain(config.hardware.reserved_pins.iter().copied())
+            .chain(config.lighting.pin)
+            .chain(board_pins(&config.indicators, &config.power))
+            .chain(config.pointing.sensor.into_iter().flat_map(|wiring| wiring.pins()));
+        used.fold(self.pins.usable(), |free, pin| free & !1u64.checked_shl(pin as u32).unwrap_or(0))
+    }
+
     fn check_free(&self, wanted: impl Iterator<Item = Pin> + Clone) -> Result<(), Error> {
         let lights = [self.config.lighting.pin, self.config.indicators.pin].into_iter().flatten();
         let sensor = self.config.pointing.sensor.into_iter().flat_map(|wiring| wiring.pins());
