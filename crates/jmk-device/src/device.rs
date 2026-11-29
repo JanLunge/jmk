@@ -910,6 +910,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 self.mode = Mode::Holding(pin);
                 Ok(Response::Ok)
             }
+            // `jmk_embassy::run` answers this itself, from its log. It only gets here
+            // without one: in the simulator, or passed on over the split cable.
+            Request::WatchLog(_) => Err(Error::Unsupported),
             Request::GetLighting => Ok(Response::Lighting(self.config.lighting.clone())),
             Request::SetLighting(lighting) => {
                 validate(&self.config.hardware, &self.config.more_wiring, &lighting, self.config.indicators.pin, self.config.pointing.sensor, &self.pins)?;

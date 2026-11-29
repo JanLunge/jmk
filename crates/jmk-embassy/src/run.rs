@@ -7,10 +7,11 @@ use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
 use jmk_device::{Device, Link, Pins};
 use jmk_proto::frame::{self, Assembler};
-use jmk_proto::{DeviceMessage, Error, Request, Response};
+use jmk_proto::{DeviceMessage, Error, Event, Request, Response};
 
 use crate::queue::ConfigQueues;
 use crate::wiring::Wiring;
+
 
 /// Run the keyboard forever.
 ///
@@ -49,6 +50,10 @@ pub async fn run<P: Pins, F: NorFlash>(
     wiring.set_sensor(sensor(device));
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
     let mut sensed = sensor(device);
+    // The number of the next log message to send, while someone listens.
+    let mut log_from: Option<u32> = None;
+    let (major, minor, patch) = jmk_proto::FIRMWARE_VERSION;
+    log::info!("firmware {major}.{minor}.{patch} started, protocol {}", jmk_proto::PROTOCOL_VERSION);
     loop {
         feed_watchdog();
         // If a pass overruns its millisecond the ticker is ready again at
@@ -72,10 +77,22 @@ pub async fn run<P: Pins, F: NorFlash>(
                         reboot(bootloader);
                     }
                 }
+                // Only while nothing else waits to go to the computer, so a
+                // log message never takes room a reply needs.
+                if let (Some(from), true) = (&mut log_from, config.to_host.is_empty()) {
+                    if let Some(entry) = crate::logger::entry(*from) {
+                        *from = entry.seq.wrapping_add(1);
+                        send(&DeviceMessage::Event(Event::Log { seq: entry.seq, level: entry.level, text: entry.text }));
+                    }
+                }
             }
             Either::First(report) => {
                 let Some(request) = assembler.push::<Request>(&report) else { continue };
                 let response = match request {
+                    Ok(Request::WatchLog(on)) => {
+                        log_from = on.then_some(0);
+                        Response::Ok
+                    }
                     Ok(request) => device.handle(request, &mut out),
                     Err(_) => Response::Error(Error::Malformed),
                 };

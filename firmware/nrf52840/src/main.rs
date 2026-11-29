@@ -104,6 +104,7 @@ impl Output for RoutedOutput<'_> {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    jmk_embassy::logger::init();
     let mut chip = ChipConfig::default();
     chip.time_interrupt_priority = APP_PRIORITY;
     chip.lfclk_source = lfclk::CHIP_SOURCE;

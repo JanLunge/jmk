@@ -29,6 +29,7 @@ usage: jmk [--device <chip id>] <command>
   keys <layer> <usages>         set actions from position 0, HID usages in hex: 04,05
   probe <pins> [seconds]        report connections between pins (default 10 s)
   watch [seconds]               report key positions as they change (default 10 s)
+  log [seconds]                 the firmware's log, kept messages first (until Ctrl-C)
   save                          write the configuration to flash
   factory-reset                 erase the saved configuration
   reboot                        restart the firmware
@@ -140,6 +141,16 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             keyboard.ok(Request::WatchKeys(true))?;
             keyboard.print_events(seconds(rest)?);
             keyboard.ok(Request::WatchKeys(false))
+        }
+        ["log", rest @ ..] => {
+            let duration = match rest {
+                [] => None,
+                _ => Some(seconds(rest)?),
+            };
+            let mut keyboard = open()?;
+            keyboard.ok(Request::WatchLog(true))?;
+            keyboard.print_log(duration);
+            keyboard.ok(Request::WatchLog(false))
         }
         ["save"] => open()?.ok(Request::Save),
         ["factory-reset"] => open()?.ok(Request::FactoryReset),
@@ -263,10 +274,35 @@ impl Keyboard {
             }
         }
     }
+
+    /// Print log messages for this long, or until the program is stopped.
+    fn print_log(&mut self, duration: Option<Duration>) {
+        let deadline = duration.map(|d| Instant::now() + d);
+        let mut next = None;
+        loop {
+            let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
+            let message = match self.messages.recv_timeout(wait) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) if deadline.is_none() => continue,
+                Err(_) => return,
+            };
+            let DeviceMessage::Event(Event::Log { seq, level, text }) = message else { continue };
+            if let Some(expected) = next {
+                if seq > expected {
+                    println!("({} messages lost)", seq - expected);
+                }
+            } else if seq > 0 {
+                println!("({seq} older messages no longer kept)");
+            }
+            next = Some(seq + 1);
+            println!("{seq:>5} {:<5} {text}", format!("{level:?}").to_lowercase());
+        }
+    }
 }
 
 fn print_event(event: &Event) {
     match event {
+        Event::Log { level, text, .. } => println!("log {level:?}: {text}"),
         Event::Key { pos, pressed } => println!("key {pos} {}", if *pressed { "down" } else { "up" }),
         Event::Probe(contacts) => println!("contacts: {contacts:?}"),
         Event::Resolved { pos, layer } => println!("key {pos} used layer {layer}"),

@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod link;
+pub mod logger;
 pub mod pmw33xx;
 pub mod queue;
 pub mod run;
