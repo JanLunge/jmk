@@ -348,7 +348,7 @@ describe('lights', () => {
     expect(session.activeLayers).toBe(1)
 
     // A light of the chain that turns blue while layer 1 is on; it comes back with a fresh read.
-    const indicators = { pin: 25, active_low: false, list: [{ led: 1, shows: { Layer: 1 }, hue: 172, sat: 255 }] }
+    const indicators = { pin: 25, active_low: false, list: [{ led: 1, shows: { Layer: 1 }, hue: 172, sat: 255, level: 255 }] }
     await during(setLayerCount(session, 2))
     await during(setAction(session, 0, 0, { Basic: { MomentaryLayer: 1 } }))
     await during(setIndicators(session, indicators))

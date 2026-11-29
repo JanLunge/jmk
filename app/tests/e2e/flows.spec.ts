@@ -977,16 +977,70 @@ test('lights: switched on, placed one by one and given an effect per group', asy
   await expect(bulbs.nth(1)).toHaveAttribute('data-color', '#000000')
   await expect(bulbs.first()).not.toHaveAttribute('data-color', '#000000')
   const key = (pos: number) => page.locator(`[data-test=light-board] [data-pos="${pos}"]`).first()
+  await saved(page)
   for (let pos = 0; pos < 4; pos++) {
     await key(pos).dispatchEvent('pointerdown')
     await expect(page.locator('[data-test=placing]')).toContainText(`Light ${pos + 2} of 6`)
   }
+  // Nothing is sent or saved while placing, so the keyboard never stops for a save in between.
+  await page.waitForTimeout(1200)
+  await expect(page.locator('[data-test=save]')).toHaveText('Saved')
   await page.check('[data-test=place-under]')
   await key(0).dispatchEvent('pointerdown')
   await key(3).dispatchEvent('pointerdown')
   await expect(page.locator('[data-test=placing]')).toHaveCount(0)
   await expect(page.locator('[data-test=zone-keys]')).toContainText('4')
   await expect(page.locator('[data-test=zone-underglow]')).toContainText('2')
+
+  // Lights are dragged too: onto a key that has one they swap, off the keys
+  // they are underglow.
+  const light = (index: number) => page.locator(`[data-test=light-board] [data-light="${index}"]`)
+  const middle = async (target: ReturnType<typeof key>) => {
+    const box = (await target.boundingBox())!
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const drag = async (index: number, to: { x: number; y: number }) => {
+    const from = await middle(light(index).locator('circle'))
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(to.x, to.y, { steps: 6 })
+    await page.mouse.up()
+  }
+  const sitsOver = async (index: number, pos: number) => {
+    await expect(async () => {
+      const at = await middle(light(index).locator('circle'))
+      const box = (await key(pos).boundingBox())!
+      expect(at.x).toBeGreaterThan(box.x)
+      expect(at.x).toBeLessThan(box.x + box.width)
+    }).toPass()
+  }
+  await drag(0, await middle(key(1)))
+  await sitsOver(0, 1)
+  await sitsOver(1, 0)
+  await drag(0, await middle(key(0)))
+  await sitsOver(0, 0)
+  await sitsOver(1, 1)
+  const board = (await page.locator('[data-test=light-board]').boundingBox())!
+  await drag(3, { x: board.x + board.width / 2, y: board.y + board.height + 6 })
+  await expect(page.locator('[data-test=zone-keys]')).toContainText('3')
+  await expect(page.locator('[data-test=zone-underglow]')).toContainText('3')
+  await drag(3, await middle(key(3)))
+  await expect(page.locator('[data-test=zone-keys]')).toContainText('4')
+  // A click lights one up on the keyboard; the next key clicked is its place.
+  await light(2).locator('circle').click()
+  await expect(page.locator('[data-test=placing]')).toContainText('Light 3 of 6')
+  await key(2).dispatchEvent('pointerdown')
+  await expect(page.locator('[data-test=placing]')).toHaveCount(0)
+  // Or the key pressed on the keyboard itself: light 4 goes under key 1, swapped back after.
+  await light(3).locator('circle').click()
+  await expect(page.locator('[data-test=placing]')).toContainText('Light 4 of 6')
+  await showBench(page)
+  await virtualKeys(page).nth(1).dispatchEvent('pointerdown')
+  await expect(page.locator('[data-test=placing]')).toHaveCount(0)
+  await page.dispatchEvent('body', 'pointerup')
+  await sitsOver(3, 1)
+  await drag(3, await middle(key(3)))
+  await sitsOver(3, 3)
 
   // Keys light up on a press only; the underglow is off.
   await page.click('[data-test=effect-keys-Reactive]')
@@ -1004,12 +1058,41 @@ test('lights: switched on, placed one by one and given an effect per group', asy
   await saved(page)
   await expect(bulbs.nth(5)).not.toHaveAttribute('data-color', '#000000')
 
-  // A light can show caps lock instead, and so can a plain light on a pin of its own.
+  // A light can show caps lock instead. Lights are named by where they sit,
+  // and one is picked by clicking its key in the picture.
   await page.click('[data-test=indicator-add]')
   await expect(page.locator('[data-test=indicator]')).toHaveCount(1)
+  await expect(page.locator('[data-test=indicator-level]')).toHaveValue('255')
+  const lightChoice = page.locator('[data-test=indicator-led]')
+  await expect(lightChoice.locator('option')).toHaveCount(6)
+  await expect(lightChoice.locator('option').nth(0)).toHaveText(/^Under the .+ key$/)
+  await expect(lightChoice.locator('option').nth(5)).toHaveText('Underglow, light 2 of 2')
+  await page.click('[data-test=indicator-pick]')
+  await expect(page.locator('[data-test=indicator-picking]')).toBeVisible()
+  await key(2).dispatchEvent('pointerdown')
+  await expect(page.locator('[data-test=indicator-picking]')).toHaveCount(0)
+  await expect(lightChoice).toHaveValue('2')
+  // One light shows several states, the first one that is on wins; each
+  // has its own brightness.
+  await page.click('[data-test=indicator-add-state]')
+  const states = page.locator('[data-test=indicator-shows]')
+  await expect(states).toHaveCount(2)
+  await expect(states.nth(1)).toHaveValue('"NumLock"')
+  await page.locator('[data-test=indicator-up]').nth(1).click()
+  await expect(states.nth(0)).toHaveValue('"NumLock"')
+  await expect(states.nth(1)).toHaveValue('"CapsLock"')
+  await page.locator('[data-test=indicator-level]').nth(1).fill('64')
+  await expect(page.locator('[data-test=indicator-level]').nth(1)).toHaveAttribute('title', 'Brightness: 25 %')
+  await expect(page.locator('[data-test=indicator-light]')).toHaveCount(1)
+  await saved(page)
+  await expect(states.nth(0)).toHaveValue('"NumLock"')
+  await expect(page.locator('[data-test=indicator-level]').nth(1)).toHaveValue('64')
+  // So can a single-colour LED on a pin of its own, which has no colour or brightness.
   await page.selectOption('[data-test=indicator-pin]', { index: 1 })
   await expect(page.locator('[data-test=indicator-low]')).toBeVisible()
-  await page.selectOption('[data-test=indicator-led]', { label: 'Plain light' })
+  await page.selectOption('[data-test=indicator-led]', { label: 'The single-colour LED' })
+  await expect(page.locator('[data-test=indicator-color]')).toHaveCount(0)
+  await expect(page.locator('[data-test=indicator-level]')).toHaveCount(0)
   await saved(page)
   await expect(page.locator('[data-test=indicator-led]')).toHaveValue('255')
 })

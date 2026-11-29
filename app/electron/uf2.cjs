@@ -3,13 +3,14 @@
 // without Electron.
 //
 // The Adafruit nRF52 bootloader, and the ones built from it (the Glove80's),
-// say on their drive which SoftDevice sits in flash. JMK does not use it.
-// Adafruit's own bootloader lets the image overwrite it, from 0x1000 on;
-// that is how JMK runs on the nice!nano and the XIAO nRF52840. The
-// Glove80's starts the firmware behind it and keeps it, so there the image
-// has to start where the SoftDevice ends (firmware/nrf52840/build.rs).
-// Placing images behind the SoftDevice on other boards would work the same,
-// but only the Glove80 has run that way so far. No bootloader lets a file
+// say on their drive which SoftDevice sits in flash. JMK does not use it,
+// but where one is installed the image goes behind it and leaves it alone,
+// so firmware that needs it (ZMK, CircuitPython, Arduino) can be put back
+// later with nothing more than its own UF2 file. Only where no SoftDevice is
+// left, or one JMK has no image for, does the image start at 0x1000: that
+// is a board that already runs JMK, or that came without one. The Glove80's
+// bootloader always starts the firmware behind its SoftDevice, so there an
+// unknown one is refused rather than overwritten. No bootloader lets a file
 // overwrite itself; a wrongly placed image just does not start, and the
 // bootloader can be opened again.
 
@@ -44,16 +45,16 @@ function isNrf52840(info) {
  * `info` is what readInfo gave.
  */
 function nrfPlan(info) {
-  const family = /^Glove80-LH/i.test(info.boardId)
-    ? FAMILY.glove80Left
-    : /^Glove80-RH/i.test(info.boardId)
-      ? FAMILY.glove80Right
-      : FAMILY.nrf52840
+  const glove80 = /^Glove80-(LH|RH)/i.exec(info.boardId)
+  const family = !glove80 ? FAMILY.nrf52840 : glove80[1].toUpperCase() === 'LH' ? FAMILY.glove80Left : FAMILY.glove80Right
+  const bare = { file: FILES.bare, family, start: 0x1000 }
   const sd = info.softDevice
-  if (family === FAMILY.nrf52840 || !sd || /not found|none/i.test(sd)) return { file: FILES.bare, family, start: 0x1000 }
-  const version = /S140\s+(\d+)\.(\d+)/i.exec(sd)
+  if (!sd || /not found|none/i.test(sd)) return bare
+  // "S140 6.1.1" on the Glove80, "S140 version 6.1.1" on a nice!nano.
+  const version = /S140\s+(?:version\s+)?(\d+)\.(\d+)/i.exec(sd)
   if (version && version[1] === '6' && version[2] === '1') return { file: FILES.s140v6, family, start: 0x26000 }
   if (version && version[1] === '7') return { file: FILES.s140v7, family, start: 0x27000 }
+  if (!glove80) return bare
   return { error: `This board's bootloader keeps a SoftDevice JMK has no image for (${sd}).` }
 }
 

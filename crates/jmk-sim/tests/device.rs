@@ -1282,6 +1282,38 @@ fn lights_show_each_zones_colour_in_the_chains_order() {
 }
 
 #[test]
+fn lights_that_are_given_up_go_dark() {
+    // A chain keeps the colours it was last sent: issue #13, where the light
+    // stayed on after its pin was changed to a wrong one.
+    let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
+    rig.ok(Request::SetHardware(direct(&[2, 3])));
+    let mut config = lighting(Effect::Solid, Effect::Solid);
+    rig.ok(Request::SetLighting(config.clone()));
+    rig.run(30);
+    let red = [0, 255, 0];
+    assert_eq!(rig.kb.pins().chain(9), [red; 3]);
+
+    // Fewer lights: the ones left off go dark.
+    config.leds.truncate(1);
+    rig.ok(Request::SetLighting(config.clone()));
+    rig.run(30);
+    assert_eq!(rig.kb.pins().chain(9), [red, [0; 3], [0; 3]]);
+
+    // Another data pin: the chain on the old one goes dark.
+    config.pin = Some(10);
+    rig.ok(Request::SetLighting(config.clone()));
+    rig.run(30);
+    assert_eq!(rig.kb.pins().chain(9), [[0; 3]; 3]);
+    assert_eq!(rig.kb.pins().chain(10), [red]);
+
+    // No lights at all.
+    config.leds.clear();
+    rig.ok(Request::SetLighting(config));
+    rig.run(30);
+    assert_eq!(rig.kb.pins().chain(10), [[0; 3]]);
+}
+
+#[test]
 fn a_pressed_key_lights_its_own_light_and_the_underglow() {
     let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
     rig.ok(Request::SetHardware(direct(&[2, 3])));
@@ -1397,8 +1429,108 @@ fn the_lights_of_both_halves_answer_to_keys_of_either_and_move_as_one() {
     }
 }
 
+#[test]
+fn a_ripple_runs_from_the_pressed_key_across_both_halves() {
+    let (mut left, mut right) = saved_pair();
+    // Six keys in a row, a gap between the halves: their middles sit at
+    // 18, 55, 91 (left) and 164, 200, 237 (right) across.
+    let key = |x| KeyGeometry { x, y: 0, w: 100, h: 100, r: 0 };
+    let row = [key(0), key(100), key(200), key(400), key(500), key(600)];
+    left.ok(Request::SetLayout { start: 0, keys: row.into_iter().collect() });
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    let lit_under = |keys: [u8; 3], xs: [u8; 3]| {
+        let mut config = lighting(Effect::Ripple, Effect::Off);
+        config.leds = keys.into_iter().zip(xs).map(|(key, x)| Led { key, x, y: 18 }).collect();
+        config
+    };
+    left.ok(Request::SetLighting(lit_under([0, 1, 2], [18, 55, 91])));
+    right.ok(Request::SetLighting(lit_under([3, 4, 5], [164, 200, 237])));
+    right.ok(Request::SetLightPower(Some(20)));
+    run_both(&mut left, &mut right, 100);
+    assert!(!right.kb.pins().drives_high(20), "dark chains get no power");
+
+    left.kb.set_key(0, true);
+    let bright = |rig: &Rig| rig.kb.pins().lights().iter().map(|rgb| rgb[1]).collect::<Vec<_>>();
+    run_both(&mut left, &mut right, 60);
+    assert!(bright(&left)[0] > 150, "{:?}", bright(&left));
+    assert_eq!(bright(&right), [0, 0, 0]);
+    // About 300 units a second at speed 100: past the right half's first
+    // light first, its last one later, the left half's dark by then.
+    run_both(&mut left, &mut right, 440);
+    let (l, r) = (bright(&left), bright(&right));
+    assert!(r[0] > 0 && r[2] == 0 && l[0] == 0, "{l:?} {r:?}");
+    assert!(right.kb.pins().drives_high(20));
+    run_both(&mut left, &mut right, 250);
+    let r = bright(&right);
+    assert!(r[2] > 0 && r[0] == 0, "{r:?}");
+    // Dark again, and the power off once it stayed dark a while.
+    run_both(&mut left, &mut right, 1500);
+    assert_eq!(bright(&right), [0, 0, 0]);
+    run_both(&mut left, &mut right, 3000);
+    assert!(!right.kb.pins().drives_high(20));
+}
+
+#[test]
+fn the_light_power_pin_is_kept_apart_from_the_wiring() {
+    let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
+    rig.ok(Request::SetHardware(direct(&[2, 3])));
+    assert_eq!(rig.kb.request(Request::SetLightPower(Some(3))), Response::Error(Error::DuplicatePin(3)));
+    rig.ok(Request::SetLightPower(Some(20)));
+    assert_eq!(rig.kb.request(Request::GetLightPower), Response::LightPower(Some(20)));
+    rig.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Off)));
+    rig.run(30);
+    assert!(rig.kb.pins().drives_high(20));
+    rig.ok(Request::SetLightPower(None));
+    rig.run(30);
+    assert!(!rig.kb.pins().drives_high(20));
+}
+
 fn indicators(pin: Option<Pin>, list: &[Indicator]) -> Indicators {
     Indicators { pin, active_low: false, list: list.iter().copied().collect() }
+}
+
+#[test]
+fn one_light_shows_the_top_layers_colour_and_caps_lock_over_it_dimmed() {
+    let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
+    rig.ok(Request::SetHardware(direct(&[2, 3])));
+    rig.ok(Request::SetLayerCount(2));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect() });
+    rig.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Off)));
+    // The first light: the top layer's colour, and white at half over it
+    // while caps lock is on.
+    let layer = Indicator { led: 0, shows: Shows::TopLayer, hue: 0, sat: 0 };
+    let caps = Indicator { led: 0, shows: Shows::CapsLock, hue: 0, sat: 0 };
+    rig.ok(Request::SetIndicators(indicators(None, &[layer, caps])));
+    rig.ok(Request::SetIndicatorLevels([255, 128].into_iter().collect()));
+    rig.run(30);
+    // On the base, which has no colour, it keeps its effect (red, as GRB).
+    assert_eq!(rig.kb.pins().lights()[0], [0, 255, 0]);
+
+    // Layer 1 has no colour of its own: the first one, amber.
+    rig.kb.set_key(0, true);
+    rig.run(30);
+    assert_eq!(rig.kb.pins().lights()[0], [167, 255, 11]);
+    rig.kb.set_locks(0b010);
+    rig.run(30);
+    assert_eq!(rig.kb.pins().lights()[0], [128, 128, 128]);
+    rig.kb.set_locks(0);
+
+    // A colour chosen for layer 1, the fourth: red.
+    rig.ok(Request::SetLayerColors([0, 4].into_iter().collect()));
+    rig.run(30);
+    assert_eq!(rig.kb.pins().lights()[0], [73, 255, 73]);
+    rig.kb.set_key(0, false);
+    rig.run(30);
+    assert_eq!(rig.kb.pins().lights()[0], [0, 255, 0]);
+
+    // The base given a colour shows it too; the levels are saved.
+    rig.ok(Request::SetLayerColors([4, 4].into_iter().collect()));
+    rig.run(30);
+    assert_eq!(rig.kb.pins().lights()[0], [73, 255, 73]);
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(rig.kb.request(Request::GetIndicatorLevels), Response::IndicatorLevels([255, 128].into_iter().collect()));
 }
 
 #[test]

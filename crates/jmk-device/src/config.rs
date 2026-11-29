@@ -1,8 +1,8 @@
 use heapless::{String, Vec};
 use jmk_core::{Action, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, Keymap, MacroStep};
 use jmk_proto::{
-    Doubles, HardwareConfig, Indicators, KeyGeometry, KeyParts, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, PointingConfig, PowerConfig, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
-    MAX_LAYERS, MAX_MACROS, MAX_MACRO_NAME, MAX_MACRO_STEPS,
+    Doubles, HardwareConfig, Indicators, KeyGeometry, KeyParts, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, Pin, PointingConfig, PowerConfig, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
+    MAX_INDICATORS, MAX_LAYERS, MAX_MACROS, MAX_MACRO_NAME, MAX_MACRO_STEPS,
 };
 
 pub type MacroName = String<MAX_MACRO_NAME>;
@@ -38,6 +38,9 @@ pub struct Config {
     /// Positions that read a switch a second time and are not reported.
     pub doubles: Doubles,
     pub indicators: Indicators,
+    /// How bright each indicator is, by its place in `indicators.list`; the
+    /// rest are at full.
+    pub indicator_levels: Vec<u8, MAX_INDICATORS>,
     /// The layers that turn each layer on while they are on together.
     pub layers_with: [u8; MAX_LAYERS],
     /// Which switches read the other way round, and how long lines settle.
@@ -47,6 +50,9 @@ pub struct Config {
     /// How the battery is measured and when the board sleeps; each half
     /// has its own.
     pub power: PowerConfig,
+    /// The pin that switches the light chain's power on, driven high; each
+    /// half has its own.
+    pub light_power: Option<Pin>,
     /// How many times the shared part was saved with a change in it; see
     /// [`crate::sync`].
     pub revision: u32,
@@ -170,10 +176,12 @@ impl Config {
             more_wiring: Vec::new(),
             doubles: Vec::new(),
             indicators: Indicators { pin: None, active_low: false, list: Vec::new() },
+            indicator_levels: Vec::new(),
             layers_with: [0; MAX_LAYERS],
             scan: ScanConfig { inverted: Vec::new(), settle_us: 0, drive_idle_high: false },
             pointing: PointingConfig::NONE,
             power: PowerConfig::DEFAULT,
+            light_power: None,
             revision: 0,
             base: None,
         }
@@ -200,10 +208,12 @@ impl Config {
             more_wiring,
             doubles,
             indicators,
+            indicator_levels,
             layers_with,
             scan,
             pointing,
             power,
+            light_power,
             revision,
             base,
         } = self;
@@ -225,10 +235,12 @@ impl Config {
         more_wiring.clear();
         doubles.clear();
         *indicators = Self::new().indicators;
+        indicator_levels.clear();
         *layers_with = [0; MAX_LAYERS];
         *scan = ScanConfig::default();
         *pointing = PointingConfig::NONE;
         *power = PowerConfig::DEFAULT;
+        *light_power = None;
         *revision = 0;
         *base = None;
     }

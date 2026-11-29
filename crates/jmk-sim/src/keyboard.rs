@@ -255,6 +255,7 @@ impl VirtualKeyboard {
                 Some(link) => device.poll(*now, host, link, event),
                 None => device.poll(*now, host, &mut (), event),
             }
+            self.follow_light_pin();
             // A request passed on over the cable may restart the board.
             match self.device.take_reboot() {
                 Some(true) => self.in_bootloader = true,
@@ -275,6 +276,7 @@ impl VirtualKeyboard {
             Err(_) => Response::Error(Error::Malformed),
         };
         push(&mut self.to_host, &DeviceMessage::Response(response));
+        self.follow_light_pin();
         match self.device.take_reboot() {
             Some(true) => self.in_bootloader = true,
             Some(false) => self.reboot(),
@@ -302,6 +304,17 @@ impl VirtualKeyboard {
         self.assembler = Assembler::new();
         self.device = boot(&self.pins, &self.flash, self.uid);
         self.device.set_host(self.usb);
+        self.follow_light_pin();
+    }
+
+    /// As the port's main loop does: a changed light pin is handed to the
+    /// driver once the chain on the old one was sent dark.
+    fn follow_light_pin(&mut self) {
+        let pin = self.device.lighting().pin;
+        if self.pins.chain_pin() != pin {
+            self.device.darken_lights();
+            self.pins.set_chain_pin(pin);
+        }
     }
 
     /// Convenience for tests and scripts: send a request, return the reply.

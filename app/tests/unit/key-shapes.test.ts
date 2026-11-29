@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { keyParts } from '../../src/lib/client'
 import { parseDefinition } from '../../src/lib/definition'
 import { DEMOS } from '../../src/lib/demos'
-import { bounds, contains, labelBox, normalised, outline, parseKle, SHAPES, tidySecond } from '../../src/lib/layout'
+import { bounds, contains, isStepped, labelBox, normalised, outline, parseKle, SHAPES, tidySecond } from '../../src/lib/layout'
 import type { KeyGeometry } from '../../src/lib/protocol'
 import { exportDefinition, openSession, save, setHardware, setLayout, starterLayout } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -82,7 +82,15 @@ describe('keys made of two rectangles', () => {
 
   it('is labelled in its larger rectangle', () => {
     expect(labelBox(iso)).toEqual({ x: 0, y: 0, w: 125, h: 200 })
-    expect(labelBox({ x: 0, y: 0, r: 0, ...SHAPES['Stepped Caps Lock'] })).toEqual({ x: 0, y: 0, w: 175, h: 100 })
+    // A stepped key in its raised part, not across the step.
+    expect(labelBox({ x: 0, y: 0, r: 0, ...SHAPES['Stepped Caps Lock'] })).toEqual({ x: 0, y: 0, w: 125, h: 100 })
+  })
+
+  it('knows a stepped key by its raised part lying inside the rest', () => {
+    expect(isStepped({ x: 0, y: 0, r: 0, ...SHAPES['Stepped Caps Lock'] })).toBe(true)
+    expect(isStepped(iso)).toBe(false)
+    expect(isStepped({ x: 0, y: 0, r: 0, ...SHAPES['Big-ass Enter'] })).toBe(false)
+    expect(isStepped({ x: 0, y: 0, r: 0, w: 100, h: 100 })).toBe(false)
   })
 
   it('keeps its place when the layout is moved to the origin', () => {

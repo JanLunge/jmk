@@ -2,7 +2,7 @@
 // firmware's colour numbers map to what a screen shows.
 
 import { bounds, hasKey } from './layout'
-import type { ColorOrder, KeyGeometry, Led, LightZone } from './protocol'
+import type { ColorOrder, HardwareConfig, KeyGeometry, Led, LightZone, Mcu, Pin } from './protocol'
 import { UNDERGLOW } from './protocol'
 
 const span = (layout: KeyGeometry[]) => {
@@ -64,6 +64,26 @@ export function lightMode(leds: Led[]): LightMode {
 }
 
 /** The firmware's hue/saturation/brightness (0..255 each) as red, green, blue. Mirrors crates/jmk-device/src/lights.rs. */
+/**
+ * What a person calls each light: by the key it sits under (`keyName` gives
+ * a key's label, if it has one), or as one of the underglow lights.
+ */
+export function lightNames(leds: Led[], keyName: (pos: number) => string | undefined): string[] {
+  const under = leds.filter((led) => led.key === UNDERGLOW).length
+  let glow = 0
+  return leds.map((led, index) => {
+    if (led.key === UNDERGLOW) return `Underglow, light ${++glow} of ${under}`
+    const name = keyName(led.key)?.trim()
+    return name ? `Under the ${name} key` : `Light ${index + 1}, under a key without a label`
+  })
+}
+
+/** The light under a key, if one sits there. */
+export const lightUnder = (leds: Led[], pos: number): number | undefined => {
+  const index = leds.findIndex((led) => led.key === pos)
+  return index < 0 ? undefined : index
+}
+
 export function hsvToRgb(hue: number, sat: number, val: number): [number, number, number] {
   if (sat === 0) return [val, val, val]
   const region = Math.floor(hue / 43)
@@ -117,3 +137,83 @@ export function zonePreview(zone: LightZone, limit: number): number[] {
   if (zone.effect === 'Off') return [0, 0, 0]
   return hsvToRgb(zone.hue, zone.effect === 'Rainbow' ? Math.max(zone.sat, 1) : zone.sat, zone.val).map((part) => Math.floor((part * limit) / 255))
 }
+
+// --- Keyboards whose lights are known -----------------------------------------------
+
+/**
+ * The Glove80's halves, as MoErgo wires them: matrix pins, the light chain's
+ * data and power pins, and which key each light of the chain sits under.
+ * From MoErgo's board files for ZMK (glove80_lh.dts, glove80_rh.dts and
+ * glove80.dtsi in github.com/darknao/zmk, branch rgb-layer-24.12): the
+ * chain order there is `pixel-lookup`, given in ZMK key positions, which
+ * the matrix transform turns into rows and columns.
+ */
+const GLOVE80 = {
+  // ZMK's key positions, row by row, as row and column of its matrix.
+  zmk: [
+    '0,0 0,1 0,2 0,3 0,4 0,9 0,10 0,11 0,12 0,13',
+    '1,0 1,1 1,2 1,3 1,4 1,5 1,8 1,9 1,10 1,11 1,12 1,13',
+    '2,0 2,1 2,2 2,3 2,4 2,5 2,8 2,9 2,10 2,11 2,12 2,13',
+    '3,0 3,1 3,2 3,3 3,4 3,5 3,8 3,9 3,10 3,11 3,12 3,13',
+    '4,0 4,1 4,2 4,3 4,4 4,5 0,6 1,6 2,6 2,7 1,7 0,7 4,8 4,9 4,10 4,11 4,12 4,13',
+    '5,0 5,1 5,2 5,3 5,4 3,6 4,6 5,6 5,7 4,7 3,7 5,9 5,10 5,11 5,12 5,13',
+  ]
+    .join(' ')
+    .split(' ')
+    .map((rc) => rc.split(',').map(Number) as [number, number]),
+  halves: [
+    {
+      side: 'left',
+      rows: [26, 5, 6, 8, 7, 41],
+      // ZMK's columns 0 to 6.
+      cols: [40, 36, 38, 39, 37, 35, 33],
+      firstCol: 0,
+      data: 27,
+      power: 31,
+      chain: [52, 53, 54, 69, 70, 71, 15, 27, 39, 51, 4, 14, 26, 38, 50, 68, 3, 13, 25, 37, 49, 67, 2, 12, 24, 36, 48, 66, 1, 11, 23, 35, 47, 65, 0, 10, 22, 34, 46, 64],
+    },
+    {
+      side: 'right',
+      rows: [26, 5, 7, 40, 11, 12],
+      // ZMK's columns 7 to 13.
+      cols: [38, 36, 2, 39, 37, 35, 33],
+      firstCol: 7,
+      data: 13,
+      power: 19,
+      chain: [57, 56, 55, 74, 73, 72, 16, 28, 40, 58, 5, 17, 29, 41, 59, 75, 6, 18, 30, 42, 60, 76, 7, 19, 31, 43, 61, 77, 8, 20, 32, 44, 62, 78, 9, 21, 33, 45, 63, 79],
+    },
+  ],
+}
+
+/** Lights a keyboard is known to have: their pins, and the key position under each light in chain order. */
+export interface KnownLights {
+  name: string
+  data: Pin
+  power: Pin
+  keys: number[]
+}
+
+const sameSet = (a: Pin[], b: Pin[]) => a.length === b.length && a.every((pin) => b.includes(pin))
+
+/**
+ * The lights of a board recognised by its wiring: a Glove80 half is an
+ * nRF52840 with MoErgo's row and column pins. Positions follow this board's
+ * own order of rows and columns and its offset in a split.
+ */
+export function knownLights(mcu: Mcu, hardware: HardwareConfig): KnownLights | undefined {
+  if (mcu !== 'Nrf52840' || hardware.matrix === 'None' || !('Matrix' in hardware.matrix)) return undefined
+  const { rows, cols } = hardware.matrix.Matrix
+  const offset = hardware.split !== 'None' ? hardware.split.Half.offset : 0
+  for (const half of GLOVE80.halves) {
+    if (!sameSet(rows, half.rows) || !sameSet(cols, half.cols)) continue
+    const keys = half.chain.map((zmk) => {
+      const [row, col] = GLOVE80.zmk[zmk]
+      return offset + rows.indexOf(half.rows[row]) * cols.length + cols.indexOf(half.cols[col - half.firstCol])
+    })
+    return { name: `Glove80 ${half.side} half`, data: half.data, power: half.power, keys }
+  }
+  return undefined
+}
+
+/** Lights under keys in a known chain order, each placed under its key. */
+export const placedLights = (layout: KeyGeometry[], keys: number[]): Led[] => keys.map((key) => ({ key, ...placeAtKey(layout, key) }))

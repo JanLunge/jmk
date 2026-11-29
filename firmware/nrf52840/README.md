@@ -105,7 +105,7 @@ to in the first bytes of RAM. The firmware sets VTOR to its own vector table
 at start (`set-vtor` in cortex-m-rt), so the MBR is not in the interrupt
 path afterwards; the 8 bytes are left alone regardless.
 
-### Why the firmware starts at 0x1000
+### Where the firmware starts
 
 The target is a board with the Adafruit nRF52 bootloader as shipped, for
 example a nice!nano v2, which comes with SoftDevice S140 in flash. Sources
@@ -135,24 +135,33 @@ commit `ab17aef`.
   already writes exactly that.
 
 This firmware does not use the SoftDevice, so there are two places it could
-go. After the SoftDevice (`0x26000` for S140 6.1.1 on a nice!nano,
-`0x27000` for S140 7.x on a XIAO BLE) would need one image per SoftDevice
-version. At `0x1000` the image overwrites the SoftDevice, the magic number
-disappears, and the bootloader starts the firmware at `0x1000` on every
-board, whatever was installed before. JMK ships one image per chip, so it
-starts at `0x1000`. RMK, which runs the same Bluetooth stack on the same
-boards, uses the same layout (`examples/use_rust/nrf52840_ble/memory.x` in
-github.com/HaoboGu/rmk).
+go, and three images: `jmk-nrf52840.uf2` at `0x1000`, and
+`jmk-nrf52840-s140v6.uf2` at `0x26000` and `jmk-nrf52840-s140v7.uf2` at
+`0x27000`, behind S140 6.1.x (nice!nano, Glove80) and 7.x (XIAO BLE)
+(`behind-s140-6`, `behind-s140-7` in `build.rs`). The configurator reads
+`INFO_UF2.TXT` on the bootloader drive and picks the image behind the
+SoftDevice it names (`app/electron/uf2.cjs`), so a SoftDevice that is there
+stays. Firmware built to sit behind it (ZMK, CircuitPython, Arduino cores)
+then goes back on with its own UF2 file, nothing else.
 
-The cost: firmware built to sit behind the SoftDevice (ZMK, CircuitPython,
-Arduino cores) no longer starts after JMK has been flashed. Copying such a
-UF2 file onto the board writes it at `0x26000`, but without a SoftDevice the
-bootloader keeps starting whatever is at `0x1000`. To go back, put the
-SoftDevice back first, either with the bootloader's update package
-(`<board>_bootloader-<version>_s140_<version>.zip` from the bootloader's
-release page, sent with `adafruit-nrfutil dfu serial`), or with a UF2 file
-made from the SoftDevice hex file. The bootloader itself is never touched
-and stays reachable with a double press of reset.
+At `0x1000` the image overwrites the SoftDevice, the magic number
+disappears, and the bootloader starts the firmware at `0x1000` from then
+on. The configurator uses it where the drive reports no SoftDevice (a board
+that already runs JMK that way, or came without one) or one JMK has no
+image for; on a Glove80 it refuses the latter instead, since its bootloader
+always starts behind the SoftDevice. `jmk-nrf52840.uf2` copied by hand
+does the same on any board. RMK, which runs the same Bluetooth stack on
+the same boards, uses this layout (`examples/use_rust/nrf52840_ble/memory.x`
+in github.com/HaoboGu/rmk).
+
+Once the SoftDevice is overwritten, firmware built to sit behind it no
+longer starts: copying its UF2 file writes it at `0x26000`, but without a
+SoftDevice the bootloader keeps starting whatever is at `0x1000`. To go
+back, put the SoftDevice back first, either with the bootloader's update
+package (`<board>_bootloader-<version>_s140_<version>.zip` from the
+bootloader's release page, sent with `adafruit-nrfutil dfu serial`), or
+with a UF2 file made from the SoftDevice hex file. The bootloader itself is
+never touched and stays reachable with a double press of reset.
 
 One theoretical trap: if a build happened to have the SoftDevice's magic
 number `0x51B1E5DB` in the word at `0x3004`, the bootloader would take the

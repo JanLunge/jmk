@@ -15,12 +15,13 @@ mod bonds;
 #[cfg(feature = "bringup")]
 mod bringup;
 mod flash;
+mod lights;
 mod link;
 mod pins;
 mod power;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::{join, join5};
+use embassy_futures::join::{join3, join5};
 use embassy_nrf::config::Config as ChipConfig;
 use embassy_nrf::interrupt::{self, InterruptExt, Priority};
 use embassy_nrf::peripherals::{RNG, USBD, WDT};
@@ -139,6 +140,7 @@ async fn main(_spawner: Spawner) {
     interrupt::USBD.set_priority(APP_PRIORITY);
     interrupt::RNG.set_priority(APP_PRIORITY);
     interrupt::UARTE0.set_priority(APP_PRIORITY);
+    interrupt::SPIM3.set_priority(APP_PRIORITY);
 
     // The radio scheduler comes first: writing flash goes through it.
     static MPSL: StaticCell<MultiprotocolServiceLayer<'static>> = StaticCell::new();
@@ -233,7 +235,8 @@ async fn main(_spawner: Spawner) {
     };
     let cable = link::run(&wiring, &link_queues);
     let battery = battery::run(&wiring);
-    join5(run, usb, bluetooth, join(cable, battery), mpsl.run()).await;
+    let lights = lights::run(p.SPI3, &wiring);
+    join5(run, usb, bluetooth, join3(cable, battery, lights), mpsl.run()).await;
 }
 
 /// The low-frequency clock: the time base of the radio and of embassy-time.

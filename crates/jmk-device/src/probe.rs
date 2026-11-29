@@ -34,22 +34,42 @@ impl Prober {
     pub fn step(&mut self, pins: &mut impl Pins) -> Option<Vec<Contact, MAX_CONTACTS>> {
         let step = self.step;
         self.step += 1;
+        let n = self.candidates.len();
         match step {
+            // Pins tied to supply: one pin at a time pulled down against the
+            // others' pull-ups, read on the step after (the time between
+            // steps lets it settle). Some boards wire several pins to one
+            // weakly pulled-up line: on a nice!nano clone P0.14 and P0.16 both
+            // read as supply, and pulling both down together resets the chip
+            // through its reset pin; either alone does not.
             0 => {
                 self.fixed = 0;
                 self.found.clear();
-                self.pull_all(pins, Pull::Down);
-                pins.settle();
-                self.note_fixed(pins, true);
-                // The pull-ups get until the next step to raise the lines.
                 self.pull_all(pins, Pull::Up);
+                if let Some(first) = self.candidates.first() {
+                    pins.input(*first, Pull::Down);
+                }
             }
-            1 => self.note_fixed(pins, false),
+            _ if step <= n => {
+                let pin = self.candidates[step - 1];
+                if pins.read(pin) {
+                    self.fixed |= 1 << pin;
+                    let _ = self.found.push(Contact::Supply(pin));
+                }
+                pins.input(pin, Pull::Up);
+                // Knob contacts close only for a moment: keep looking for
+                // them here too, except on the pin just let go.
+                self.note_grounded(pins, Some(pin));
+                if let Some(next) = self.candidates.get(step) {
+                    pins.input(*next, Pull::Down);
+                }
+            }
+            _ if step == n + 1 => self.note_grounded(pins, None),
             _ => {
                 // Look for grounded pins on every step, not once per pass:
                 // a turning knob closes its contacts only for a moment.
-                self.note_fixed(pins, false);
-                let driven = self.candidates[step - 2];
+                self.note_grounded(pins, None);
+                let driven = self.candidates[step - n - 2];
                 if self.is_free(driven) {
                     pins.drive_low(driven);
                     pins.settle();
@@ -90,7 +110,7 @@ impl Prober {
                 }
             }
         }
-        if self.step < self.candidates.len() + 2 {
+        if self.step < 2 * n + 2 {
             return None;
         }
         self.step = 0;
@@ -114,13 +134,12 @@ impl Prober {
         }
     }
 
-    /// Record pins that read `level` against the opposite pull.
-    fn note_fixed(&mut self, pins: &mut impl Pins, level: bool) {
+    /// Record pins that read low against their pull-up, but `skip`.
+    fn note_grounded(&mut self, pins: &mut impl Pins, skip: Option<Pin>) {
         for pin in &self.candidates {
-            if self.is_free(*pin) && pins.read(*pin) == level {
+            if Some(*pin) != skip && self.is_free(*pin) && !pins.read(*pin) {
                 self.fixed |= 1 << pin;
-                let contact = if level { Contact::Supply(*pin) } else { Contact::Ground(*pin) };
-                let _ = self.found.push(contact);
+                let _ = self.found.push(Contact::Ground(*pin));
             }
         }
     }

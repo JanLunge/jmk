@@ -159,7 +159,7 @@ export const DEFAULT_POWER: PowerConfig = { battery: 'None', sleep_after_min: 15
 export const ANALOG_PINS: Pin[] = [2, 3, 4, 5, 28, 29, 30, 31]
 
 export type ColorOrder = 'Grb' | 'Rgb'
-export type Effect = 'Off' | 'Solid' | 'Breathing' | 'Rainbow' | 'Reactive'
+export type Effect = 'Off' | 'Solid' | 'Breathing' | 'Rainbow' | 'Reactive' | 'Ripple'
 
 /** `key` is the position the light sits under, or 255 for underglow. x and y are 0..255 across the keyboard's longer side. */
 export interface Led {
@@ -189,14 +189,20 @@ export interface LightingConfig {
 }
 
 /** A state of the keyboard that a light can show. */
-export type Shows = 'CapsLock' | 'NumLock' | 'ScrollLock' | { Layer: number }
+/** `TopLayer`: a layer above the base is on (or the base has a colour); the light takes that layer's colour. */
+export type Shows = 'CapsLock' | 'NumLock' | 'ScrollLock' | { Layer: number } | 'TopLayer'
 
-/** While its state is on, light `led` of the chain has this colour instead of its effect. `led` 255 is the plain light. */
+/**
+ * While its state is on, light `led` of the chain has this colour instead of its effect. `led` 255 is the plain light.
+ * Of several for one light the last one that is on decides. `level` is its brightness (255 if left out); the keyboard
+ * keeps it apart, see `KeyboardClient.setIndicators`.
+ */
 export interface Indicator {
   led: number
   shows: Shows
   hue: number
   sat: number
+  level?: number
 }
 export const PLAIN_LIGHT = 255
 
@@ -352,6 +358,8 @@ export type Request =
   | { SetLayersWith: number[] }
   | 'GetIndicators'
   | { SetIndicators: Indicators }
+  | 'GetIndicatorLevels'
+  | { SetIndicatorLevels: number[] }
   | { ResolveSplit: { keep_this: boolean } }
   | { SplitAgreed: { digest: number; revision: number } }
   | 'GetScan'
@@ -359,6 +367,9 @@ export type Request =
   | 'GetPower'
   | 'GetBattery'
   | { SetPower: PowerConfig }
+  | 'GetLightPower'
+  /** The pin that switches the light chain's power on (driven high), as on the Glove80. */
+  | { SetLightPower: Pin | null }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
   | 'GetPointing'
@@ -404,12 +415,14 @@ export type Response =
   | { ComboOptions: ComboOptions[] }
   | { Doubles: number[] }
   | { Indicators: Indicators }
+  | { IndicatorLevels: number[] }
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
   | { Pointing: PointingStatus }
   | { KeyParts: KeyPart[] }
   | { Power: PowerConfig }
   | { Battery: Batteries }
+  | { LightPower: Pin | null }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
@@ -470,7 +483,7 @@ export const LIMITS = {
   nameLength: 32,
   macroNameLength: 16,
   leds: 120,
-  indicators: 8,
+  indicators: 16,
 }
 
 export function describeError(error: DeviceError): string {

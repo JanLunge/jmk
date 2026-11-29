@@ -55,6 +55,12 @@ export const KEY_PARTS_PROTOCOL = 20
 export const RADIO_PROTOCOL = 22
 /** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
 export const WIRELESS_PROTOCOL = 23
+/** Firmware with the ripple effect and a pin that switches the lights' power. */
+export const LIGHT_POWER_PROTOCOL = 24
+/** Firmware with 16 indicators, a brightness for each, and ones that show the top layer's colour. */
+export const INDICATOR_LEVELS_PROTOCOL = 25
+/** Indicators a keyboard of that protocol version holds. */
+export const indicatorLimit = (protocol: number) => (protocol < INDICATOR_LEVELS_PROTOCOL ? 8 : LIMITS.indicators)
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
 export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
@@ -261,11 +267,23 @@ export class KeyboardClient {
   lighting = (): Promise<LightingConfig> => this.expect('GetLighting', 'Lighting')
   setLighting = (lighting: LightingConfig) => this.ok({ SetLighting: lighting })
   identifyLed = (led: number | null) => this.ok({ IdentifyLed: led })
-  indicators = (): Promise<Indicators> => this.expect('GetIndicators', 'Indicators')
-  setIndicators = (indicators: Indicators) => this.ok({ SetIndicators: indicators })
+  async indicators(): Promise<Indicators> {
+    const indicators: Indicators = await this.expect('GetIndicators', 'Indicators')
+    if (this.protocol < INDICATOR_LEVELS_PROTOCOL) return indicators
+    const levels: number[] = await this.expect('GetIndicatorLevels', 'IndicatorLevels')
+    return { ...indicators, list: indicators.list.map((rule, at) => ({ ...rule, level: levels[at] ?? 255 })) }
+  }
+  /** The brightness of each goes in a request of its own, which older firmware does not know. */
+  async setIndicators(indicators: Indicators) {
+    const list = indicators.list.map(({ led, shows, hue, sat }) => ({ led, shows, hue, sat }))
+    await this.ok({ SetIndicators: { ...indicators, list } })
+    if (this.protocol >= INDICATOR_LEVELS_PROTOCOL) await this.ok({ SetIndicatorLevels: indicators.list.map((rule) => rule.level ?? 255) })
+  }
   power = (): Promise<PowerConfig> => this.expect('GetPower', 'Power')
   battery = (): Promise<Batteries> => this.expect('GetBattery', 'Battery')
   setPower = (power: PowerConfig) => this.ok({ SetPower: power })
+  lightPower = (): Promise<Pin | null> => this.expect('GetLightPower', 'LightPower')
+  setLightPower = (pin: Pin | null) => this.ok({ SetLightPower: pin })
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

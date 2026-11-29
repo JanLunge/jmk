@@ -4,7 +4,7 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -64,6 +64,8 @@ export interface Session {
   pointing: PointingStatus | null
   /** How the battery is measured and when the board sleeps; on boards with a radio. */
   power: PowerConfig
+  /** The pin that switches the light chain's power; null for none, or on firmware from before it. */
+  lightPower: Pin | null
   /** The batteries as last asked for; on boards with a radio. */
   batteries?: Batteries
   /** The light pin the firmware started with; before protocol 9 a change needs a restart. */
@@ -206,6 +208,14 @@ export function setIndicators(session: Session, indicators: Indicators): Promise
 }
 
 /** How the battery is measured and when the board sleeps. Takes effect at once; saved with the rest. */
+export function setLightPower(session: Session, pin: Pin | null): Promise<void> {
+  session.lightPower = pin
+  return sendNewest(session, 'lightPower', () => session.client.setLightPower(pin))
+}
+
+/** Firmware with the ripple effect and a pin that switches the lights' power. */
+export const canPowerLights = (session: Session) => session.info.protocol >= LIGHT_POWER_PROTOCOL
+
 export function setPower(session: Session, power: PowerConfig): Promise<void> {
   session.power = power
   return sendNewest(session, 'power', () => session.client.setPower(power))
@@ -360,6 +370,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     indicators: { pin: null, active_low: false, list: [] },
     pointing: null,
     power: { ...DEFAULT_POWER },
+    lightPower: null,
     bootLightPin: null,
     lights: [],
     pressed: new Set<number>(),
@@ -439,6 +450,7 @@ export async function refresh(session: Session): Promise<void> {
   session.lighting = canLight(session) ? await client.lighting() : noLighting()
   if (canIndicate(session)) session.indicators = await client.indicators()
   if (hasWirelessKeys(session)) session.power = await client.power()
+  if (canPowerLights(session)) session.lightPower = await client.lightPower()
   if (canColorLayers(session)) session.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
   if (session.info.protocol >= POINTING_PROTOCOL) session.pointing = await client.pointing()
