@@ -6,9 +6,21 @@
 
 pub mod frame;
 
-pub use heapless::{String, Vec};
-use jmk_core::{Action, Combo, ComboOptions, HoldTapProfile, MacroStep};
-use serde::{Deserialize, Serialize};
+pub use heapless::{
+    String,
+    Vec,
+};
+use jmk_core::{
+    Action,
+    Combo,
+    ComboOptions,
+    HoldTapProfile,
+    MacroStep,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// 2 added the layer events and [`Request::HoldLow`]; 3 added lighting; 4 layer colours;
 /// 11 combo options, more groups of switches and [`Request::SetDoubles`]; from 12 the
@@ -106,11 +118,7 @@ pub enum MatrixConfig {
     /// Row/column matrix. Position = row * cols.len() + col. With diodes
     /// both ways the switches found by driving the rows come first, then
     /// as many again for those found by driving the columns.
-    Matrix {
-        rows: Vec<Pin, MAX_MATRIX_ROWS>,
-        cols: Vec<Pin, MAX_MATRIX_COLS>,
-        diodes: DiodeDirection,
-    },
+    Matrix { rows: Vec<Pin, MAX_MATRIX_ROWS>, cols: Vec<Pin, MAX_MATRIX_COLS>, diodes: DiodeDirection },
 }
 
 impl MatrixConfig {
@@ -480,8 +488,8 @@ pub enum Shows {
 /// ([`Request::SetLayerColors`]), from 1 on; 0 is none. A layer without a
 /// colour of its own takes one by its place, as the app shows it: layer `n`
 /// above the base has colour `(n - 1) % 10 + 1`, the base none.
-pub const LAYER_HUES: [(u8, u8); 10] = [(27, 244), (154, 194), (113, 233), (0, 182), (192, 167), (134, 248), (234, 177), (59, 227), (17, 232), (153, 72)];
-
+pub const LAYER_HUES: [(u8, u8); 10] =
+    [(27, 244), (154, 194), (113, 233), (0, 182), (192, 167), (134, 248), (234, 177), (59, 227), (17, 232), (153, 72)];
 
 /// A light that shows a state: while the state is on it has this colour
 /// instead of its zone's effect. Of several for one light the last one whose
@@ -698,31 +706,55 @@ pub enum Request {
     // keep their places for ever, so any configurator can identify and
     // update any firmware; add new requests at the end.
     GetInfo,
-    Reboot { bootloader: bool },
+    Reboot {
+        bootloader: bool,
+    },
     GetHardware,
     /// Replace the hardware configuration. Takes effect immediately.
     SetHardware(HardwareConfig),
     GetLayerCount,
     SetLayerCount(u8),
     /// Read up to [`ACTIONS_PER_CHUNK`] actions starting at `pos`.
-    GetActions { layer: u8, pos: u16 },
-    SetActions { layer: u8, pos: u16, actions: Vec<Action, ACTIONS_PER_CHUNK> },
+    GetActions {
+        layer: u8,
+        pos: u16,
+    },
+    SetActions {
+        layer: u8,
+        pos: u16,
+        actions: Vec<Action, ACTIONS_PER_CHUNK>,
+    },
     GetHoldTapProfiles,
-    SetHoldTapProfile { index: u8, profile: HoldTapProfile },
+    SetHoldTapProfile {
+        index: u8,
+        profile: HoldTapProfile,
+    },
     GetCombos,
     SetCombos(Vec<Combo, MAX_COMBOS>),
     /// Read up to [`MACRO_STEPS_PER_CHUNK`] steps of a macro from `start`.
-    GetMacro { index: u8, start: u16 },
+    GetMacro {
+        index: u8,
+        start: u16,
+    },
     /// Replace a macro's steps from `start` to its end. Send the first chunk
     /// with `start` 0 and continue with `start` at the length so far.
-    SetMacro { index: u8, start: u16, steps: Vec<MacroStep, MACRO_STEPS_PER_CHUNK> },
+    SetMacro {
+        index: u8,
+        start: u16,
+        steps: Vec<MacroStep, MACRO_STEPS_PER_CHUNK>,
+    },
     GetMeta,
     SetMeta(Meta),
     /// Read up to [`LAYOUT_KEYS_PER_CHUNK`] key shapes from `start`.
-    GetLayout { start: u16 },
+    GetLayout {
+        start: u16,
+    },
     /// Replace the stored key shapes from `start` to the end. The second
     /// rectangles of the keys replaced go too (see [`Request::SetKeyParts`]).
-    SetLayout { start: u16, keys: Vec<KeyGeometry, LAYOUT_KEYS_PER_CHUNK> },
+    SetLayout {
+        start: u16,
+        keys: Vec<KeyGeometry, LAYOUT_KEYS_PER_CHUNK>,
+    },
     GetSplitStatus,
     /// Write the current configuration to flash.
     Save,
@@ -751,20 +783,30 @@ pub enum Request {
     /// One colour number per layer, for whoever draws the keymap. The
     /// keyboard only stores them; 0 means none was chosen.
     SetLayerColors(Vec<u8, MAX_LAYERS>),
-    GetMacroName { index: u8 },
+    GetMacroName {
+        index: u8,
+    },
     /// What the user calls a macro. The keyboard only stores it.
-    SetMacroName { index: u8, name: String<MAX_MACRO_NAME> },
+    SetMacroName {
+        index: u8,
+        name: String<MAX_MACRO_NAME>,
+    },
     GetLetterRows,
     /// Where the letters sit. The keyboard only stores it, so the configurator
     /// can place another arrangement of letters later.
     SetLetterRows(LetterRows),
     /// Settle a [`SplitSync::Conflict`]: keep this half's keymap on both
     /// halves, or the other half's.
-    ResolveSplit { keep_this: bool },
+    ResolveSplit {
+        keep_this: bool,
+    },
     /// The configurator has seen the other half hold the keymap with this
     /// digest, at this revision: the two agree. Refused with `OutOfRange` if
     /// this half holds another keymap by now.
-    SplitAgreed { digest: u32, revision: u32 },
+    SplitAgreed {
+        digest: u32,
+        revision: u32,
+    },
     GetMoreWiring,
     /// The groups of switches after the first. Checked together with the
     /// rest of the hardware configuration: no pin may appear twice.
@@ -864,10 +906,16 @@ pub enum Response {
     HoldTapProfiles(Vec<HoldTapProfile, MAX_HOLD_TAP_PROFILES>),
     Combos(Vec<Combo, MAX_COMBOS>),
     /// `total` is the macro's full length.
-    Macro { total: u16, steps: Vec<MacroStep, MACRO_STEPS_PER_CHUNK> },
+    Macro {
+        total: u16,
+        steps: Vec<MacroStep, MACRO_STEPS_PER_CHUNK>,
+    },
     Meta(Meta),
     /// `total` is the number of stored key shapes.
-    Layout { total: u16, keys: Vec<KeyGeometry, LAYOUT_KEYS_PER_CHUNK> },
+    Layout {
+        total: u16,
+        keys: Vec<KeyGeometry, LAYOUT_KEYS_PER_CHUNK>,
+    },
     SplitStatus(SplitStatus),
     Lighting(LightingConfig),
     LayerColors(Vec<u8, MAX_LAYERS>),
@@ -883,7 +931,10 @@ pub enum Response {
     KeyParts(KeyParts),
     Power(PowerConfig),
     /// `other`: the other half of a split, while it is connected.
-    Battery { this: Option<BatteryLevel>, other: Option<BatteryLevel> },
+    Battery {
+        this: Option<BatteryLevel>,
+        other: Option<BatteryLevel>,
+    },
     LightPower(Option<Pin>),
     IndicatorLevels(Vec<u8, MAX_INDICATORS>),
     Sensors(Vec<FoundSensor, MAX_FOUND_SENSORS>),
@@ -915,12 +966,18 @@ pub enum Error {
 /// Sent by the device without a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    Key { pos: u16, pressed: bool },
+    Key {
+        pos: u16,
+        pressed: bool,
+    },
     /// All contacts currently seen, sent whenever the set changes.
     Probe(Vec<Contact, MAX_CONTACTS>),
     /// The pressed key at `pos` took its action from `layer`. Follows the
     /// key's press event, later if a hold-tap had to be decided first.
-    Resolved { pos: u16, layer: u8 },
+    Resolved {
+        pos: u16,
+        layer: u8,
+    },
     /// Bitmask of the layers now active. Sent when key watching starts and
     /// whenever it changes.
     Layers(u32),
@@ -932,12 +989,19 @@ pub enum Event {
     /// While [`Request::HostScroll`] is on: what the balls would have turned
     /// the wheel by, in sensor counts with right and down positive like
     /// pointer movement. Movement is summed and sent every few milliseconds.
-    Scroll { x: i16, y: i16 },
+    Scroll {
+        x: i16,
+        y: i16,
+    },
     /// A message from the firmware's log. `seq` counts up by one with every
     /// message since the keyboard started, so a gap shows how many were
     /// lost: overwritten before they could be sent, or dropped while the
     /// channel to the computer was busy.
-    Log { seq: u32, level: LogLevel, text: String<MAX_LOG_TEXT> },
+    Log {
+        seq: u32,
+        level: LogLevel,
+        text: String<MAX_LOG_TEXT>,
+    },
 }
 
 /// How much a log message matters, most important first.

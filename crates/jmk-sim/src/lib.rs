@@ -6,5 +6,14 @@
 mod hardware;
 mod keyboard;
 
-pub use hardware::{MemFlash, Pipe, SimPins, Wire};
-pub use keyboard::{HostEvent, VirtualKeyboard, Wiring};
+pub use hardware::{
+    MemFlash,
+    Pipe,
+    SimPins,
+    Wire,
+};
+pub use keyboard::{
+    HostEvent,
+    VirtualKeyboard,
+    Wiring,
+};

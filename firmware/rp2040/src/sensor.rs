@@ -3,7 +3,12 @@
 //! sensor needs few bytes a millisecond. The driver itself is shared, see
 //! [`jmk_embassy::pmw33xx`].
 
-use embassy_rp::gpio::{AnyPin, Flex, Level, Pull};
+use embassy_rp::gpio::{
+    AnyPin,
+    Flex,
+    Level,
+    Pull,
+};
 use jmk_embassy::pmw33xx::SensorBus;
 use jmk_proto::SensorWiring;
 
@@ -24,7 +29,8 @@ impl Bus {
         // SAFETY: the keyboard logic refuses a configuration that uses one of
         // these pins for anything else, and never touches them itself.
         let claim = |pin| Flex::new(unsafe { AnyPin::steal(pin) });
-        let (mut sck, mut mosi, mut miso, mut cs) = (claim(wiring.sck), claim(wiring.mosi), claim(wiring.miso), claim(wiring.cs));
+        let (mut sck, mut mosi, mut miso, mut cs) =
+            (claim(wiring.sck), claim(wiring.mosi), claim(wiring.miso), claim(wiring.cs));
         // The clock idles high in SPI mode 3; chip select is high while idle.
         for (pin, level) in [(&mut sck, Level::High), (&mut mosi, Level::High), (&mut cs, Level::High)] {
             pin.set_level(level);

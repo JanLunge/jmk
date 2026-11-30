@@ -9,21 +9,64 @@
 //! is followed while the keyboard runs.
 
 use embassy_futures::join::join;
-use embassy_futures::select::{select, Either};
-use embassy_rp::bind_interrupts;
-use embassy_rp::pac;
-use embassy_rp::clocks::{clk_sys_freq, RoscRng};
-use embassy_rp::gpio::{Level, Pull};
-use embassy_rp::peripherals::{self, PIO1, UART0, UART1};
-use embassy_rp::pio::program::{Assembler, InSource, JmpCondition, OutDestination, SetDestination, SideSet, WaitSource};
-use embassy_rp::pio::{self, Direction, FifoJoin, Pio, ShiftConfig, ShiftDirection};
-use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart, Config, TxPin};
-use embassy_rp::Peri;
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_futures::select::{
+    select,
+    Either,
+};
+use embassy_rp::clocks::{
+    clk_sys_freq,
+    RoscRng,
+};
+use embassy_rp::gpio::{
+    Level,
+    Pull,
+};
+use embassy_rp::peripherals::{
+    self,
+    PIO1,
+    UART0,
+    UART1,
+};
+use embassy_rp::pio::program::{
+    Assembler,
+    InSource,
+    JmpCondition,
+    OutDestination,
+    SetDestination,
+    SideSet,
+    WaitSource,
+};
+use embassy_rp::pio::{
+    self,
+    Direction,
+    FifoJoin,
+    Pio,
+    ShiftConfig,
+    ShiftDirection,
+};
+use embassy_rp::uart::{
+    BufferedInterruptHandler,
+    BufferedUart,
+    Config,
+    TxPin,
+};
+use embassy_rp::{
+    bind_interrupts,
+    pac,
+    Peri,
+};
+use embassy_time::{
+    with_timeout,
+    Duration,
+    Timer,
+};
 use fixed::types::U24F8;
 use jmk_embassy::link::Queues;
 use jmk_embassy::wiring::Wiring;
-use jmk_proto::{LinkConfig, Pin};
+use jmk_proto::{
+    LinkConfig,
+    Pin,
+};
 
 bind_interrupts!(struct Irqs {
     UART0_IRQ => BufferedInterruptHandler<UART0>;
@@ -56,7 +99,12 @@ mod ports {
     pub const UART1_TX: &[Pin] = &[4, 6, 8, 10, 20, 22, 24, 26, 36, 38, 40, 42];
     pub const UART1_RX: &[Pin] = &[5, 7, 9, 11, 21, 23, 25, 27, 37, 39, 41, 43];
 }
-use ports::{UART0_RX, UART0_TX, UART1_RX, UART1_TX};
+use ports::{
+    UART0_RX,
+    UART0_TX,
+    UART1_RX,
+    UART1_TX,
+};
 
 /// A cable with one wire cannot use the GPIOs from 32 up, which only the
 /// RP2350B has: the PIO reaches them only when told to look at GPIO 16 to
@@ -70,7 +118,9 @@ const TWO_WIRE_BAUD: u32 = 1_000_000;
 
 pub fn supported(link: &LinkConfig) -> bool {
     match link {
-        LinkConfig::Uart { tx, rx } => tx != rx && (on_uart(*tx, *rx) || ((*tx as usize) < WIRE_PINS && (*rx as usize) < WIRE_PINS)),
+        LinkConfig::Uart { tx, rx } => {
+            tx != rx && (on_uart(*tx, *rx) || ((*tx as usize) < WIRE_PINS && (*rx as usize) < WIRE_PINS))
+        }
         LinkConfig::Wire { pin } => (*pin as usize) < WIRE_PINS,
         LinkConfig::Ble { .. } => false,
     }
@@ -91,7 +141,9 @@ pub async fn run(wiring: &Wiring, queues: &Queues, mut pio: Peri<'static, PIO1>)
             match link {
                 // Dropped with `cable`, which takes the pins off the PIO.
                 Some(LinkConfig::Wire { pin }) => return wire(pio.reborrow(), pin, queues).await,
-                Some(LinkConfig::Uart { tx, rx }) if !on_uart(tx, rx) => return two_wires(pio.reborrow(), tx, rx, queues).await,
+                Some(LinkConfig::Uart { tx, rx }) if !on_uart(tx, rx) => {
+                    return two_wires(pio.reborrow(), tx, rx, queues).await
+                }
                 _ => {}
             }
             match link.and_then(|link| open(&link, &mut bufs)) {
@@ -109,9 +161,14 @@ pub async fn run(wiring: &Wiring, queues: &Queues, mut pio: Peri<'static, PIO1>)
         };
         // The driver leaves its pins on the UART. Take them off, or a UART
         // that moves to other pins keeps listening on the old ones too.
-        if let Some(LinkConfig::Uart { tx, rx }) = link.filter(|link| matches!(link, LinkConfig::Uart { tx, rx } if on_uart(*tx, *rx))) {
+        if let Some(LinkConfig::Uart { tx, rx }) =
+            link.filter(|link| matches!(link, LinkConfig::Uart { tx, rx } if on_uart(*tx, *rx)))
+        {
             for pin in [tx, rx] {
-                pac::IO_BANK0.gpio(pin as usize).ctrl().write(|w| w.set_funcsel(pac::io::vals::Gpio0ctrlFuncsel::NULL as _));
+                pac::IO_BANK0
+                    .gpio(pin as usize)
+                    .ctrl()
+                    .write(|w| w.set_funcsel(pac::io::vals::Gpio0ctrlFuncsel::NULL as _));
             }
         }
         link = next;
@@ -429,7 +486,12 @@ fn divider(baud: u32) -> U24F8 {
 }
 
 /// Start the listener on `pin`.
-fn listen<'d>(common: &mut pio::Common<'d, PIO1>, listener: &mut pio::StateMachine<'d, PIO1, 1>, pin: &pio::Pin<'d, PIO1>, divider: U24F8) {
+fn listen<'d>(
+    common: &mut pio::Common<'d, PIO1>,
+    listener: &mut pio::StateMachine<'d, PIO1, 1>,
+    pin: &pio::Pin<'d, PIO1>,
+    divider: U24F8,
+) {
     // Listening: wait for a start bit, take eight bits from the middle of
     // each, and keep the byte only if the stop bit is there.
     let mut asm: Assembler<32> = Assembler::new();

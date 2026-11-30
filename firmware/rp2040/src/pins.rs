@@ -1,8 +1,21 @@
-use embassy_rp::gpio::{AnyPin, Flex, Pull as RpPull};
+use embassy_rp::gpio::{
+    AnyPin,
+    Flex,
+    Pull as RpPull,
+};
 use embassy_rp::pac;
-use embassy_time::{block_for, Duration};
-use jmk_device::{Pins, Pull};
-use jmk_proto::{LinkConfig, Pin};
+use embassy_time::{
+    block_for,
+    Duration,
+};
+use jmk_device::{
+    Pins,
+    Pull,
+};
+use jmk_proto::{
+    LinkConfig,
+    Pin,
+};
 
 #[cfg(not(feature = "rp235xb"))]
 pub const GPIO_COUNT: usize = 30;

@@ -8,16 +8,26 @@
 
 use core::cell::RefCell;
 
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{
+    select,
+    Either,
+};
 use embassy_nrf::gpio::AnyPin;
 use embassy_nrf::peripherals::SPI3;
-use embassy_nrf::{bind_interrupts, spim, Peri};
+use embassy_nrf::{
+    bind_interrupts,
+    spim,
+    Peri,
+};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use jmk_embassy::wiring::Wiring;
-use jmk_proto::{Pin, MAX_LEDS};
+use jmk_proto::{
+    Pin,
+    MAX_LEDS,
+};
 
 bind_interrupts!(struct Irqs {
     SPIM3 => spim::InterruptHandler<SPI3>;
@@ -33,7 +43,8 @@ struct Picture {
     len: usize,
 }
 
-static PICTURE: Mutex<CriticalSectionRawMutex, RefCell<Picture>> = Mutex::new(RefCell::new(Picture { colors: [[0; 3]; MAX_LEDS], len: 0 }));
+static PICTURE: Mutex<CriticalSectionRawMutex, RefCell<Picture>> =
+    Mutex::new(RefCell::new(Picture { colors: [[0; 3]; MAX_LEDS], len: 0 }));
 static FRESH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// What goes down the wire, kept out of the task's stack.
@@ -87,7 +98,9 @@ async fn send(spi: Peri<'_, SPI3>, pin: Option<Pin>) -> core::convert::Infallibl
         let len = PICTURE.lock(|picture| {
             let picture = picture.borrow();
             for (out, color) in bits.chunks_exact_mut(BYTES_PER_LED).zip(&picture.colors[..picture.len]) {
-                for (byte, part) in out.iter_mut().zip(color.iter().flat_map(|part| (0..8).rev().map(move |bit| part >> bit & 1))) {
+                for (byte, part) in
+                    out.iter_mut().zip(color.iter().flat_map(|part| (0..8).rev().map(move |bit| part >> bit & 1)))
+                {
                     *byte = if part == 1 { ONE } else { ZERO };
                 }
             }

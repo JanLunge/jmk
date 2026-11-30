@@ -11,7 +11,13 @@ use core::cell::Cell;
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
-use jmk_proto::{Battery, LinkConfig, Pin, SensorModel, SensorWiring};
+use jmk_proto::{
+    Battery,
+    LinkConfig,
+    Pin,
+    SensorModel,
+    SensorWiring,
+};
 
 /// A trackball's sensor and the sensitivity to set it to.
 pub type SensorSetting = Option<(SensorWiring, u16)>;

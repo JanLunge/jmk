@@ -1,9 +1,26 @@
 //! Works out what colour every light shows.
 
 use jmk_core::Millis;
-use jmk_proto::{ColorOrder, Effect, Indicator, Indicators, KeyGeometry, KeyParts, Led, LightZone, LightingConfig, Pin, Shows, LAYER_HUES, MAX_LEDS};
+use jmk_proto::{
+    ColorOrder,
+    Effect,
+    Indicator,
+    Indicators,
+    KeyGeometry,
+    KeyParts,
+    Led,
+    LightZone,
+    LightingConfig,
+    Pin,
+    Shows,
+    LAYER_HUES,
+    MAX_LEDS,
+};
 
-use crate::pins::{Pins, Pull};
+use crate::pins::{
+    Pins,
+    Pull,
+};
 
 /// Time between frames.
 const FRAME_MS: Millis = 20;
@@ -92,7 +109,14 @@ impl Lights {
     /// A key of either half went down. `layout` is where every key sits,
     /// the same on both halves, so a ripple starts in the same place on
     /// each.
-    pub fn key_pressed(&mut self, config: &LightingConfig, layout: &[KeyGeometry], parts: &KeyParts, pos: u16, now: Millis) {
+    pub fn key_pressed(
+        &mut self,
+        config: &LightingConfig,
+        layout: &[KeyGeometry],
+        parts: &KeyParts,
+        pos: u16,
+        now: Millis,
+    ) {
         for (heat, led) in self.heat.iter_mut().zip(&config.leds) {
             if led.key == Led::UNDERGLOW || led.key as u16 == pos {
                 *heat = 255;
@@ -114,7 +138,16 @@ impl Lights {
     /// lock keys as the computer reports them, for the indicators.
     /// `power` is the pin that switches the chain's power, if it has one.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, config: &LightingConfig, looks: IndicatorLooks, power: Option<Pin>, state: (u8, u8), now: Millis, clock: Millis, pins: &mut impl Pins) {
+    pub fn tick(
+        &mut self,
+        config: &LightingConfig,
+        looks: IndicatorLooks,
+        power: Option<Pin>,
+        state: (u8, u8),
+        now: Millis,
+        clock: Millis,
+        pins: &mut impl Pins,
+    ) {
         let indicators = looks.indicators;
         if now < self.next_frame {
             return;
@@ -127,7 +160,10 @@ impl Lights {
         }
         // The last indicator of a light whose state is on, with its colour.
         let shown = |led: usize| {
-            let at = indicators.list.iter().rposition(|i| i.led as usize == led && is_on(i.shows, state, looks.layer_colors))?;
+            let at = indicators
+                .list
+                .iter()
+                .rposition(|i| i.led as usize == led && is_on(i.shows, state, looks.layer_colors))?;
             let i = indicators.list[at];
             let (hue, sat) = match i.shows {
                 Shows::TopLayer => top_layer_color(state.0, looks.layer_colors)?,
@@ -283,7 +319,13 @@ fn ripple_radius(config: &LightingConfig, age: Millis) -> u32 {
     (age * (100 + speed * 2) / 1000) as u32
 }
 
-fn ripple_color(zone: &LightZone, led: &Led, ripples: &[Option<Ripple>], config: &LightingConfig, now: Millis) -> [u8; 3] {
+fn ripple_color(
+    zone: &LightZone,
+    led: &Led,
+    ripples: &[Option<Ripple>],
+    config: &LightingConfig,
+    now: Millis,
+) -> [u8; 3] {
     let mut level = 0u32;
     for ripple in ripples.iter().flatten() {
         let age = now.saturating_sub(ripple.started);
@@ -331,7 +373,10 @@ pub(crate) fn key_place(layout: &[KeyGeometry], parts: &KeyParts, pos: usize) ->
     let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     for (index, key) in layout.iter().enumerate().filter(|(_, key)| key.w > 0) {
         let second = parts.iter().find(|part| part.key as usize == index && part.w > 0 && part.h > 0);
-        let rects = [Some((key.x as i32, key.y as i32, key.w as i32, key.h as i32)), second.map(|p| (key.x as i32 + p.x as i32, key.y as i32 + p.y as i32, p.w as i32, p.h as i32))];
+        let rects = [
+            Some((key.x as i32, key.y as i32, key.w as i32, key.h as i32)),
+            second.map(|p| (key.x as i32 + p.x as i32, key.y as i32 + p.y as i32, p.w as i32, p.h as i32)),
+        ];
         for (x, y, w, h) in rects.into_iter().flatten() {
             for (cx, cy) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
                 let (cx, cy) = turn(key, cx, cy);
@@ -361,7 +406,8 @@ fn turn(key: &KeyGeometry, x: i32, y: i32) -> (i32, i32) {
 fn sine(degrees: i32) -> i32 {
     // Every 6 degrees from 0 to 90; between them straight lines, which are
     // off by less than 0.1 %.
-    const TABLE: [i32; 16] = [0, 1713, 3406, 5063, 6664, 8192, 9630, 10963, 12176, 13255, 14189, 14968, 15582, 16026, 16294, 16384];
+    const TABLE: [i32; 16] =
+        [0, 1713, 3406, 5063, 6664, 8192, 9630, 10963, 12176, 13255, 14189, 14968, 15582, 16026, 16294, 16384];
     let degrees = degrees.rem_euclid(360);
     let (quarter, sign) = match degrees {
         0..=90 => (degrees, 1),

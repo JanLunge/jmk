@@ -2,7 +2,10 @@
 //! configurator, so they are small, `Copy` and serialisable.
 
 use heapless::Vec;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// An action that needs no timing decision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,7 +17,10 @@ pub enum Basic {
     /// One or more modifiers, as a report bitmask.
     Mods(u8),
     /// A key sent together with modifiers, e.g. Shift+1.
-    ModKey { mods: u8, key: u8 },
+    ModKey {
+        mods: u8,
+        key: u8,
+    },
     /// HID consumer usage (media keys).
     Consumer(u16),
     /// Layer is active while the key is held.
@@ -126,7 +132,11 @@ pub enum Action {
     Transparent,
     Basic(Basic),
     /// `tap` when tapped, `hold` when held. `profile` selects a [`HoldTapProfile`].
-    HoldTap { hold: Basic, tap: Basic, profile: u8 },
+    HoldTap {
+        hold: Basic,
+        tap: Basic,
+        profile: u8,
+    },
 }
 
 impl Action {

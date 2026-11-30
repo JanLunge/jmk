@@ -7,14 +7,36 @@
 //! analog-to-digital converter a minute, driven through its registers: it
 //! takes some 50 µs, and the pins belong to the pin table, not to a driver.
 
-use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use core::sync::atomic::{
+    AtomicU16,
+    AtomicU8,
+    Ordering,
+};
 
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{
+    select,
+    Either,
+};
 use embassy_nrf::pac;
-use embassy_nrf::pac::saadc::vals::{ConfigMode, Gain, Psel, Refsel, Resp, Tacq, Val};
-use embassy_time::{Duration, Timer};
+use embassy_nrf::pac::saadc::vals::{
+    ConfigMode,
+    Gain,
+    Psel,
+    Refsel,
+    Resp,
+    Tacq,
+    Val,
+};
+use embassy_time::{
+    Duration,
+    Timer,
+};
 use jmk_embassy::wiring::Wiring;
-use jmk_proto::{Battery, BatteryLevel, Pin};
+use jmk_proto::{
+    Battery,
+    BatteryLevel,
+    Pin,
+};
 
 /// The level reported while no measurement is configured.
 const UNMEASURED_PERCENT: u8 = 100;
@@ -78,10 +100,10 @@ pub async fn run(wiring: &Wiring) -> ! {
         #[cfg(feature = "bringup")]
         if core::mem::replace(&mut noted, Some(level)) != Some(level) {
             crate::bringup::note(format_args!(
-            "battery {:?}: {:?} mV, {} %; supply {} mV",
-            battery,
-            millivolts(&battery),
-            level,
+                "battery {:?}: {:?} mV, {} %; supply {} mV",
+                battery,
+                millivolts(&battery),
+                level,
                 convert(Psel::Vdd).max(0) as u32 * 3600 / 4096
             ));
         }

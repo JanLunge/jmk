@@ -9,10 +9,19 @@
 //! (The watchdog cannot do that: its reset clears the request.)
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{
+    AtomicU32,
+    Ordering,
+};
 
-use cortex_m_rt::{exception, ExceptionFrame};
-use embassy_nrf::{interrupt, pac};
+use cortex_m_rt::{
+    exception,
+    ExceptionFrame,
+};
+use embassy_nrf::{
+    interrupt,
+    pac,
+};
 
 use crate::BOOTLOADER_UF2;
 

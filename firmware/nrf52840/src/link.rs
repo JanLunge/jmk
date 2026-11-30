@@ -5,13 +5,34 @@
 //! configuration is used as it is. A changed link configuration is
 //! followed while the keyboard runs.
 
-use embassy_futures::select::{select, Either};
-use embassy_time::{Duration, Timer};
-use embassy_nrf::buffered_uarte::{self, BufferedUarte};
+use embassy_futures::select::{
+    select,
+    Either,
+};
+use embassy_nrf::buffered_uarte::{
+    self,
+    BufferedUarte,
+};
 use embassy_nrf::gpio::AnyPin;
-use embassy_nrf::peripherals::{PPI_CH0, PPI_CH1, PPI_GROUP0, TIMER1, UARTE0};
-use embassy_nrf::{bind_interrupts, uarte};
-use jmk_embassy::link::{Queues, BAUD};
+use embassy_nrf::peripherals::{
+    PPI_CH0,
+    PPI_CH1,
+    PPI_GROUP0,
+    TIMER1,
+    UARTE0,
+};
+use embassy_nrf::{
+    bind_interrupts,
+    uarte,
+};
+use embassy_time::{
+    Duration,
+    Timer,
+};
+use jmk_embassy::link::{
+    Queues,
+    BAUD,
+};
 use jmk_embassy::wiring::Wiring;
 use jmk_proto::LinkConfig;
 

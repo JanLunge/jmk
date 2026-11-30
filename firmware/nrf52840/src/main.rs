@@ -21,24 +21,64 @@ mod pins;
 mod power;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::{join3, join5};
+use embassy_futures::join::{
+    join3,
+    join5,
+};
 use embassy_nrf::config::Config as ChipConfig;
-use embassy_nrf::interrupt::{self, InterruptExt, Priority};
-use embassy_nrf::peripherals::{RNG, USBD, WDT};
+use embassy_nrf::interrupt::{
+    self,
+    InterruptExt,
+    Priority,
+};
+use embassy_nrf::peripherals::{
+    RNG,
+    USBD,
+    WDT,
+};
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::Driver;
-use embassy_nrf::wdt::{self, HaltConfig, Watchdog, WatchdogHandle};
-use embassy_nrf::{bind_interrupts, pac, rng, usb};
-use jmk_core::{KeyboardReport, MouseReport, Output, Wireless};
-use jmk_device::{Board, Config, Device, Storage};
-use jmk_embassy::queue::{ConfigQueues, HidQueues};
+use embassy_nrf::wdt::{
+    self,
+    HaltConfig,
+    Watchdog,
+    WatchdogHandle,
+};
+use embassy_nrf::{
+    bind_interrupts,
+    pac,
+    rng,
+    usb,
+};
+use jmk_core::{
+    KeyboardReport,
+    MouseReport,
+    Output,
+    Wireless,
+};
+use jmk_device::{
+    Board,
+    Config,
+    Device,
+    Storage,
+};
+use jmk_embassy::queue::{
+    ConfigQueues,
+    HidQueues,
+};
 use jmk_embassy::usb::Usb;
 use jmk_proto::Mcu;
-use nrf_mpsl::{MultiprotocolServiceLayer, SessionMem};
+use nrf_mpsl::{
+    MultiprotocolServiceLayer,
+    SessionMem,
+};
 use nrf_sdc::SoftdeviceController;
 #[cfg(not(feature = "bringup"))]
 use panic_halt as _;
-use static_cell::{ConstStaticCell, StaticCell};
+use static_cell::{
+    ConstStaticCell,
+    StaticCell,
+};
 
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<USBD>;
@@ -150,8 +190,13 @@ async fn main(_spawner: Spawner) {
     // nothing below can work: halt and let the user reach the bootloader
     // with the reset button.
     let mpsl: &'static MultiprotocolServiceLayer<'static> = MPSL.init(
-        MultiprotocolServiceLayer::with_timeslots(mpsl_peripherals, Irqs, lfclk::config(), SESSION.init(SessionMem::new()))
-            .unwrap(),
+        MultiprotocolServiceLayer::with_timeslots(
+            mpsl_peripherals,
+            Irqs,
+            lfclk::config(),
+            SESSION.init(SessionMem::new()),
+        )
+        .unwrap(),
     );
     #[cfg(feature = "bringup")]
     bringup::reached(9);
@@ -194,7 +239,11 @@ async fn main(_spawner: Spawner) {
         },
         || jmk_embassy::usb::listening() || ble::connected(),
         reboot,
-        Some(jmk_embassy::run::Sleep { after_ms: power::SLEEP_AFTER_MS, allowed: power::may_sleep, enter: power::sleep }),
+        Some(jmk_embassy::run::Sleep {
+            after_ms: power::SLEEP_AFTER_MS,
+            allowed: power::may_sleep,
+            enter: power::sleep,
+        }),
     );
     let usb = async {
         #[cfg(feature = "bringup")]
@@ -218,8 +267,8 @@ async fn main(_spawner: Spawner) {
     };
     let bluetooth = async {
         let controller_peripherals = nrf_sdc::Peripherals::new(
-            p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24, p.PPI_CH25,
-            p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
+            p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24, p.PPI_CH25, p.PPI_CH26,
+            p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
         );
         let mut rng = rng::Rng::new(p.RNG, Irqs);
         let mut memory = nrf_sdc::Mem::<CONTROLLER_MEMORY>::new();

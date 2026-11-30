@@ -1,12 +1,42 @@
 use std::collections::VecDeque;
 
-use jmk_core::{KeyboardReport, MouseReport, Output};
-use jmk_device::{Board, Config, Device, Storage, STORAGE_SIZE};
-use jmk_proto::frame::{self, Assembler, REPORT_SIZE};
-use jmk_proto::{DeviceMessage, Error, LinkConfig, Mcu, Pin, Request, Response};
-use serde::{Deserialize, Serialize};
+use jmk_core::{
+    KeyboardReport,
+    MouseReport,
+    Output,
+};
+use jmk_device::{
+    Board,
+    Config,
+    Device,
+    Storage,
+    STORAGE_SIZE,
+};
+use jmk_proto::frame::{
+    self,
+    Assembler,
+    REPORT_SIZE,
+};
+use jmk_proto::{
+    DeviceMessage,
+    Error,
+    LinkConfig,
+    Mcu,
+    Pin,
+    Request,
+    Response,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use crate::hardware::{MemFlash, Pipe, SimPins, Wire};
+use crate::hardware::{
+    MemFlash,
+    Pipe,
+    SimPins,
+    Wire,
+};
 
 /// What the computer would receive from the keyboard.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

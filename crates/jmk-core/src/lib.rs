@@ -10,8 +10,30 @@ mod combo;
 mod engine;
 pub mod keycode;
 
-pub use action::{Action, Basic, Combo, ComboOptions, Direction, HoldTapFlavor, HoldTapProfile, MacroStep, MouseKeys, PointingKey, Wireless, MAX_COMBO_KEYS};
-pub use engine::{Engine, KeyboardReport, Keymap, MouseReport, Output, Resolved, MAX_REPORT_KEYS, MAX_RESOLVED};
+pub use action::{
+    Action,
+    Basic,
+    Combo,
+    ComboOptions,
+    Direction,
+    HoldTapFlavor,
+    HoldTapProfile,
+    MacroStep,
+    MouseKeys,
+    PointingKey,
+    Wireless,
+    MAX_COMBO_KEYS,
+};
+pub use engine::{
+    Engine,
+    KeyboardReport,
+    Keymap,
+    MouseReport,
+    Output,
+    Resolved,
+    MAX_REPORT_KEYS,
+    MAX_RESOLVED,
+};
 
 /// Milliseconds since boot.
 pub type Millis = u64;

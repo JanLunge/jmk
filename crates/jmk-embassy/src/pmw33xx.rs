@@ -12,11 +12,25 @@
 
 use core::convert::Infallible;
 
-use embassy_futures::select::{select, Either};
-use embassy_time::{Duration, Instant, Ticker, Timer};
-use jmk_proto::{SensorModel, SensorWiring};
+use embassy_futures::select::{
+    select,
+    Either,
+};
+use embassy_time::{
+    Duration,
+    Instant,
+    Ticker,
+    Timer,
+};
+use jmk_proto::{
+    SensorModel,
+    SensorWiring,
+};
 
-use crate::wiring::{SensorSetting, Wiring};
+use crate::wiring::{
+    SensorSetting,
+    Wiring,
+};
 
 /// The four wires to a sensor.
 pub trait SensorBus {
@@ -52,7 +66,11 @@ pub async fn run<B: SensorBus>(wiring: &Wiring, mut open: impl FnMut(SensorWirin
     }
 }
 
-async fn drive<B: SensorBus>(wiring: &Wiring, open: &mut impl FnMut(SensorWiring) -> B, setting: SensorSetting) -> Infallible {
+async fn drive<B: SensorBus>(
+    wiring: &Wiring,
+    open: &mut impl FnMut(SensorWiring) -> B,
+    setting: SensorSetting,
+) -> Infallible {
     let Some((pins, cpi)) = setting else { match core::future::pending::<Infallible>().await {} };
     let mut bus = open(pins);
     loop {

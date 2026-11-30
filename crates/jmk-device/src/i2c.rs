@@ -17,9 +17,17 @@
 //! device accepts (I2C has no lowest speed), and one address about 1 ms on
 //! an RP2040: all of them in about a tenth of a second.
 
-use jmk_proto::{FoundSensor, Pin, Vec, MAX_FOUND_SENSORS};
+use jmk_proto::{
+    FoundSensor,
+    Pin,
+    Vec,
+    MAX_FOUND_SENSORS,
+};
 
-use crate::pins::{Pins, Pull};
+use crate::pins::{
+    Pins,
+    Pull,
+};
 
 /// The addresses outside this range are reserved by the I2C specification.
 const ADDRESSES: core::ops::RangeInclusive<u8> = 0x08..=0x77;
@@ -305,7 +313,10 @@ mod tests {
         }
 
         fn line(&self, pin: Pin) -> bool {
-            let held = self.chips.iter().any(|chip| (chip.sda == pin && chip.holds_data) || (chip.scl == pin && chip.holds_clock));
+            let held = self
+                .chips
+                .iter()
+                .any(|chip| (chip.sda == pin && chip.holds_data) || (chip.scl == pin && chip.holds_clock));
             !self.driven[pin as usize] && !self.shorted[pin as usize] && !held
         }
 

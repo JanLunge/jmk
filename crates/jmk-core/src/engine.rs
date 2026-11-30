@@ -1,9 +1,26 @@
 use heapless::Vec;
 
-use crate::action::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep, MouseKeys, Wireless};
-use crate::combo::{ComboStage, Combos};
+use crate::action::{
+    Action,
+    Basic,
+    Combo,
+    ComboOptions,
+    HoldTapFlavor,
+    HoldTapProfile,
+    MacroStep,
+    MouseKeys,
+    Wireless,
+};
+use crate::combo::{
+    ComboStage,
+    Combos,
+};
 use crate::keycode::modifier_bit;
-use crate::{Event, Millis, Source};
+use crate::{
+    Event,
+    Millis,
+    Source,
+};
 
 /// Keys a report can carry. Transports with a 6-key boot report truncate.
 pub const MAX_REPORT_KEYS: usize = 16;
@@ -259,14 +276,12 @@ impl Engine {
             let action = match action {
                 Action::Transparent => Basic::None,
                 Action::Basic(basic) => basic,
-                Action::HoldTap { hold, tap, profile } => {
-                    match self.decide(&keymap.hold_tap_profile(profile), now) {
-                        Decision::Tap => tap,
-                        Decision::Hold => hold,
-                        Decision::Wait if force => hold,
-                        Decision::Wait => return,
-                    }
-                }
+                Action::HoldTap { hold, tap, profile } => match self.decide(&keymap.hold_tap_profile(profile), now) {
+                    Decision::Tap => tap,
+                    Decision::Hold => hold,
+                    Decision::Wait if force => hold,
+                    Decision::Wait => return,
+                },
             };
             force = false;
             self.queue.remove(0);

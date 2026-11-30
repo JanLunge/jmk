@@ -1,13 +1,28 @@
 //! Debounced key scanning for the wiring described by a [`HardwareConfig`].
 
 use heapless::Vec;
-use jmk_proto::{DiodeDirection, EncoderConfig, HardwareConfig, MatrixConfig, Pin, ScanConfig, MAX_ENCODERS, MAX_KEYS};
+use jmk_proto::{
+    DiodeDirection,
+    EncoderConfig,
+    HardwareConfig,
+    MatrixConfig,
+    Pin,
+    ScanConfig,
+    MAX_ENCODERS,
+    MAX_KEYS,
+};
 
-use crate::pins::{Pins, Pull};
+use crate::pins::{
+    Pins,
+    Pull,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
-    Key { pos: u16, pressed: bool },
+    Key {
+        pos: u16,
+        pressed: bool,
+    },
     /// A position that is pressed and released at once (an encoder click).
     Tap(u16),
 }
@@ -52,14 +67,22 @@ impl Scanner {
     }
 
     /// Put all scanned pins into their idle state and forget key states.
-    pub fn configure(&mut self, hardware: &HardwareConfig, more: &[MatrixConfig], doubles: &[u16], scan: &ScanConfig, pins: &mut impl Pins) {
+    pub fn configure(
+        &mut self,
+        hardware: &HardwareConfig,
+        more: &[MatrixConfig],
+        doubles: &[u16],
+        scan: &ScanConfig,
+        pins: &mut impl Pins,
+    ) {
         *self = Self::new();
         for pos in doubles {
             if let Some(skip) = self.skip.get_mut(*pos as usize) {
                 *skip = true;
             }
         }
-        self.inverted = scan.inverted.iter().filter(|pos| (**pos as usize) < MAX_KEYS).fold(0, |bits, pos| bits | 1 << pos);
+        self.inverted =
+            scan.inverted.iter().filter(|pos| (**pos as usize) < MAX_KEYS).fold(0, |bits, pos| bits | 1 << pos);
         self.settle_us = scan.settle_us;
         self.drive_high = scan.drive_idle_high;
         idle_pins(hardware, more, pins);
@@ -260,7 +283,9 @@ pub fn wake_plan(hardware: &HardwareConfig, more: &[MatrixConfig], scan: &ScanCo
             MatrixConfig::Matrix { diodes: DiodeDirection::Both, .. } => return None,
         };
         any = true;
-        for (list, pins) in [(&mut plan.drive_low, held), (&mut plan.wake_low, watched_low), (&mut plan.wake_high, watched_high)] {
+        for (list, pins) in
+            [(&mut plan.drive_low, held), (&mut plan.wake_low, watched_low), (&mut plan.wake_high, watched_high)]
+        {
             for pin in pins {
                 if !list.contains(pin) {
                     list.push(*pin).ok()?;
@@ -273,18 +298,23 @@ pub fn wake_plan(hardware: &HardwareConfig, more: &[MatrixConfig], scan: &ScanCo
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use jmk_proto::DiodeDirection::*;
 
+    use super::*;
+
     fn matrix(rows: &[Pin], cols: &[Pin], diodes: DiodeDirection) -> HardwareConfig {
-        let matrix = MatrixConfig::Matrix { rows: rows.iter().copied().collect(), cols: cols.iter().copied().collect(), diodes };
+        let matrix =
+            MatrixConfig::Matrix { rows: rows.iter().copied().collect(), cols: cols.iter().copied().collect(), diodes };
         HardwareConfig { matrix, ..Default::default() }
     }
 
     #[test]
     fn a_matrix_holds_the_driven_lines_low_and_watches_the_others() {
         let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Col2Row), &[], &ScanConfig::default()).unwrap();
-        assert_eq!((&plan.drive_low[..], &plan.wake_low[..], &plan.wake_high[..]), (&[1, 2][..], &[3, 4, 5][..], &[][..]));
+        assert_eq!(
+            (&plan.drive_low[..], &plan.wake_low[..], &plan.wake_high[..]),
+            (&[1, 2][..], &[3, 4, 5][..], &[][..])
+        );
         let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Row2Col), &[], &ScanConfig::default()).unwrap();
         assert_eq!((&plan.drive_low[..], &plan.wake_low[..]), (&[3, 4, 5][..], &[1, 2][..]));
     }

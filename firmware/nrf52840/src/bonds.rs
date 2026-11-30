@@ -12,12 +12,29 @@
 //! possibly followed by the other half's. Such a table is still read: its
 //! host becomes profile 0, and the next write uses the current layout.
 
-use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
+use embedded_storage::nor_flash::{
+    NorFlash,
+    ReadNorFlash,
+};
 use nrf_mpsl::FlashError;
-use trouble_host::prelude::{AddrKind, BdAddr, SecurityLevel};
-use trouble_host::{Address, BondInformation, Identity, IdentityResolvingKey, LongTermKey};
+use trouble_host::prelude::{
+    AddrKind,
+    BdAddr,
+    SecurityLevel,
+};
+use trouble_host::{
+    Address,
+    BondInformation,
+    Identity,
+    IdentityResolvingKey,
+    LongTermKey,
+};
 
-use crate::flash::{Flash, BONDS_OFFSET, BONDS_SIZE};
+use crate::flash::{
+    Flash,
+    BONDS_OFFSET,
+    BONDS_SIZE,
+};
 
 /// Hosts the keyboard stays bonded to, one per profile.
 pub const PROFILES: usize = jmk_proto::BLUETOOTH_PROFILES as usize;
@@ -65,7 +82,9 @@ impl<'a> Bonds<'a> {
             let (magic, seq, crc) = (word(0), word(4), word(8));
             let valid = match magic {
                 MAGIC => crc == crc32(&table[CHECKED..]),
-                OLD_MAGIC => crc == crc32(&table[OLD_HEADER..OLD_TABLE]) || crc == crc32(&table[OLD_HEADER..OLD_HOSTS_ONLY]),
+                OLD_MAGIC => {
+                    crc == crc32(&table[OLD_HEADER..OLD_TABLE]) || crc == crc32(&table[OLD_HEADER..OLD_HOSTS_ONLY])
+                }
                 _ => false,
             };
             if valid && newest.as_ref().is_none_or(|(_, newest_seq, _)| seq > *newest_seq) {

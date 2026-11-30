@@ -1,0 +1,10 @@
+# Close to how the code was written by hand: long lines, short items on one line.
+max_width = 120
+use_small_heuristics = "Max"
+
+# One name per line in a `use` that does not fit on one line, so a diff shows
+# each added or removed import as its own line. These need a nightly rustfmt;
+# scripts/check.sh installs the one it uses.
+imports_granularity = "Module"
+imports_layout = "Vertical"
+group_imports = "StdExternalCrate"

@@ -1,14 +1,51 @@
 //! The device logic against simulated wiring, flash and split cable.
 
-use jmk_core::keycode as kc;
-use jmk_core::{Action, Basic, Direction, MacroStep, PointingKey};
+use jmk_core::{
+    keycode as kc,
+    Action,
+    Basic,
+    Direction,
+    MacroStep,
+    PointingKey,
+};
 use jmk_proto::{
-    Battery, ColorOrder, Contact, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Indicator, Indicators, KeyGeometry, KeyPart,
-    Led, LightZone, LightingConfig, LinkConfig, MatrixConfig, Meta, Pin, PointingConfig, PowerConfig, Request, Response, ScanConfig, SensorWiring, Shows,
-    SplitConfig, SplitStatus,
+    Battery,
+    ColorOrder,
+    Contact,
+    DiodeDirection,
+    Effect,
+    EncoderConfig,
+    Error,
+    Event,
+    HardwareConfig,
+    Indicator,
+    Indicators,
+    KeyGeometry,
+    KeyPart,
+    Led,
+    LightZone,
+    LightingConfig,
+    LinkConfig,
+    MatrixConfig,
+    Meta,
+    Pin,
+    PointingConfig,
+    PowerConfig,
+    Request,
+    Response,
+    ScanConfig,
+    SensorWiring,
+    Shows,
+    SplitConfig,
+    SplitStatus,
     SplitSync,
 };
-use jmk_sim::{HostEvent, VirtualKeyboard, Wire, Wiring};
+use jmk_sim::{
+    HostEvent,
+    VirtualKeyboard,
+    Wire,
+    Wiring,
+};
 
 /// Polls that are certain to contain one complete probe pass in these tests.
 const PASS: u64 = 40;
@@ -125,7 +162,9 @@ fn direct_wiring_types_keys() {
 fn mouse_keys_click_and_move_the_cursor() {
     let mut rig = Rig::new(Wiring::direct(&[7, 9]));
     rig.ok(Request::SetHardware(direct(&[7, 9])));
-    let actions = [Action::Basic(Basic::MouseButtons(1)), Action::Basic(Basic::MouseMove(Direction::Right))].into_iter().collect();
+    let actions = [Action::Basic(Basic::MouseButtons(1)), Action::Basic(Basic::MouseMove(Direction::Right))]
+        .into_iter()
+        .collect();
     rig.ok(Request::SetActions { layer: 0, pos: 0, actions });
     rig.kb.set_key(0, true);
     rig.run(2);
@@ -213,7 +252,11 @@ fn sensor_rows_held_high_keep_their_clusters_apart() {
     // Two clusters powered from rows 8 and 7, sharing columns 12 and 13.
     let wires = [(8, 12), (8, 13), (7, 12), (7, 13)].map(|(power, out)| Wire::Sensor { power, out });
     let mut rig = Rig::wires(&wires);
-    rig.ok(Request::SetHardware(hardware(MatrixConfig::Matrix { rows: pins(&[8, 7]), cols: pins(&[12, 13]), diodes: DiodeDirection::Col2Row })));
+    rig.ok(Request::SetHardware(hardware(MatrixConfig::Matrix {
+        rows: pins(&[8, 7]),
+        cols: pins(&[12, 13]),
+        diodes: DiodeDirection::Col2Row,
+    })));
     rig.set_keys(0, &[kc::A, kc::B, kc::C, kc::D]);
     rig.kb.set_key(0, true);
     rig.run(2);
@@ -366,7 +409,11 @@ fn one_board_mixes_a_matrix_with_keys_on_their_own_pins() {
     rig.refused(Request::SetMoreWiring([clash].into_iter().collect()), Error::DuplicatePin(4));
     rig.ok(Request::SetMoreWiring([to_ground.clone(), to_supply.clone()].into_iter().collect()));
     for layer_pos in 0..11u16 {
-        rig.ok(Request::SetActions { layer: 0, pos: layer_pos, actions: [Action::key(kc::A + layer_pos as u8)].into_iter().collect() });
+        rig.ok(Request::SetActions {
+            layer: 0,
+            pos: layer_pos,
+            actions: [Action::key(kc::A + layer_pos as u8)].into_iter().collect(),
+        });
     }
     // The groups take their positions one after the other: 8 in the matrix, 2 to ground, 1 to supply.
     for (key, report) in [(5, "00:09"), (8, "00:09,0c"), (9, "00:09,0c,0d"), (10, "00:09,0c,0d,0e")] {
@@ -383,7 +430,10 @@ fn one_board_mixes_a_matrix_with_keys_on_their_own_pins() {
     // It is kept through a restart.
     rig.ok(Request::Save);
     rig.kb.reboot();
-    assert_eq!(rig.kb.request(Request::GetMoreWiring), Response::MoreWiring([to_ground, to_supply].into_iter().collect()));
+    assert_eq!(
+        rig.kb.request(Request::GetMoreWiring),
+        Response::MoreWiring([to_ground, to_supply].into_iter().collect())
+    );
     rig.kb.set_key(10, true);
     rig.run(3);
     assert_eq!(rig.out(), ["00:0e"]);
@@ -443,7 +493,11 @@ fn a_board_reads_a_diode_matrix_and_lone_switches_between_pins_of_their_own() {
     wiring.switches.extend(lone.iter().map(|(a, b)| Wire::Plain(*a, *b)));
     let mut rig = Rig::new(wiring);
     rig.ok(Request::SetHardware(matrix_2x2(DiodeDirection::Col2Row)));
-    let groups = lone.iter().map(|(a, b)| MatrixConfig::Matrix { rows: pins(&[*a]), cols: pins(&[*b]), diodes: DiodeDirection::Col2Row });
+    let groups = lone.iter().map(|(a, b)| MatrixConfig::Matrix {
+        rows: pins(&[*a]),
+        cols: pins(&[*b]),
+        diodes: DiodeDirection::Col2Row,
+    });
     rig.ok(Request::SetMoreWiring(groups.collect()));
     for pos in 0..10u16 {
         rig.ok(Request::SetActions { layer: 0, pos, actions: [Action::key(kc::A + pos as u8)].into_iter().collect() });
@@ -480,7 +534,11 @@ fn layer_hold_on_a_diode_matrix_reports_the_layer_used() {
     })));
     rig.ok(Request::SetLayerCount(2));
     rig.set_keys(0, &[kc::A, kc::B, kc::C, kc::D, kc::E, kc::F]);
-    rig.ok(Request::SetActions { layer: 0, pos: 4, actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect() });
+    rig.ok(Request::SetActions {
+        layer: 0,
+        pos: 4,
+        actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect(),
+    });
     rig.ok(Request::SetActions { layer: 1, pos: 0, actions: [Action::key(kc::N1)].into_iter().collect() });
     rig.ok(Request::WatchKeys(true));
     rig.run(2);
@@ -794,7 +852,10 @@ fn split_pair() -> (Rig, Rig) {
     let mut right =
         Rig { kb: VirtualKeyboard::new(Wiring { encoders: vec![(10, 11)], ..Wiring::direct(&[2, 3, 4]) }, [2; 8]) };
     VirtualKeyboard::connect(&mut left.kb, &mut right.kb);
-    left.ok(Request::SetHardware(HardwareConfig { split: SplitConfig::Half { link, offset: 0 }, ..direct(&[2, 3, 4]) }));
+    left.ok(Request::SetHardware(HardwareConfig {
+        split: SplitConfig::Half { link, offset: 0 },
+        ..direct(&[2, 3, 4])
+    }));
     right.ok(Request::SetHardware(HardwareConfig {
         split: SplitConfig::Half { link, offset: 3 },
         encoders: [EncoderConfig { a: 10, b: 11, steps_per_detent: 4 }].into_iter().collect(),
@@ -965,7 +1026,10 @@ fn a_saved_change_reaches_the_other_half_through_the_cable() {
     assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
     assert_eq!(right.first_actions(2)[0], Action::key(kc::N1));
     assert_eq!(right.kb.request(Request::GetLayerColors), left.kb.request(Request::GetLayerColors));
-    assert_eq!(right.kb.request(Request::GetMacro { index: 1, start: 0 }), left.kb.request(Request::GetMacro { index: 1, start: 0 }));
+    assert_eq!(
+        right.kb.request(Request::GetMacro { index: 1, start: 0 }),
+        left.kb.request(Request::GetMacro { index: 1, start: 0 })
+    );
     let (l, r) = (split_status(&mut left), split_status(&mut right));
     assert_eq!((l.sync, r.sync), (SplitSync::Same, SplitSync::Same));
     assert_eq!((l.revision, r.revision, l.digest), (2, 2, r.digest));
@@ -1015,7 +1079,8 @@ fn second_rectangles_of_keys_are_kept_with_the_layout() {
 fn the_second_rectangles_of_keys_reach_the_other_half() {
     let (mut left, mut right) = saved_pair();
     let digest = split_status(&mut left).digest;
-    let keys: jmk_proto::Vec<KeyGeometry, 16> = (0..8).map(|i| KeyGeometry { x: i * 100, y: 0, w: 100, h: 100, r: 0 }).collect();
+    let keys: jmk_proto::Vec<KeyGeometry, 16> =
+        (0..8).map(|i| KeyGeometry { x: i * 100, y: 0, w: 100, h: 100, r: 0 }).collect();
     let iso: jmk_proto::KeyParts = [KeyPart { key: 5, x: -25, y: 0, w: 150, h: 100 }].into_iter().collect();
     left.ok(Request::SetLayout { start: 0, keys: keys.clone() });
     left.ok(Request::Save);
@@ -1123,7 +1188,10 @@ fn two_halves_changed_while_apart_wait_for_the_user() {
     right.ok(Request::Save);
     left.kb.set_cable(true);
     run_both(&mut left, &mut right, 1500);
-    assert_eq!((split_status(&mut left).sync, split_status(&mut right).sync), (SplitSync::Conflict, SplitSync::Conflict));
+    assert_eq!(
+        (split_status(&mut left).sync, split_status(&mut right).sync),
+        (SplitSync::Conflict, SplitSync::Conflict)
+    );
     assert_eq!(left.first_actions(0)[0], Action::key(kc::TAB));
     assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
 
@@ -1202,7 +1270,10 @@ fn garbage_on_the_cable_is_ignored() {
 #[test]
 fn split_link_is_refused_where_the_chip_cannot_do_it() {
     let mut rig = Rig::wires(&[]);
-    let hw = HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main: true }, offset: 0 }, ..hardware(MatrixConfig::None) };
+    let hw = HardwareConfig {
+        split: SplitConfig::Half { link: LinkConfig::Ble { main: true }, offset: 0 },
+        ..hardware(MatrixConfig::None)
+    };
     rig.refused(Request::SetHardware(hw), Error::Unsupported);
 }
 
@@ -1495,7 +1566,11 @@ fn one_light_shows_the_top_layers_colour_and_caps_lock_over_it_dimmed() {
     let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
     rig.ok(Request::SetHardware(direct(&[2, 3])));
     rig.ok(Request::SetLayerCount(2));
-    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect() });
+    rig.ok(Request::SetActions {
+        layer: 0,
+        pos: 0,
+        actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect(),
+    });
     rig.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Off)));
     // The first light: the top layer's colour, and white at half over it
     // while caps lock is on.
@@ -1530,7 +1605,10 @@ fn one_light_shows_the_top_layers_colour_and_caps_lock_over_it_dimmed() {
     assert_eq!(rig.kb.pins().lights()[0], [73, 255, 73]);
     rig.ok(Request::Save);
     rig.kb.reboot();
-    assert_eq!(rig.kb.request(Request::GetIndicatorLevels), Response::IndicatorLevels([255, 128].into_iter().collect()));
+    assert_eq!(
+        rig.kb.request(Request::GetIndicatorLevels),
+        Response::IndicatorLevels([255, 128].into_iter().collect())
+    );
 }
 
 #[test]
@@ -1538,7 +1616,11 @@ fn a_light_shows_caps_lock_or_a_layer_instead_of_its_effect() {
     let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
     rig.ok(Request::SetHardware(HardwareConfig { reserved_pins: pins(&[25]), ..direct(&[2, 3]) }));
     rig.ok(Request::SetLayerCount(2));
-    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect() });
+    rig.ok(Request::SetActions {
+        layer: 0,
+        pos: 0,
+        actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect(),
+    });
     rig.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Off)));
     // The first light of the chain turns blue with caps lock; the board's
     // own light, on a reserved pin, is on while layer 1 is.
@@ -1580,7 +1662,11 @@ fn the_half_that_does_not_type_shows_the_layers_and_locks_of_the_one_that_does()
     let (mut left, mut right) = saved_pair();
     for half in [&mut left, &mut right] {
         half.ok(Request::SetLayerCount(2));
-        half.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect() });
+        half.ok(Request::SetActions {
+            layer: 0,
+            pos: 0,
+            actions: [Action::Basic(Basic::MomentaryLayer(1))].into_iter().collect(),
+        });
     }
     let on_layer = Indicator { led: Indicator::BOARD, shows: Shows::Layer(1), hue: 0, sat: 0 };
     let on_caps = Indicator { led: Indicator::BOARD, shows: Shows::CapsLock, hue: 0, sat: 0 };
@@ -1628,7 +1714,9 @@ fn macro_names_are_saved_and_follow_to_the_other_half() {
 fn letter_rows_are_saved_and_follow_to_the_other_half() {
     let mut rig = Rig::wires(&[Wire::Ground(2)]);
     rig.ok(Request::SetHardware(direct(&[2])));
-    let rows = |top: &[u8]| -> jmk_proto::LetterRows { [top.iter().copied().collect(), [7, 8].into_iter().collect(), Default::default()] };
+    let rows = |top: &[u8]| -> jmk_proto::LetterRows {
+        [top.iter().copied().collect(), [7, 8].into_iter().collect(), Default::default()]
+    };
     assert_eq!(rig.kb.request(Request::GetLetterRows), Response::LetterRows(Default::default()));
     // A keyboard that was never told reads the same as before the rows existed.
     let untold = split_status(&mut rig).digest;
@@ -1650,10 +1738,18 @@ fn letter_rows_are_saved_and_follow_to_the_other_half() {
 
 #[test]
 fn combo_options_are_saved_and_follow_to_the_other_half() {
-    use jmk_core::{Action, Combo, ComboOptions};
-    let combo = |keys: &[u16]| Combo { keys: keys.iter().copied().collect(), action: Action::key(0x29), timeout_ms: 50 };
-    let set = |layers: u32, sequence: bool| Request::SetComboOptions([ComboOptions { layers, sequence }].into_iter().collect());
-    let got = |layers: u32, sequence: bool| Response::ComboOptions([ComboOptions { layers, sequence }].into_iter().collect());
+    use jmk_core::{
+        Action,
+        Combo,
+        ComboOptions,
+    };
+    let combo =
+        |keys: &[u16]| Combo { keys: keys.iter().copied().collect(), action: Action::key(0x29), timeout_ms: 50 };
+    let set = |layers: u32, sequence: bool| {
+        Request::SetComboOptions([ComboOptions { layers, sequence }].into_iter().collect())
+    };
+    let got =
+        |layers: u32, sequence: bool| Response::ComboOptions([ComboOptions { layers, sequence }].into_iter().collect());
     let mut rig = Rig::wires(&[Wire::Ground(2)]);
     rig.ok(Request::SetHardware(direct(&[2])));
     assert_eq!(rig.kb.request(Request::GetComboOptions), Response::ComboOptions(Default::default()));
@@ -1693,7 +1789,9 @@ fn layers_that_go_with_others_are_saved_and_follow_to_the_other_half() {
         half.ok(Request::SetActions {
             layer: 0,
             pos: 0,
-            actions: [Action::Basic(Basic::MomentaryLayer(1)), Action::Basic(Basic::MomentaryLayer(2))].into_iter().collect(),
+            actions: [Action::Basic(Basic::MomentaryLayer(1)), Action::Basic(Basic::MomentaryLayer(2))]
+                .into_iter()
+                .collect(),
         });
         half.ok(Request::SetActions { layer: 3, pos: 3, actions: [Action::key(kc::Z)].into_iter().collect() });
         half.ok(Request::Save);
@@ -1725,7 +1823,10 @@ fn layer_colors_are_saved() {
     rig.ok(Request::SetLayerColors([0, 3, 7].into_iter().collect()));
     rig.ok(Request::Save);
     rig.kb.reboot();
-    assert_eq!(rig.kb.request(Request::GetLayerColors), Response::LayerColors([0, 3, 7, 0, 0, 0, 0, 0].into_iter().collect()));
+    assert_eq!(
+        rig.kb.request(Request::GetLayerColors),
+        Response::LayerColors([0, 3, 7, 0, 0, 0, 0, 0].into_iter().collect())
+    );
 }
 
 // --- Requests for the other half, over the cable -----------------------------
@@ -1830,10 +1931,13 @@ fn the_other_half_reports_its_keys_over_the_cable_when_asked() {
     assert_eq!(ask_right(&mut left, &mut right, Request::WatchKeys(true)), Response::Ok);
     right.kb.set_key(1, true);
     run_both(&mut left, &mut right, 50);
-    let keys: Vec<_> = from_peer(&mut left).into_iter().filter_map(|message| match message {
-        jmk_proto::DeviceMessage::Event(Event::Key { pos, pressed }) => Some((pos, pressed)),
-        _ => None,
-    }).collect();
+    let keys: Vec<_> = from_peer(&mut left)
+        .into_iter()
+        .filter_map(|message| match message {
+            jmk_proto::DeviceMessage::Event(Event::Key { pos, pressed }) => Some((pos, pressed)),
+            _ => None,
+        })
+        .collect();
     assert_eq!(keys, [(4, true)]);
 }
 
@@ -1891,7 +1995,9 @@ fn ball(scroll: bool) -> PointingConfig {
 /// Mouse movement and wheel the computer got, added up.
 fn mouse_total(rig: &mut Rig) -> (i32, i32, i32, i32) {
     rig.kb.take_host_events().iter().fold((0, 0, 0, 0), |sum, event| match event {
-        HostEvent::Mouse { x, y, wheel, pan, .. } => (sum.0 + *x as i32, sum.1 + *y as i32, sum.2 + *wheel as i32, sum.3 + *pan as i32),
+        HostEvent::Mouse { x, y, wheel, pan, .. } => {
+            (sum.0 + *x as i32, sum.1 + *y as i32, sum.2 + *wheel as i32, sum.3 + *pan as i32)
+        }
         _ => sum,
     })
 }
@@ -2049,7 +2155,11 @@ fn the_wheel_comes_back_when_usb_goes() {
 fn the_pointer_and_wheel_keys_stay_with_the_keyboard_while_the_configurator_scrolls() {
     let mut rig = Rig::new(Wiring::direct(&[7]));
     rig.ok(Request::SetHardware(direct(&[7])));
-    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::Basic(Basic::MouseWheel(Direction::Up))].into_iter().collect() });
+    rig.ok(Request::SetActions {
+        layer: 0,
+        pos: 0,
+        actions: [Action::Basic(Basic::MouseWheel(Direction::Up))].into_iter().collect(),
+    });
     // This ball moves the pointer.
     rig.ok(Request::SetPointing(jmk_proto::PointingConfig { scroll: false, ..scrolling_ball() }));
     rig.ok(Request::HostScroll(true));
@@ -2086,7 +2196,10 @@ fn radio_pair(left_main: bool, right_main: bool) -> (Rig, Rig) {
     let mut right = Rig { kb: VirtualKeyboard::new(Wiring::direct(&[2, 3, 4]), [2; 8]) };
     VirtualKeyboard::connect_radio(&mut left.kb, &mut right.kb);
     right.kb.set_usb(false);
-    let half = |main, offset| HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main }, offset }, ..direct(&[2, 3, 4]) };
+    let half = |main, offset| HardwareConfig {
+        split: SplitConfig::Half { link: LinkConfig::Ble { main }, offset },
+        ..direct(&[2, 3, 4])
+    };
     left.ok(Request::SetHardware(half(left_main, 0)));
     right.ok(Request::SetHardware(half(right_main, 3)));
     for side in [&mut left, &mut right] {
@@ -2135,7 +2248,10 @@ fn two_main_halves_do_not_talk_and_swapping_one_brings_them_together() {
     let (mut left, mut right) = radio_pair(true, true);
     run_both(&mut left, &mut right, 600);
     assert!(!split_status(&mut left).connected, "both wait for the other to answer as the second half");
-    let other = HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main: false }, offset: 3 }, ..direct(&[2, 3, 4]) };
+    let other = HardwareConfig {
+        split: SplitConfig::Half { link: LinkConfig::Ble { main: false }, offset: 3 },
+        ..direct(&[2, 3, 4])
+    };
     right.ok(Request::SetHardware(other));
     // A change of main half waits two seconds, so that it can be saved
     // over the link before the link goes.
@@ -2150,14 +2266,20 @@ fn swapping_the_main_half_over_the_link_saves_both_halves() {
     let (mut left, mut right) = radio_pair(true, false);
     run_both(&mut left, &mut right, 600);
     assert!(split_status(&mut left).connected);
-    let role = |main| HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main }, offset: 3 }, ..direct(&[2, 3, 4]) };
+    let role = |main| HardwareConfig {
+        split: SplitConfig::Half { link: LinkConfig::Ble { main }, offset: 3 },
+        ..direct(&[2, 3, 4])
+    };
     // The right half is reached only through the left one, as the app does
     // it: change it, save it, then the left half.
     for request in [Request::SetHardware(role(true)), Request::Save] {
         let reply = ask_right(&mut left, &mut right, request);
         assert_eq!(reply, Response::Ok);
     }
-    left.ok(Request::SetHardware(HardwareConfig { split: SplitConfig::Half { link: LinkConfig::Ble { main: false }, offset: 0 }, ..direct(&[2, 3, 4]) }));
+    left.ok(Request::SetHardware(HardwareConfig {
+        split: SplitConfig::Half { link: LinkConfig::Ble { main: false }, offset: 0 },
+        ..direct(&[2, 3, 4])
+    }));
     left.ok(Request::Save);
     run_both(&mut left, &mut right, 3000);
     assert!(split_status(&mut left).connected, "linked again with the right half as the main one");

@@ -8,18 +8,45 @@ use core::cell::RefCell;
 use core::convert::Infallible;
 
 use critical_section::Mutex;
+use embassy_futures::select::{
+    select,
+    Either,
+};
 use embassy_rp::clocks::clk_sys_freq;
-use embassy_rp::peripherals::{self, DMA_CH0, PIO0};
-use embassy_rp::pio::program::{Assembler, JmpCondition, OutDestination, SetDestination, SideSet};
-use embassy_rp::pio::{self, Config, FifoJoin, Pio, ShiftConfig, ShiftDirection};
-use embassy_futures::select::{select, Either};
-use embassy_rp::{bind_interrupts, dma, Peri};
+use embassy_rp::peripherals::{
+    self,
+    DMA_CH0,
+    PIO0,
+};
+use embassy_rp::pio::program::{
+    Assembler,
+    JmpCondition,
+    OutDestination,
+    SetDestination,
+    SideSet,
+};
+use embassy_rp::pio::{
+    self,
+    Config,
+    FifoJoin,
+    Pio,
+    ShiftConfig,
+    ShiftDirection,
+};
+use embassy_rp::{
+    bind_interrupts,
+    dma,
+    Peri,
+};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use fixed::types::U24F8;
 use jmk_embassy::wiring::Wiring;
-use jmk_proto::{Pin, MAX_LEDS};
+use jmk_proto::{
+    Pin,
+    MAX_LEDS,
+};
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;

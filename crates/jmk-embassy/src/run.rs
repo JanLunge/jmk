@@ -1,14 +1,38 @@
 //! The main loop: scan every millisecond, answer the configurator.
 
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{
+    select,
+    Either,
+};
 use embassy_futures::yield_now;
-use embassy_time::{Duration, Instant, Ticker, Timer};
+use embassy_time::{
+    Duration,
+    Instant,
+    Ticker,
+    Timer,
+};
 use embedded_storage::nor_flash::NorFlash;
-use jmk_core::Output;
-use jmk_core::Millis;
-use jmk_device::{Device, Link, Pins, WakePlan};
-use jmk_proto::frame::{self, Assembler};
-use jmk_proto::{DeviceMessage, Error, Event, Request, Response};
+use jmk_core::{
+    Millis,
+    Output,
+};
+use jmk_device::{
+    Device,
+    Link,
+    Pins,
+    WakePlan,
+};
+use jmk_proto::frame::{
+    self,
+    Assembler,
+};
+use jmk_proto::{
+    DeviceMessage,
+    Error,
+    Event,
+    Request,
+    Response,
+};
 
 use crate::queue::ConfigQueues;
 use crate::wiring::Wiring;
@@ -108,7 +132,11 @@ pub async fn run<P: Pins, F: NorFlash>(
                 if let (Some(from), true) = (&mut log_from, config.to_host.is_empty()) {
                     if let Some(entry) = crate::logger::entry(*from) {
                         *from = entry.seq.wrapping_add(1);
-                        send(&DeviceMessage::Event(Event::Log { seq: entry.seq, level: entry.level, text: entry.text }));
+                        send(&DeviceMessage::Event(Event::Log {
+                            seq: entry.seq,
+                            level: entry.level,
+                            text: entry.text,
+                        }));
                     }
                 }
             }

@@ -35,22 +35,42 @@
 use core::cell::RefCell;
 
 use embassy_futures::join::join3;
-use embassy_futures::select::{select, select3, Either, Either3};
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_futures::select::{
+    select,
+    select3,
+    Either,
+    Either3,
+};
+use embassy_sync::blocking_mutex::raw::{
+    CriticalSectionRawMutex,
+    NoopRawMutex,
+};
 use embassy_sync::signal::Signal;
 use embassy_sync::watch::Watch;
-use embassy_time::{Duration, Timer};
+use embassy_time::{
+    Duration,
+    Timer,
+};
 use heapless::Vec;
+use jmk_core::Wireless;
 use jmk_embassy::link::Queues as LinkQueues;
 use jmk_embassy::queue::HidQueues;
+use jmk_embassy::usb::{
+    report_map,
+    MANUFACTURER,
+    PID,
+    PRODUCT,
+    REPORT_MAP_SIZE,
+    VID,
+};
 use nrf_sdc::SoftdeviceController;
-use jmk_embassy::usb::{report_map, MANUFACTURER, PID, PRODUCT, REPORT_MAP_SIZE, VID};
 use trouble_host::prelude::*;
 
-use jmk_core::Wireless;
-
 use crate::battery;
-use crate::bonds::{Bonds, PROFILES};
+use crate::bonds::{
+    Bonds,
+    PROFILES,
+};
 
 /// A host and the other half of a split, and one more: a connection that
 /// ended keeps its place until it is wound down, and a new keyboard
@@ -245,9 +265,7 @@ pub async fn run(
 ) {
     let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, 1, BONDS_MAX> =
         HostResources::new();
-    let stack = trouble_host::new(controller, &mut resources)
-        .set_random_address(Address::random(address))
-        .build();
+    let stack = trouble_host::new(controller, &mut resources).set_random_address(Address::random(address)).build();
     for bond in bonds.profiles().iter().flatten().chain(bonds.partner()) {
         // Cannot fail: the table has room for all of them.
         let _ = stack.add_bond_information(bond.clone());
@@ -397,7 +415,11 @@ fn changes_host(bonds: &Bonds<'_>, command: Wireless) -> bool {
 
 /// Carry out a profile command that [`changes_host`]. If flash fails, the
 /// change lasts until the next restart.
-fn apply(stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>, bonds: &RefCell<Bonds<'_>>, command: Wireless) {
+fn apply(
+    stack: &Stack<'_, SoftdeviceController<'_>, DefaultPacketPool>,
+    bonds: &RefCell<Bonds<'_>>,
+    command: Wireless,
+) {
     let mut bonds = bonds.borrow_mut();
     let active = bonds.active();
     let _ = match command {
@@ -424,7 +446,8 @@ fn judge_host(
     event: &GattConnectionEvent<'_, '_, DefaultPacketPool>,
 ) -> Trust {
     let mut bonds = bonds.borrow_mut();
-    let own = |bond: &BondInformation| bonds.active_host().is_some_and(|host| host.identity.match_identity(&bond.identity));
+    let own =
+        |bond: &BondInformation| bonds.active_host().is_some_and(|host| host.identity.match_identity(&bond.identity));
     match event {
         // Reconnected with the keys of an earlier pairing.
         GattConnectionEvent::Encrypted { bond: Some(used), .. } => {
@@ -807,7 +830,10 @@ async fn advertise<'values, 'server>(
     let len = AdStructure::encode_slice(
         &[
             AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-            AdStructure::IncompleteServiceUuids16(&[service::HUMAN_INTERFACE_DEVICE.to_le_bytes(), service::BATTERY.to_le_bytes()]),
+            AdStructure::IncompleteServiceUuids16(&[
+                service::HUMAN_INTERFACE_DEVICE.to_le_bytes(),
+                service::BATTERY.to_le_bytes(),
+            ]),
             AdStructure::Unknown {
                 ty: 0x19, // Appearance
                 data: &appearance::human_interface_device::KEYBOARD.to_le_bytes(),
@@ -887,7 +913,11 @@ async fn handle_events(
 
 /// Notify the host of queued reports. Fails quietly while the host has not
 /// subscribed; the next report carries the complete state again.
-async fn send_reports(server: &Server<'_>, connection: &GattConnection<'_, '_, DefaultPacketPool>, reports: &HidQueues) {
+async fn send_reports(
+    server: &Server<'_>,
+    connection: &GattConnection<'_, '_, DefaultPacketPool>,
+    reports: &HidQueues,
+) {
     loop {
         match select3(reports.keyboard.receive(), reports.consumer.receive(), reports.mouse.receive()).await {
             Either3::First(report) => {

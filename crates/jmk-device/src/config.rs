@@ -1,8 +1,40 @@
-use heapless::{String, Vec};
-use jmk_core::{Action, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, Keymap, MacroStep};
+use heapless::{
+    String,
+    Vec,
+};
+use jmk_core::{
+    Action,
+    Combo,
+    ComboOptions,
+    HoldTapFlavor,
+    HoldTapProfile,
+    Keymap,
+    MacroStep,
+};
 use jmk_proto::{
-    Doubles, HardwareConfig, Indicators, KeyGeometry, KeyParts, LetterRows, LightingConfig, MoreWiring, MatrixConfig, Meta, Pin, PointingConfig, PowerConfig, ScanConfig, SplitConfig, MAX_COMBOS, MAX_HOLD_TAP_PROFILES, MAX_KEYS,
-    MAX_INDICATORS, MAX_LAYERS, MAX_MACROS, MAX_MACRO_NAME, MAX_MACRO_STEPS,
+    Doubles,
+    HardwareConfig,
+    Indicators,
+    KeyGeometry,
+    KeyParts,
+    LetterRows,
+    LightingConfig,
+    MatrixConfig,
+    Meta,
+    MoreWiring,
+    Pin,
+    PointingConfig,
+    PowerConfig,
+    ScanConfig,
+    SplitConfig,
+    MAX_COMBOS,
+    MAX_HOLD_TAP_PROFILES,
+    MAX_INDICATORS,
+    MAX_KEYS,
+    MAX_LAYERS,
+    MAX_MACROS,
+    MAX_MACRO_NAME,
+    MAX_MACRO_STEPS,
 };
 
 pub type MacroName = String<MAX_MACRO_NAME>;
@@ -303,7 +335,8 @@ impl Config {
         }
         self.letter_rows = if bytes.is_empty() { Self::NO_ROWS } else { take(&mut bytes)? };
         self.combo_options = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
-        (self.lighting.keys, self.lighting.underglow) = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
+        (self.lighting.keys, self.lighting.underglow) =
+            if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
         self.layers_with = if bytes.is_empty() { [0; MAX_LAYERS] } else { take(&mut bytes)? };
         self.key_parts = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
         (bytes.is_empty() && parts_fit(&self.key_parts, self.layout.len())).then_some(())
@@ -368,11 +401,7 @@ impl Keymap for Config {
     }
 
     fn action(&self, layer: u8, pos: u16) -> Action {
-        self.actions
-            .get(layer as usize)
-            .and_then(|l| l.get(pos as usize))
-            .copied()
-            .unwrap_or_default()
+        self.actions.get(layer as usize).and_then(|l| l.get(pos as usize)).copied().unwrap_or_default()
     }
 
     fn hold_tap_profile(&self, profile: u8) -> HoldTapProfile {

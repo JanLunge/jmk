@@ -8,24 +8,49 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use jmk_proto::frame::{self, Assembler};
-use jmk_proto::{DeviceMessage, Request};
-use jmk_sim::{HostEvent, VirtualKeyboard, Wiring};
+use jmk_proto::frame::{
+    self,
+    Assembler,
+};
+use jmk_proto::{
+    DeviceMessage,
+    Request,
+};
+use jmk_sim::{
+    HostEvent,
+    VirtualKeyboard,
+    Wiring,
+};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{
+    json,
+    Value,
+};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Command {
     /// Request -> list of 64-byte reports.
-    Encode { request: Request },
+    Encode {
+        request: Request,
+    },
     /// Feed one report from a device; yields a message once complete.
     /// `channel` keeps the partial messages of different devices apart.
-    Decode { channel: u32, report: Vec<u8> },
+    Decode {
+        channel: u32,
+        report: Vec<u8>,
+    },
     /// Forget a channel's partial message (device unplugged).
-    Close { channel: u32 },
-    Create { wiring: Wiring, uid: [u8; 8] },
-    Destroy { id: u32 },
+    Close {
+        channel: u32,
+    },
+    Create {
+        wiring: Wiring,
+        uid: [u8; 8],
+    },
+    Destroy {
+        id: u32,
+    },
     /// Join two halves with a cable. `wires` lists which pin of `a` each
     /// data wire joins to which pin of `b`. With `radio` there is no cable:
     /// both get a radio and are in range of each other.
@@ -37,19 +62,45 @@ enum Command {
         #[serde(default)]
         radio: bool,
     },
-    Cable { id: u32, plugged: bool },
+    Cable {
+        id: u32,
+        plugged: bool,
+    },
     /// Plug a keyboard's USB cable to the computer in or out.
-    Usb { id: u32, plugged: bool },
-    Key { id: u32, key: usize, pressed: bool },
-    Encoder { id: u32, encoder: usize, clockwise: bool },
+    Usb {
+        id: u32,
+        plugged: bool,
+    },
+    Key {
+        id: u32,
+        key: usize,
+        pressed: bool,
+    },
+    Encoder {
+        id: u32,
+        encoder: usize,
+        clockwise: bool,
+    },
     /// Roll a keyboard's trackball by this many sensor counts.
-    Ball { id: u32, x: i32, y: i32 },
-    Send { id: u32, report: Vec<u8> },
+    Ball {
+        id: u32,
+        x: i32,
+        y: i32,
+    },
+    Send {
+        id: u32,
+        report: Vec<u8>,
+    },
     /// Let time pass on several keyboards together, a millisecond at a time,
     /// so two halves keep talking. Returns what each one produced.
-    Advance { ids: Vec<u32>, ms: u64 },
+    Advance {
+        ids: Vec<u32>,
+        ms: u64,
+    },
     /// Finish a simulated firmware update: leave the bootloader.
-    Flash { id: u32 },
+    Flash {
+        id: u32,
+    },
     /// The firmware version this app was built with, and so carries.
     Version,
 }
@@ -205,8 +256,12 @@ pub unsafe extern "C" fn jmk_call(ptr: *const u8, len: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{
+        json,
+        Value,
+    };
+
     use super::run;
-    use serde_json::{json, Value};
 
     fn call(command: Value) -> Value {
         serde_json::from_str(&run(&command.to_string())).unwrap()

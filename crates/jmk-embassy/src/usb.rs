@@ -1,17 +1,38 @@
 //! The USB side every port presents: a boot keyboard, consumer control, the
 //! vendor channel for the configurator and a mouse.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{
+    AtomicBool,
+    AtomicU8,
+    Ordering,
+};
 
 use embassy_futures::join::join;
-use embassy_usb::class::hid::{Config as HidConfig, HidBootProtocol, HidReaderWriter, HidSubclass, HidWriter, ReportId, RequestHandler, State};
+use embassy_usb::class::hid::{
+    Config as HidConfig,
+    HidBootProtocol,
+    HidReaderWriter,
+    HidSubclass,
+    HidWriter,
+    ReportId,
+    RequestHandler,
+    State,
+};
 use embassy_usb::control::OutResponse;
 use embassy_usb::driver::Driver;
-use embassy_usb::{Builder, Config, Handler, UsbDevice};
+use embassy_usb::{
+    Builder,
+    Config,
+    Handler,
+    UsbDevice,
+};
 use jmk_proto::frame::REPORT_SIZE;
 use static_cell::StaticCell;
 
-use crate::queue::{ConfigQueues, HidQueues};
+use crate::queue::{
+    ConfigQueues,
+    HidQueues,
+};
 
 // pid.codes test IDs. A product ID of our own is needed before any release.
 pub const VID: u16 = 0x1209;
@@ -26,15 +47,15 @@ const KEYBOARD_DESCRIPTOR: &[u8] = &[
     0x95, 0x01, 0x75, 0x08, 0x81, 0x01, // reserved
     0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, // LEDs
     0x95, 0x01, 0x75, 0x03, 0x91, 0x01, // LED padding
-    0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0x00, 0x81, 0x00, // keys
+    0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0x00, 0x81,
+    0x00, // keys
     0xC0,
 ];
 
 /// Media keys: one 16-bit consumer usage, 0 when nothing is pressed.
 const CONSUMER_DESCRIPTOR: &[u8] = &[
     0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, // Consumer, Consumer Control, Application
-    0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
-    0xC0,
+    0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00, 0xC0,
 ];
 
 /// Five buttons, X and Y as 16 bits, wheel, horizontal wheel (AC Pan). Not
@@ -553,7 +574,9 @@ mod tests {
         let map = report_map(1, 2, 3);
         let (keyboard, rest) = map.split_at(KEYBOARD_DESCRIPTOR.len() + 2);
         let (consumer, mouse) = rest.split_at(CONSUMER_DESCRIPTOR.len() + 2);
-        for (part, descriptor, id) in [(keyboard, KEYBOARD_DESCRIPTOR, 1), (consumer, CONSUMER_DESCRIPTOR, 2), (mouse, MOUSE_DESCRIPTOR, 3)] {
+        for (part, descriptor, id) in
+            [(keyboard, KEYBOARD_DESCRIPTOR, 1), (consumer, CONSUMER_DESCRIPTOR, 2), (mouse, MOUSE_DESCRIPTOR, 3)]
+        {
             assert_eq!(part[..COLLECTION_HEADER], descriptor[..COLLECTION_HEADER]);
             assert_eq!(part[COLLECTION_HEADER..COLLECTION_HEADER + 2], [0x85, id]);
             assert_eq!(part[COLLECTION_HEADER + 2..], descriptor[COLLECTION_HEADER..]);
