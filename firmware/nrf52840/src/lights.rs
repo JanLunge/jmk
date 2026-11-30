@@ -77,7 +77,9 @@ pub async fn run(mut spi: Peri<'static, SPI3>, wiring: &Wiring) -> ! {
 }
 
 async fn send(spi: Peri<'_, SPI3>, pin: Option<Pin>) -> core::convert::Infallible {
-    let Some(pin) = pin.filter(|pin| *pin < 48) else { return core::future::pending().await };
+    let Some(pin) = pin.filter(|pin| *pin < 48) else {
+        match core::future::pending::<core::convert::Infallible>().await {}
+    };
     // SAFETY: the keyboard logic never touches the light pin (it refuses a
     // configuration that uses it twice), and this driver is the only one
     // that claims it.
