@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 
 export const virtualKeys = (page: Page) => page.locator('[data-test=virtual-board] .key')
 
@@ -7,19 +7,68 @@ export async function showBench(page: Page) {
   if ((await virtualKeys(page).count()) === 0) await page.click('[data-test=bench-toggle]')
 }
 
+// Fixed waits that cannot be replaced by waiting for something on screen.
+// The virtual keyboards run their firmware in real time: a key is only seen
+// if it is held across a few scans, and a hold only counts once it has lasted.
+// Nothing in the page marks that moment, so these helpers keep the time.
+
+/** Time for the virtual keyboard to scan a key that went down or came up (scanning and debouncing). */
+const scanned = (page: Page, ms: number) => page.waitForTimeout(ms)
+
 /** Hold a key of the virtual keyboard in front for a moment. */
 export async function tap(page: Page, key: number, holdMs = 110) {
   await showBench(page)
   await virtualKeys(page).nth(key).dispatchEvent('pointerdown')
-  await page.waitForTimeout(holdMs)
+  await scanned(page, holdMs)
   await page.dispatchEvent('body', 'pointerup')
-  await page.waitForTimeout(70)
+  await scanned(page, 70)
 }
 
 export async function hold(page: Page, key: number) {
   await showBench(page)
   await virtualKeys(page).nth(key).dispatchEvent('pointerdown', { shiftKey: true })
-  await page.waitForTimeout(90)
+  await scanned(page, 90)
+}
+
+/** A key held this long is held, not tapped: the default tapping term is 200 ms. */
+export const pastTappingTerm = (page: Page) => page.waitForTimeout(320)
+
+/**
+ * The setup ignores contacts that are closed during the first half second of
+ * probing: those are stuck keys, not presses (SETTLE_MS in src/lib/collector.ts).
+ * The page shows no sign of that window ending, so a test waits it out before
+ * the first key it presses. After a half comes back it starts over.
+ */
+export const probingSettled = (page: Page, ms = 750) => page.waitForTimeout(ms)
+
+/** A person's pace at the computer's keyboard, where the timing itself is recorded. */
+export const pace = (page: Page, ms: number) => page.waitForTimeout(ms)
+
+/**
+ * That something does not happen can only be watched for a while: wait `ms`
+ * and fail as soon as `locator` shows `text` meanwhile.
+ */
+export async function neverShows(locator: Locator, text: string | RegExp, ms: number) {
+  const shown = await locator
+    .filter({ hasText: text })
+    .waitFor({ state: 'attached', timeout: ms })
+    .then(
+      () => true,
+      () => false,
+    )
+  expect(shown, `${locator} showed ${text} within ${ms} ms`).toBe(false)
+}
+
+/** Wait for the transitions under `locator` (keys growing, shrinking, moving) to come to rest. */
+export async function transitionsDone(locator: Locator) {
+  await locator.evaluate((element) =>
+    Promise.all(
+      element
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map((animation) => animation.finished.catch(() => {})),
+    ),
+  )
 }
 
 export const release = hold
@@ -67,7 +116,8 @@ interface SetupOptions {
 
 /** Every change is saved by itself; wait until the last one is on the keyboard. */
 export async function saved(page: Page) {
-  // A change counts from the keyboard's answer, a moment after the click.
+  // A change counts from the keyboard's answer, a moment after the click;
+  // until then the page still says Saved, so there is nothing to wait for but time.
   await page.waitForTimeout(200)
   await expect(page.locator('[data-test=save]')).toHaveText('Saved', { timeout: 10_000 })
 }
@@ -84,7 +134,7 @@ export async function giveLetters(page: Page) {
 /** Click through the setup wizard for the keyboard in front, pressing every key. */
 export async function runWizard(page: Page, options: SetupOptions = {}) {
   await expect(page.locator('[data-test=found]')).toBeVisible()
-  await page.waitForTimeout(750) // stuck-contact check at the start of probing
+  await probingSettled(page)
   const count = await virtualKeys(page).count()
   for (let key = 0; key < count; key++) await tap(page, key)
   await expect(page.locator('[data-test=count]')).toContainText(`${count} key`)
@@ -92,7 +142,7 @@ export async function runWizard(page: Page, options: SetupOptions = {}) {
     await special(page, 'find-knob')
     for (let i = 0; i < 4; i++) {
       await page.click('[data-test=knob-cw-0]')
-      await page.waitForTimeout(140)
+      await scanned(page, 140) // each step of the knob is read on its own
     }
     await expect(page.locator('.knobs .chip')).toContainText('knob 1')
   }
@@ -118,7 +168,7 @@ export async function skipArranging(page: Page) {
  */
 export async function runSplitWizard(page: Page, options: SetupOptions = {}) {
   await expect(page.locator('[data-test=found-other]')).toBeVisible({ timeout: 20_000 })
-  await page.waitForTimeout(750)
+  await probingSettled(page)
   // Both halves lie on the bench; the left one's keys come first.
   const count = await virtualKeys(page).count()
   for (let key = 0; key < count; key++) await tap(page, key)
@@ -139,7 +189,10 @@ export async function assign(page: Page, pos: number, usage: number) {
 export async function chord(page: Page, keys: number[]) {
   await showBench(page)
   for (const key of keys) await virtualKeys(page).nth(key).dispatchEvent('pointerdown')
-  await page.waitForTimeout(120)
+  await scanned(page, 120)
   await page.dispatchEvent('body', 'pointerup')
-  await page.waitForTimeout(70)
+  await scanned(page, 70)
 }
+
+/** The line in the editor's header that says how the halves of a split are connected. */
+export const splitStatus = (page: Page) => page.locator('[data-test=split-status]')
