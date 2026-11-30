@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
+import HalfSwitch from '../components/HalfSwitch.vue'
 import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
-import { attempt, halvesOf, partnerOf, toast } from '../lib/app'
+import { attempt, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
@@ -19,7 +20,13 @@ import { addKey, canSetPointers, hasWirelessKeys, linkPins, radioLink, refresh, 
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
-const props = defineProps<{ session: Session }>()
+// `session` is the half shown. For a split with both halves open, `halves`
+// offers the choice, as on the Lighting tab: almost everything here is each
+// half's own. The half without USB is reached through the cable.
+const props = defineProps<{ session: Session; halves?: HalfChoice[] }>()
+const emit = defineEmits<{ half: [id: string] }>()
+/** This half is reached through the other one's cable: no bootloader, no wiring detection. */
+const overCable = props.session.transport.kind === 'cable'
 
 // --- The halves of a Bluetooth split --------------------------------------------
 /** This half talks to the other one by Bluetooth: whether it is the main half. */
@@ -27,6 +34,7 @@ const radio = computed(() => radioLink(props.session.hardware))
 /** The other half, open in the app through its own USB cable or through this half. */
 const partner = computed(() => partnerOf(props.session))
 const swapping = ref(false)
+
 async function swapMain() {
   const far = partner.value
   if (!far) return
@@ -249,6 +257,10 @@ async function updateFirmware() {
 
 <template>
   <div class="hardware">
+    <div v-if="halves?.length" class="halves-bar row" data-test="hardware-halves">
+      <span class="muted">Each half has its own wiring, trackballs and trackpads. Showing:</span>
+      <HalfSwitch class="halves-switch" :halves="halves" :current="session.id" test="hardware-half" @pick="emit('half', $event)" />
+    </div>
     <div class="col">
       <div class="card col">
         <h2>Wiring</h2>
@@ -433,7 +445,10 @@ async function updateFirmware() {
           Version <strong>{{ version }}</strong> on {{ info.mcu }}.
           <span v-if="outdated" class="muted" data-test="firmware-outdated">This app carries {{ carriedVersion().join('.') }}.</span>
         </p>
-        <Transition name="rise" mode="out-in">
+        <p v-if="overCable" class="note" data-test="firmware-over-cable">
+          This half is reached through the cable. Plug it in by USB to update its firmware.
+        </p>
+        <Transition v-else name="rise" mode="out-in">
           <div v-if="flashing === 'bootloader'" key="boot" class="note">
             <strong>The keyboard is in update mode.</strong>
             <template v-if="isVirtual"> Copying the new firmware…</template>
@@ -450,7 +465,10 @@ async function updateFirmware() {
 
       <div class="card col">
         <h2>Start over</h2>
-        <div class="row wrap">
+        <p v-if="overCable" class="note" data-test="start-over-over-cable">
+          This half is reached through the cable. Plug it in by USB to find its keys again or erase it.
+        </p>
+        <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmSetup" class="btn" data-test="rerun" @click="confirmSetup = true">Find the keys again</button>
           <template v-else>
             <span>The keymap is replaced with starter letters.</span>
@@ -458,7 +476,7 @@ async function updateFirmware() {
             <button class="btn ghost" @click="confirmSetup = false">Cancel</button>
           </template>
         </div>
-        <div class="row wrap">
+        <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmReset" class="btn danger" data-test="factory-reset" @click="confirmReset = true">Erase everything</button>
           <template v-else>
             <span>Wiring, layout and keymap are erased from the keyboard.</span>
@@ -501,6 +519,18 @@ async function updateFirmware() {
   grid-template-columns: minmax(0, 1fr) minmax(280px, 420px);
   gap: 18px;
   align-items: start;
+}
+
+.halves-bar {
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.halves-switch {
+  min-width: 240px;
 }
 
 .hardware > .col {

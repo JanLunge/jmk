@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import TryBox from '../components/TryBox.vue'
-import { attempt, cabled, openFarHalf, pairByCable, partnerOf, reconcile, resolveConflict, saveAll, sideOf, toast } from '../lib/app'
+import { attempt, cabled, halfChoices, openFarHalf, pairByCable, partnerOf, reconcile, resolveConflict, saveAll, sideOf, toast } from '../lib/app'
 import { hearVirtual, newTryout, setExpanded } from '../lib/tryout'
 import { carriedVersion, updateDue, updateFirmware, updating } from '../lib/firmware'
 import { historyOf, redo, startHistory, undo } from '../lib/history'
@@ -33,9 +33,10 @@ const partnerOpen = computed(() => !!partner.value && !partner.value.closed)
 /** The half whose lights the lighting tab sets up. The one without USB is reached over the cable. */
 const litId = ref(props.session.id)
 const lit = computed(() => (partnerOpen.value && partner.value!.id === litId.value ? partner.value! : props.session))
-const lightHalves = computed(() =>
-  isHalf.value && partnerOpen.value ? [props.session, partner.value!].map((half) => ({ id: half.id, side: sideOf(half) })).sort((a) => (a.side === 'left' ? -1 : 1)) : [],
-)
+const splitHalves = computed(() => halfChoices(props.session))
+/** The half the hardware tab shows, picked like the lights' one. */
+const hardwareId = ref(props.session.id)
+const hardwareHalf = computed(() => (partnerOpen.value && partner.value!.id === hardwareId.value ? partner.value! : props.session))
 /** Trying the keyboard out: the field in the header, its timing log and the typing test. */
 const tryout = reactive(newTryout())
 /**
@@ -435,10 +436,10 @@ onBeforeUnmount(() => {
       <Transition v-else name="rise" mode="out-in">
         <KeymapTab v-if="tab === 'keymap'" :session="session" />
         <BehaviorsTab v-else-if="tab === 'behaviours'" :session="session" />
-        <LightingTab v-else-if="tab === 'lighting'" :key="lit.id" :session="lit" :main="session" :halves="lightHalves" @half="litId = $event" />
+        <LightingTab v-else-if="tab === 'lighting'" :key="lit.id" :session="lit" :main="session" :halves="splitHalves" @half="litId = $event" />
         <ShareTab v-else-if="tab === 'share'" :session="session" />
         <div v-else class="hardware-wrap scroll">
-          <HardwareTab :session="session" />
+          <HardwareTab :key="hardwareHalf.id" :session="hardwareHalf" :halves="splitHalves" @half="hardwareId = $event" />
         </div>
       </Transition>
     </div>
