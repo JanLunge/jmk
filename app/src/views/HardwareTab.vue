@@ -502,6 +502,7 @@ async function updateFirmware() {
       </label>
       <BoardDiagram :board="board" :roles="roles" />
       <div class="legend row">
+        <span class="chip"><i class="free" />free</span>
         <span class="chip"><i style="background: var(--accent)" />rows</span>
         <span class="chip"><i style="background: #6ea8ff" />columns</span>
         <span class="chip"><i style="background: var(--ok)" />one key each</span>
@@ -581,6 +582,12 @@ input[type='range'] {
   width: 9px;
   height: 9px;
   border-radius: 50%;
+}
+
+/* As BoardDiagram draws a free pad: a bare ring. */
+.legend i.free {
+  box-sizing: border-box;
+  border: 2px solid #d4a017;
 }
 
 @media (max-width: 900px) {

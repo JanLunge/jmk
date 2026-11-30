@@ -134,10 +134,11 @@ text {
   transition: fill 0.2s;
 }
 
+/* A free pad is a bare ring, so it cannot be taken for one in use: those are solid. */
 .hole {
-  fill: #d4a017;
-  stroke: #8a6a10;
-  stroke-width: 1.5;
+  fill: transparent;
+  stroke: #d4a017;
+  stroke-width: 2;
   transition:
     fill 0.2s,
     stroke 0.2s;
