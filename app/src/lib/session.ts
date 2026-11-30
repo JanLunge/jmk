@@ -4,7 +4,7 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { BOARDS, type Board } from './boards'
+import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
@@ -613,6 +613,20 @@ export async function setMeta(session: Session, meta: Meta): Promise<void> {
   await session.client.setMeta(meta)
   session.meta = meta
   touch(session)
+}
+
+/**
+ * Say which controller board this is. The pins the old board kept for its
+ * own parts are let go, and the new board's are protected: a pin that is an
+ * LED on one board can be a free pad on another.
+ */
+export async function setController(session: Session, controller: string): Promise<void> {
+  const boardOf = (id: string) => findBoard(id, session.info.mcu, session.info.usable_pins)
+  const before = new Set(boardOf(session.meta.controller).internal.map((part) => part.pin))
+  const kept = session.hardware.reserved_pins.filter((pin) => !before.has(pin))
+  const reserved_pins = reserveBoardPins(kept, boardOf(controller), pinsInUse(session))
+  if (JSON.stringify(reserved_pins) !== JSON.stringify(session.hardware.reserved_pins)) await setHardware(session, { ...session.hardware, reserved_pins })
+  await setMeta(session, { ...session.meta, controller })
 }
 
 export async function setProfile(session: Session, index: number, profile: HoldTapProfile): Promise<void> {

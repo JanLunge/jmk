@@ -9,14 +9,14 @@ import TouchpadCard from '../components/TouchpadCard.vue'
 import { attempt, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
-import { findBoard, pinLabel, wirablePins } from '../lib/boards'
+import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
 import { SCAN_PROTOCOL } from '../lib/client'
 import { switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, canSetPointers, hasWirelessKeys, linkPins, radioLink, refresh, role, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canSetPointers, hasWirelessKeys, linkPins, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -52,6 +52,12 @@ const info = props.session.info
 const hardware = computed(() => props.session.hardware)
 const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
+/** The boards this chip comes on, to fix the one the setup guessed. */
+const controllers = [...boardsFor(info.mcu), { id: 'generic', name: 'Other board' }]
+function pickController(event: Event) {
+  const controller = (event.target as HTMLSelectElement).value
+  attempt(() => setController(props.session, controller))
+}
 
 // --- Battery and sleep ---------------------------------------------------------
 const hasPower = computed(() => hasWirelessKeys(props.session))
@@ -488,6 +494,12 @@ async function updateFirmware() {
     </div>
 
     <div class="card diagram">
+      <label class="row controller">
+        Controller
+        <select :value="board.id" data-test="controller" @change="pickController">
+          <option v-for="each in controllers" :key="each.id" :value="each.id">{{ each.name }}</option>
+        </select>
+      </label>
       <BoardDiagram :board="board" :roles="roles" />
       <div class="legend row">
         <span class="chip"><i style="background: var(--accent)" />rows</span>
@@ -554,6 +566,10 @@ input[type='range'] {
   flex-direction: column;
   align-items: center;
   gap: 12px;
+}
+
+.controller {
+  gap: 8px;
 }
 
 .legend {

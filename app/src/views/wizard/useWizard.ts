@@ -94,7 +94,7 @@ export function createWizard(props: { session: Session }) {
     ]),
   )
   const settledShape = computed(() => shapeFromPins(usedPins.value))
-  const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? (openEnded ? 'generic' : shapes[shapes.length - 1].id)) : boardId.value))
+  const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? 'generic') : boardId.value))
   /** Both halves of a split are taken to be built on the same controller. */
   const boardOf = (session: Session) => findBoard(resolvedId.value, session.info.mcu, session.info.usable_pins)
   /** Pins of a board that could carry wiring. */
