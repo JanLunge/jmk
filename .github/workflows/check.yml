@@ -1,0 +1,53 @@
+# Runs scripts/check.sh, everything that must pass before a merge, on every
+# pull request and on main.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, thumbv6m-none-eabi, thumbv7em-none-eabihf, thumbv8m.main-none-eabihf
+
+      # The firmware crates and jmk-embassy keep their own lockfiles and targets.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/jmk-embassy
+            firmware/rp2040
+            firmware/rp2350
+            firmware/nrf52840
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Browser for the end-to-end tests
+        working-directory: app
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+
+      - run: scripts/check.sh
+
+      - name: Videos and traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: app/test-results
+          if-no-files-found: ignore
