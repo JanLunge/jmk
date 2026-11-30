@@ -1,0 +1,111 @@
+/* Layout the wizard and its steps share. Each includes it as scoped style. */
+
+.centre {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.halves {
+  display: flex;
+  gap: 14px;
+  align-self: stretch;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.halves.single {
+  max-width: 520px;
+}
+
+.half {
+  flex: 1;
+  min-width: 0;
+  min-height: 112px;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  text-align: left;
+  transition: border-color 0.2s var(--ease);
+}
+
+.half.live {
+  border-color: var(--accent);
+}
+
+.lead {
+  font-size: 1.08rem;
+}
+
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.half-name {
+  gap: 10px;
+}
+
+.page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px clamp(24px, 5vw, 72px) 28px;
+}
+
+.two {
+  display: grid;
+  grid-template-columns: minmax(300px, 1fr) minmax(280px, 1fr);
+  gap: clamp(24px, 5vw, 64px);
+  align-items: center;
+}
+
+.text {
+  gap: 16px;
+  align-items: flex-start;
+  max-width: 520px;
+}
+
+.small {
+  font-size: 0.85rem;
+}
+
+.waiting {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (max-width: 860px) {
+  .two {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wrap {
+  flex-wrap: wrap;
+}
+
+.waiting {
+  color: var(--accent);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
