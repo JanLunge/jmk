@@ -98,7 +98,7 @@ pub async fn run(wiring: &Wiring) -> ! {
         LEVEL.store(level, Ordering::Relaxed);
         // Only changes: once a minute would fill the record within hours.
         #[cfg(feature = "bringup")]
-        if core::mem::replace(&mut noted, Some(level)) != Some(level) {
+        if noted.replace(level) != Some(level) {
             crate::bringup::note(format_args!(
                 "battery {:?}: {:?} mV, {} %; supply {} mV",
                 battery,

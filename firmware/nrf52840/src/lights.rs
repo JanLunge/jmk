@@ -97,7 +97,7 @@ async fn send(spi: Peri<'_, SPI3>, pin: Option<Pin>) -> core::convert::Infallibl
         FRESH.wait().await;
         let len = PICTURE.lock(|picture| {
             let picture = picture.borrow();
-            for (out, color) in bits.chunks_exact_mut(BYTES_PER_LED).zip(&picture.colors[..picture.len]) {
+            for (out, color) in bits.as_chunks_mut::<BYTES_PER_LED>().0.iter_mut().zip(&picture.colors[..picture.len]) {
                 for (byte, part) in
                     out.iter_mut().zip(color.iter().flat_map(|part| (0..8).rev().map(move |bit| part >> bit & 1)))
                 {

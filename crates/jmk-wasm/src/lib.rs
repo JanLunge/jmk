@@ -32,7 +32,7 @@ use serde_json::{
 enum Command {
     /// Request -> list of 64-byte reports.
     Encode {
-        request: Request,
+        request: Box<Request>,
     },
     /// Feed one report from a device; yields a message once complete.
     /// `channel` keeps the partial messages of different devices apart.
@@ -135,7 +135,7 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
     match command {
         Command::Encode { request } => {
             let mut reports: Vec<Vec<u8>> = vec![];
-            frame::encode(&request, |report| reports.push(report.to_vec())).map_err(|e| e.to_string())?;
+            frame::encode(&*request, |report| reports.push(report.to_vec())).map_err(|e| e.to_string())?;
             Ok(json!({ "reports": reports }))
         }
         Command::Decode { channel, report } => {

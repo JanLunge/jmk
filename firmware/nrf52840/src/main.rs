@@ -227,23 +227,25 @@ async fn main(_spawner: Spawner) {
         &link_queues,
         &config_queues,
         &wiring,
-        || {
-            #[cfg(feature = "bringup")]
-            {
-                bringup::reached(11);
-                if bringup::PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 20 {
-                    bringup::reached(12);
+        jmk_embassy::run::Chip {
+            feed_watchdog: || {
+                #[cfg(feature = "bringup")]
+                {
+                    bringup::reached(11);
+                    if bringup::PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 20 {
+                        bringup::reached(12);
+                    }
                 }
-            }
-            watchdog.iter_mut().for_each(WatchdogHandle::pet)
+                watchdog.iter_mut().for_each(WatchdogHandle::pet)
+            },
+            host: || jmk_embassy::usb::listening() || ble::connected(),
+            reboot,
+            sleep: Some(jmk_embassy::run::Sleep {
+                after_ms: power::SLEEP_AFTER_MS,
+                allowed: power::may_sleep,
+                enter: power::sleep,
+            }),
         },
-        || jmk_embassy::usb::listening() || ble::connected(),
-        reboot,
-        Some(jmk_embassy::run::Sleep {
-            after_ms: power::SLEEP_AFTER_MS,
-            allowed: power::may_sleep,
-            enter: power::sleep,
-        }),
     );
     let usb = async {
         #[cfg(feature = "bringup")]

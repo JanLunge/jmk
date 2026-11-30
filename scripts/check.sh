@@ -20,6 +20,17 @@ for dir in . crates/jmk-embassy firmware/rp2040 firmware/rp2350 firmware/nrf5284
     (cd "$dir" && rustup run "$fmt" cargo fmt --all --check)
 done
 
+# Clippy with every warning an error, for each firmware feature that changes
+# which code is built.
+cargo clippy --workspace --all-targets -- -D warnings
+(cd crates/jmk-embassy && cargo clippy --all-targets -- -D warnings)
+(cd firmware/rp2040 && cargo clippy --release -- -D warnings)
+(cd firmware/rp2350 && cargo clippy --release -- -D warnings \
+    && cargo clippy --release --no-default-features --features rp235xb -- -D warnings)
+for features in "" bringup sleep-soon behind-s140-6 behind-s140-7; do
+    (cd firmware/nrf52840 && cargo clippy --release --features "$features" -- -D warnings)
+done
+
 cargo test --workspace
 (cd crates/jmk-embassy && cargo test)
 (cd firmware/rp2040 && cargo build --release)

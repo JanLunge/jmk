@@ -349,13 +349,13 @@ impl NorFlash for MemFlash {
     const ERASE_SIZE: usize = 4096;
 
     fn erase(&mut self, from: u32, to: u32) -> Result<(), PowerCut> {
-        assert!(from as usize % Self::ERASE_SIZE == 0 && to as usize % Self::ERASE_SIZE == 0);
+        assert!((from as usize).is_multiple_of(Self::ERASE_SIZE) && (to as usize).is_multiple_of(Self::ERASE_SIZE));
         self.bytes.borrow_mut()[from as usize..to as usize].fill(0xFF);
         Ok(())
     }
 
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), PowerCut> {
-        assert!(offset % 4 == 0 && bytes.len() % 4 == 0);
+        assert!(offset.is_multiple_of(4) && bytes.len().is_multiple_of(4));
         let mut left = self.writes_left.borrow_mut();
         let cut = left.is_some_and(|n| n == 0);
         if let Some(n) = left.as_mut() {
@@ -375,22 +375,27 @@ impl NorFlash for MemFlash {
 }
 
 /// One end of a cable between two halves, or of a radio link.
+/// Bytes on their way in one direction of a cable.
+type Stream = Rc<RefCell<VecDeque<u8>>>;
+
+/// Each end's part in a radio link as its board is set up: `Some` with
+/// whether it is the main half, `None` for no radio link.
+type RadioParts = Rc<RefCell<[Option<bool>; 2]>>;
+
 #[derive(Clone)]
 pub struct Pipe {
-    outgoing: Rc<RefCell<VecDeque<u8>>>,
-    incoming: Rc<RefCell<VecDeque<u8>>>,
+    outgoing: Stream,
+    incoming: Stream,
     /// Shared by both ends: false while the cable is unplugged.
     plugged: Rc<RefCell<bool>>,
-    /// For a radio link: each end's part as its board is set up (`Some`
-    /// with whether it is the main half, `None` for no radio link), and
-    /// which of the two is this end.
-    radio: Option<(Rc<RefCell<[Option<bool>; 2]>>, usize)>,
+    /// For a radio link: both ends' parts, and which of the two is this end.
+    radio: Option<(RadioParts, usize)>,
 }
 
 impl Pipe {
     /// A cable; returns its two ends.
     pub fn pair() -> (Pipe, Pipe) {
-        let (a, b): (Rc<RefCell<VecDeque<u8>>>, Rc<RefCell<VecDeque<u8>>>) = Default::default();
+        let (a, b): (Stream, Stream) = Default::default();
         let plugged = Rc::new(RefCell::new(true));
         (
             Pipe { outgoing: a.clone(), incoming: b.clone(), plugged: plugged.clone(), radio: None },

@@ -964,6 +964,9 @@ pub enum Error {
 }
 
 /// Sent by the device without a request.
+// `Peer` makes every event 520 bytes. Boxing it would need a heap, which the
+// firmware does not have, and the variants are fixed by the wire format.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     Key {

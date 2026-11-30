@@ -612,7 +612,7 @@ fn a_layer_is_on_while_the_layers_it_goes_with_are_held_together() {
         vec![Action::Transparent, Action::Transparent, key(kc::D)],
     ]);
     rig.map.layers_with = vec![0, 0, 0, 0b110];
-    let mut typed = |rig: &mut Rig| {
+    let typed = |rig: &mut Rig| {
         rig.press(2, 0);
         rig.release(2, 0);
         rig.out().remove(0)
