@@ -31,6 +31,11 @@ import { describeError, LIMITS, NO_SCAN, type ScanConfig } from './protocol'
 import type { Transport } from './transport'
 import { bridge } from './wasm'
 
+/** The names of the responses that carry something, e.g. 'Info'. */
+type ResponseKey = Response extends infer R ? (R extends object ? keyof R : never) : never
+/** What the response of that name carries. */
+type ResponseOf<K extends ResponseKey> = Extract<Response, Record<K, unknown>>[K]
+
 const REPLY_TIMEOUT_MS = 3000
 /** Protocol version from which a board can mix wiring styles and scan a duplex matrix. */
 export const MORE_WIRING_PROTOCOL = 9
@@ -138,9 +143,9 @@ export class KeyboardClient {
     return result
   }
 
-  private async expect<K extends string>(request: Request, key: K): Promise<any> {
+  private async expect<K extends ResponseKey>(request: Request, key: K): Promise<ResponseOf<K>> {
     const response = await this.request(request)
-    if (typeof response === 'object' && key in response) return (response as any)[key]
+    if (typeof response === 'object' && key in response) return (response as unknown as Record<K, ResponseOf<K>>)[key]
     throw this.failure(response)
   }
 

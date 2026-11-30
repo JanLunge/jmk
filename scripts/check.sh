@@ -49,6 +49,6 @@ cargo run -q -p jmk-uf2 -- rp2350 \
 cargo run -q -p jmk-uf2 -- nrf52840 \
     firmware/nrf52840/target/thumbv7em-none-eabihf/release/jmk-nrf52840 target/jmk-nrf52840.uf2
 
-(cd app && npm install --no-audit --no-fund --silent && npm test --silent \
+(cd app && npm install --no-audit --no-fund --silent && npm run lint --silent && npm test --silent \
     && npm run e2e --silent -- --reporter=dot)
 echo "all checks passed; firmware images at target/jmk-rp2040.uf2, target/jmk-rp2350.uf2 and target/jmk-nrf52840.uf2"
