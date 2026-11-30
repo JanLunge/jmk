@@ -617,8 +617,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 | Request::HoldLow(Some(_))
                 | Request::Reboot { bootloader: true }
                 | Request::Peer(_)
-                | Request::HostScroll(_)
-                | Request::FindSensors,
+                | Request::HostScroll(_),
             ) => Response::Error(Error::Unsupported),
             Ok(request) => self.handle(request, out),
         };

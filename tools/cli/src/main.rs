@@ -223,8 +223,14 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
 /// and other parts often found on keyboards.
 fn known_device(address: u8) -> Option<&'static str> {
     match address {
+        0x0A | 0x0B => Some("Pimoroni trackball, not supported yet"),
+        0x20..=0x27 => Some("pin expander (MCP23017, MCP23018, PCA9555, PCF8574), not supported yet"),
         0x2A => Some("Cirque Pinnacle trackpad"),
+        0x36 => Some("MAX17048 battery gauge, not supported yet"),
         0x3C | 0x3D => Some("OLED display (SSD1306 / SH1106), not supported yet"),
+        0x38..=0x3F => Some("PCF8574A pin expander, not supported yet"),
+        0x50..=0x57 => Some("EEPROM, not supported yet"),
+        0x5A => Some("DRV2605L haptic driver, not supported yet"),
         0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65), not supported yet"),
         _ => None,
     }

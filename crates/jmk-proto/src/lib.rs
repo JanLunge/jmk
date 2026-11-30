@@ -879,8 +879,11 @@ pub enum Request {
     /// How bright each indicator in [`Indicators::list`] is when it shows,
     /// by its place there; one without a level here is at full, 255.
     SetIndicatorLevels(Vec<u8, MAX_INDICATORS>),
-    /// Look for I2C devices, such as touchpads, on the free pins: answered
-    /// with every address that acknowledges and the pins it answered on.
+    /// Look for I2C devices on the free pins, at the addresses of parts
+    /// found on keyboards (touchpads, trackballs, displays, pin expanders
+    /// and the like): answered with each address that
+    /// acknowledges and the pins it answered on. Firmware 0.13.0 asked
+    /// every address and so may also list other devices.
     /// Free pins are those not used in the configuration (keys, knobs, the
     /// cable, the lights, the battery, the trackball) and not reserved. The
     /// configurator reserves the pins of the board's own parts (its LED,
@@ -889,8 +892,7 @@ pub enum Request {
     /// takes about a tenth of a second, during which keys are not read.
     /// Pins are only driven low or let go, as for wiring detection.
     /// Refused with [`Error::Unsupported`] by a chip without a rule for its
-    /// I2C pins, while wiring detection or [`Request::HoldLow`] is on, and
-    /// over the cable.
+    /// I2C pins, and while wiring detection or [`Request::HoldLow`] is on.
     FindSensors,
 }
 
