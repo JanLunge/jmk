@@ -11,12 +11,20 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  BINDGEN_EXTRA_CLANG_ARGS: -I/usr/lib/arm-none-eabi/include
+
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      # The nRF radio crates generate bindings to Nordic's C headers, which
+      # need a C library's headers for the ARM chip.
+      - name: C headers for the nRF bindings
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libnewlib-arm-none-eabi
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -32,7 +40,7 @@ jobs:
             firmware/rp2350
             firmware/nrf52840
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -46,7 +54,7 @@ jobs:
 
       - name: Videos and traces of failed tests
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: e2e-results
           path: app/test-results
