@@ -1,0 +1,255 @@
+//! Requests that change how the board is wired and scanned, and the checks
+//! that keep every pin to one use.
+
+use embedded_storage::nor_flash::NorFlash;
+use jmk_core::Output;
+use jmk_proto::{
+    Doubles,
+    Error,
+    HardwareConfig,
+    Indicators,
+    LightingConfig,
+    MatrixConfig,
+    MoreWiring,
+    Pin,
+    PointingConfig,
+    PowerConfig,
+    Response,
+    ScanConfig,
+    SensorWiring,
+    SplitConfig,
+    SplitSync,
+    MAX_KEYS,
+};
+
+use super::Device;
+use crate::link::Split;
+use crate::pins::{
+    is_usable,
+    Pins,
+    Pull,
+};
+
+impl<P: Pins, F: NorFlash> Device<'_, P, F> {
+    pub(super) fn set_hardware(&mut self, hardware: HardwareConfig, out: &mut impl Output) -> Result<Response, Error> {
+        validate(
+            &hardware,
+            &self.config.more_wiring,
+            &self.config.lighting,
+            board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
+            self.config.pointing.sensor,
+            &self.pins,
+        )?;
+        self.stop_probe();
+        self.release_matrix_pins();
+        self.config.hardware = hardware;
+        // They were counted in the old wiring's positions.
+        self.config.doubles.clear();
+        self.restart_scanning(out);
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_more_wiring(&mut self, more: MoreWiring, out: &mut impl Output) -> Result<Response, Error> {
+        if more.contains(&MatrixConfig::None) {
+            return Err(Error::OutOfRange);
+        }
+        validate(
+            &self.config.hardware,
+            &more,
+            &self.config.lighting,
+            board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
+            self.config.pointing.sensor,
+            &self.pins,
+        )?;
+        self.stop_probe();
+        self.release_matrix_pins();
+        self.config.more_wiring = more;
+        self.config.doubles.clear();
+        self.restart_scanning(out);
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_doubles(&mut self, doubles: Doubles, out: &mut impl Output) -> Result<Response, Error> {
+        let switches = self.config.hardware.switch_count(&self.config.more_wiring);
+        if doubles.iter().any(|pos| *pos as usize >= switches) {
+            return Err(Error::OutOfRange);
+        }
+        self.stop_probe();
+        self.release_matrix_pins();
+        self.config.doubles = doubles;
+        self.restart_scanning(out);
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_power(&mut self, power: PowerConfig) -> Result<Response, Error> {
+        if power.sleep_after_min > PowerConfig::MAX_SLEEP_AFTER_MIN {
+            return Err(Error::OutOfRange);
+        }
+        if !self.pins.supports_battery(&power.battery) {
+            return Err(Error::Unsupported);
+        }
+        let board = board_pins(&self.config.indicators, &power, self.config.light_power);
+        validate(
+            &self.config.hardware,
+            &self.config.more_wiring,
+            &self.config.lighting,
+            board,
+            self.config.pointing.sensor,
+            &self.pins,
+        )?;
+        self.config.power = power;
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_pointing(&mut self, pointing: PointingConfig) -> Result<Response, Error> {
+        if !crate::storage::pointing_fits(&pointing) {
+            return Err(Error::OutOfRange);
+        }
+        let config = &self.config;
+        validate(
+            &config.hardware,
+            &config.more_wiring,
+            &config.lighting,
+            board_pins(&config.indicators, &config.power, config.light_power),
+            pointing.sensor,
+            &self.pins,
+        )?;
+        if pointing.sensor != self.config.pointing.sensor {
+            // Found again once the port has set the sensor up.
+            self.sensor = None;
+        }
+        self.config.pointing = pointing;
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_scan(&mut self, scan: ScanConfig, out: &mut impl Output) -> Result<Response, Error> {
+        let ascending = scan.inverted.windows(2).all(|pair| pair[0] < pair[1]);
+        let fits = scan.inverted.last().is_none_or(|pos| (*pos as usize) < MAX_KEYS);
+        if !ascending || !fits || scan.settle_us > ScanConfig::MAX_SETTLE_US {
+            return Err(Error::OutOfRange);
+        }
+        if scan == self.config.scan {
+            return Ok(Response::Ok);
+        }
+        self.stop_probe();
+        self.release_matrix_pins();
+        self.config.scan = scan;
+        // Keys are read afresh, so start over with the other half
+        // too: it must not keep keys this half reported held.
+        self.restart_scanning(out);
+        Ok(Response::Ok)
+    }
+
+    /// Pins that are not used in the configuration, one bit per pin.
+    pub(super) fn free_pins(&self) -> u64 {
+        let config = &self.config;
+        let used = config
+            .hardware
+            .used_pins(&config.more_wiring)
+            .chain(config.hardware.reserved_pins.iter().copied())
+            .chain(config.lighting.pin)
+            .chain(board_pins(&config.indicators, &config.power, config.light_power))
+            .chain(config.pointing.sensor.into_iter().flat_map(|wiring| wiring.pins()));
+        used.fold(self.pins.usable(), |free, pin| free & !1u64.checked_shl(pin as u32).unwrap_or(0))
+    }
+
+    /// Pins the user wants to probe must be free: not reserved, not a
+    /// light's and not the trackball's.
+    pub(super) fn check_free(&self, wanted: impl Iterator<Item = Pin> + Clone) -> Result<(), Error> {
+        let lights = [self.config.lighting.pin, self.config.indicators.pin].into_iter().flatten();
+        let sensor = self.config.pointing.sensor.into_iter().flat_map(|wiring| wiring.pins());
+        if let Some(pin) = lights.chain(sensor).find(|pin| wanted.clone().any(|w| w == *pin)) {
+            return Err(Error::ReservedPin(pin));
+        }
+        check_pins(wanted, &self.config.hardware.reserved_pins, &self.pins)
+    }
+
+    pub(super) fn release_matrix_pins(&mut self) {
+        // The link pins belong to the port's serial driver, not to us.
+        let hardware = &self.config.hardware;
+        let switches = hardware.wiring(&self.config.more_wiring).flat_map(MatrixConfig::pins);
+        for pin in switches.chain(hardware.encoders.iter().flat_map(|e| [e.a, e.b])) {
+            self.pins.input(pin, Pull::None);
+        }
+    }
+
+    pub(super) fn restart_scanning(&mut self, out: &mut impl Output) {
+        self.engine.reset(out);
+        self.split = Split::new();
+        // A half first listens for the other one; see `Split::leading`.
+        self.leading = self.config.hardware.split == SplitConfig::None;
+        self.compared = None;
+        self.fetch = None;
+        self.sync = SplitSync::Unknown;
+        self.scanner.configure(
+            &self.config.hardware,
+            &self.config.more_wiring,
+            &self.config.doubles,
+            &self.config.scan,
+            &mut self.pins,
+        );
+    }
+}
+
+/// `board` are the pins of the board's own parts: the plain light and the
+/// battery measurement; they may be reserved pins. `sensor` is the
+/// trackball's wiring.
+pub(super) fn validate(
+    hardware: &HardwareConfig,
+    more: &[MatrixConfig],
+    lighting: &LightingConfig,
+    board: impl Iterator<Item = Pin> + Clone,
+    sensor: Option<SensorWiring>,
+    pins: &impl Pins,
+) -> Result<(), Error> {
+    let sensor = sensor.into_iter().flat_map(|wiring| wiring.pins());
+    if hardware.split.offset() + hardware.local_positions(more) > MAX_KEYS {
+        return Err(Error::TooManyKeys);
+    }
+    if hardware.split.link().is_some_and(|link| !pins.supports_link(&link)) {
+        return Err(Error::Unsupported);
+    }
+    if lighting.pin.is_some_and(|pin| is_usable(pins, pin) && !pins.supports_lights(pin)) {
+        return Err(Error::Unsupported);
+    }
+    let mut seen = 0u64;
+    for pin in board {
+        if !is_usable(pins, pin) {
+            return Err(Error::UnusablePin(pin));
+        }
+        if seen & (1 << pin) != 0
+            || hardware.used_pins(more).chain(lighting.pin).chain(sensor.clone()).any(|used| used == pin)
+        {
+            return Err(Error::DuplicatePin(pin));
+        }
+        seen |= 1 << pin;
+    }
+    check_pins(hardware.used_pins(more).chain(lighting.pin).chain(sensor), &hardware.reserved_pins, pins)
+}
+
+/// The pins of the board's own parts, for [`validate`].
+pub(super) fn board_pins(
+    indicators: &Indicators,
+    power: &PowerConfig,
+    light_power: Option<Pin>,
+) -> impl Iterator<Item = Pin> + Clone {
+    indicators.pin.into_iter().chain(power.battery.pins()).chain(light_power)
+}
+
+/// Every pin must exist, be free for wiring, not be reserved and appear once.
+fn check_pins(wanted: impl Iterator<Item = Pin>, reserved: &[Pin], pins: &impl Pins) -> Result<(), Error> {
+    let mut seen = 0u64;
+    for pin in wanted {
+        if !is_usable(pins, pin) {
+            return Err(Error::UnusablePin(pin));
+        }
+        if reserved.contains(&pin) {
+            return Err(Error::ReservedPin(pin));
+        }
+        if seen & (1 << pin) != 0 {
+            return Err(Error::DuplicatePin(pin));
+        }
+        seen |= 1 << pin;
+    }
+    Ok(())
+}
