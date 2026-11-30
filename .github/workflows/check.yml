@@ -26,9 +26,9 @@ jobs:
       - name: C headers for the nRF bindings
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libnewlib-arm-none-eabi
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown, thumbv6m-none-eabi, thumbv7em-none-eabihf, thumbv8m.main-none-eabihf
+      # rust-toolchain.toml names the version, its components and targets.
+      - name: Rust
+        run: rustup toolchain install
 
       # The firmware crates and jmk-embassy keep their own lockfiles and targets.
       - uses: Swatinem/rust-cache@v2
