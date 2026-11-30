@@ -3,6 +3,9 @@
 //! Messages are serialised with postcard and split into fixed-size HID
 //! reports by [`frame`].
 #![cfg_attr(not(test), no_std)]
+// A panic stops the keys until the watchdog restarts the chip, so code that
+// runs on a keyboard has no unwrap or expect; tests may.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod frame;
 

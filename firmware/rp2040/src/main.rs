@@ -10,6 +10,9 @@
 //! differ are marked with it.
 #![no_std]
 #![no_main]
+// A panic stops the keys until the watchdog restarts the chip: no unwrap or
+// expect.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod lights;
 mod link;
