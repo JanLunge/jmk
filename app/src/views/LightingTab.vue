@@ -1,18 +1,19 @@
 <script setup lang="ts">
 // RGB lights: where the chain is wired, where each light sits, what it shows.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import KeyboardView from '../components/KeyboardView.vue'
+import { useIndicators } from '../composables/useIndicators'
+import { useLightPlacing } from '../composables/useLightPlacing'
 import { partPins, wiringParts } from '../lib/definition'
 import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { legend } from '../lib/keycodes'
-import { layerColor } from '../lib/layers'
+import { percent } from '../lib/indicators'
 import { bounds } from '../lib/layout'
-import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, lightNames, lightUnder, placeAtKey, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
-import type { Action, Effect, Indicator, Indicators, Led, LightingConfig, LightZone, Pin, Shows } from '../lib/protocol'
+import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
+import type { Effect, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
 import { LIMITS, PLAIN_LIGHT, UNDERGLOW } from '../lib/protocol'
-import { INDICATOR_LEVELS_PROTOCOL, indicatorLimit } from '../lib/client'
-import { linkPins, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setIndicators, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
+import { linkPins, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
 
 // `session` is the half whose lights are shown. For a split with both halves
 // open, `halves` offers the choice and `main` is the half this editor is for.
@@ -26,21 +27,24 @@ const show = (zones: Partial<Pick<LightingConfig, 'keys' | 'underglow'>>) =>
     return true
   })
 
-/**
- * Where the lights go while they are placed one by one: kept here and sent to
- * the keyboard once placing ends. Each sent change would be saved, and a save
- * holds a keyboard up for a second or more, too long to type through them.
- */
-const draft = ref<Led[]>()
-const lighting = computed(() => (draft.value ? { ...props.session.lighting, leds: draft.value } : props.session.lighting))
+/** The light whose indicators are being given a new place by clicking its key in the picture, by its place in `groups`. */
+const picking = ref<number>()
+// Where each light sits. While they are placed one by one the lights are a
+// draft, sent to the keyboard once placing ends: see `useLightPlacing`.
+const { lighting, change, keyLights, finding, asUnderglow, find, placeAt, selectLight, moveLight } = useLightPlacing({
+  session: () => props.session,
+  sharing,
+  picking,
+  keyDown: (pos) => keyDown(pos),
+})
+const { indicators, indicate, indicatorLights, pickAt, levels, STATES, groups, full, setLight, addLight, addRule, setRule, moveRule, removeRule, removeLight, layerSwatch } = useIndicators({
+  session: () => props.session,
+  lighting,
+  picking,
+})
 const board = computed(() => findBoard(props.session.meta.controller, props.session.info.mcu, props.session.info.usable_pins))
 /** One half of a split whose lights go with the other half's. */
 const half = computed(() => role(props.session) !== 'single' && sharesLights(props.session))
-const change = (patch: Partial<LightingConfig>) => {
-  const next = { ...lighting.value, ...patch }
-  draft.value = undefined
-  return attempt(() => setLighting(props.session, next))
-}
 
 // --- The chain ---------------------------------------------------------------
 /** Pins nothing else uses. */
@@ -157,104 +161,7 @@ const removeLights = () => {
   return change({ pin: null, leds: [] })
 }
 
-// --- Where each light sits -----------------------------------------------------
-/** The light being placed: it alone is lit on the keyboard. */
-const finding = ref<number>()
-const asUnderglow = ref(false)
-
-/** Have the keyboard light whichever light is being placed now. */
-let lit: number | null | undefined
-let showing = false
-async function showFinding() {
-  if (showing) return
-  showing = true
-  // Clicks can come faster than the keyboard answers; catch up to the newest.
-  while (lit !== (finding.value ?? null)) {
-    const want = finding.value ?? null
-    if (!(await attempt(() => props.session.client.identifyLed(want).then(() => true)))) break
-    lit = want
-  }
-  showing = false
-}
-
-/** Placing one light that was clicked in the picture, not all of them in turn. */
-const single = ref(false)
-function find(index: number | undefined) {
-  single.value = false
-  if (index !== undefined) picking.value = undefined
-  finding.value = index !== undefined && index < lighting.value.leds.length ? index : undefined
-  return showFinding()
-}
-
-async function placeAt(pos: number) {
-  const index = finding.value
-  if (index === undefined) return
-  const leds = lighting.value.leds.map((led, i) =>
-    i === index ? { key: asUnderglow.value ? UNDERGLOW : pos, ...placeAtKey(props.session.layout, pos) } : led,
-  )
-  // Move on before talking to the keyboard, so a quick second click places the next light.
-  finding.value = !single.value && index + 1 < leds.length ? index + 1 : undefined
-  if (finding.value === undefined && !single.value) toast('All lights placed')
-  single.value = false
-  draft.value = leds
-  await showFinding()
-}
-// Placing is over: what was placed goes to the keyboard in one.
-watch(finding, (now) => {
-  if (now === undefined && draft.value) change({})
-})
-
-/** A light clicked in the picture: it is lit on the keyboard, and the next key clicked is where it sits. Clicked again, it is let go. */
-async function selectLight(index: number) {
-  if (finding.value === index) return find(undefined)
-  const showing = find(index)
-  asUnderglow.value = lighting.value.leds[index]?.key === UNDERGLOW && keyLights.value === 0
-  single.value = true
-  return showing
-}
-
-/**
- * A light dragged in the picture. Onto a key it sits under that key, and a
- * light that was there takes its old place; anywhere else it is underglow.
- */
-function moveLight(index: number, to: { pos?: number; x: number; y: number }) {
-  const layout = props.session.layout
-  const leds = [...lighting.value.leds]
-  const moved = leds[index]
-  if (!moved) return
-  if (to.pos !== undefined && to.pos < layout.length) {
-    const there = leds.findIndex((led, at) => at !== index && led.key === to.pos)
-    if (there >= 0) leds[there] = moved
-    leds[index] = { key: to.pos, ...placeAtKey(layout, to.pos) }
-  } else {
-    const box = bounds(layout)
-    const size = Math.max(box.w, box.h, 1)
-    const scale = (value: number) => Math.max(0, Math.min(255, Math.round((value / size) * 255)))
-    leds[index] = { key: UNDERGLOW, x: scale(to.x - box.x), y: scale(to.y - box.y) }
-  }
-  if (finding.value !== undefined) find(undefined)
-  return change({ leds })
-}
-
-/**
- * A key pressed on the keyboard itself counts as that key clicked in the
- * picture, while a light is being placed or picked. Either half of a split
- * may report it.
- */
-const held = computed(() => new Set(sharing.value.flatMap((each) => [...each.pressed])))
-watch(held, (now, before) => {
-  if (finding.value === undefined && picking.value === undefined) return
-  const pos = [...now].find((each) => !before.has(each))
-  if (pos !== undefined) keyDown(pos)
-})
-
-onBeforeUnmount(() => {
-  if (draft.value) change({})
-  if (finding.value !== undefined) props.session.client.identifyLed(null).catch(() => {})
-})
-
 // --- The picture -----------------------------------------------------------------
-const keyLights = computed(() => lighting.value.leds.filter((led) => led.key !== UNDERGLOW).length)
 const underLights = computed(() => lighting.value.leds.length - keyLights.value)
 
 const EDGE = 28
@@ -313,8 +220,6 @@ const patchZone = (id: 'keys' | 'underglow', patch: Partial<LightZone>) => show(
 const number = (event: Event) => Number((event.target as HTMLInputElement).value)
 
 // --- Lights that show a state ---------------------------------------------------------
-const indicators = computed(() => props.session.indicators)
-const indicate = (patch: Partial<Indicators>) => attempt(() => setIndicators(props.session, { ...indicators.value, ...patch }))
 /** For the plain light: the board's own first, then every pin nothing else uses. */
 const plainPins = computed(() => {
   const own = board.value.internal.filter((part) => part.use.includes('LED')).map((part) => part.pin)
@@ -324,35 +229,6 @@ const plainPins = computed(() => {
     name: own.includes(pin) ? `On the controller (${pinLabel(board.value, pin)})` : pinLabel(board.value, pin),
   }))
 })
-/** A key's label on the first layer, to name the light under it. */
-function keyName(pos: number): string | undefined {
-  const action = props.session.layers[0]?.[pos]
-  if (action === undefined) return undefined
-  const shown = legend(action)
-  return shown.kind === 'empty' ? undefined : (shown.word ?? shown.main)
-}
-const lightName = computed(() => lightNames(lighting.value.leds, keyName))
-const indicatorLights = computed(() => [
-  ...lighting.value.leds.map((_, index) => ({ led: index, name: lightName.value[index] })),
-  ...(indicators.value.pin === null ? [] : [{ led: PLAIN_LIGHT, name: 'The single-colour LED' }]),
-])
-const isCapsLock = (action: Action) => action !== 'Transparent' && 'Basic' in action && typeof action.Basic === 'object' && 'Key' in action.Basic && action.Basic.Key === 0x39
-/** The light a new indicator starts on: under the Caps Lock key if there is one, else the single-colour LED, else the first light. */
-function firstLight(): number {
-  const caps = (props.session.layers[0] ?? []).findIndex((action) => action !== undefined && isCapsLock(action))
-  const under = caps < 0 ? undefined : lightUnder(lighting.value.leds, caps)
-  return under ?? (indicators.value.pin !== null ? PLAIN_LIGHT : 0)
-}
-/** The light whose indicators are being given a new place by clicking its key in the picture, by its place in `groups`. */
-const picking = ref<number>()
-function pickAt(pos: number) {
-  const index = picking.value
-  if (index === undefined) return
-  const led = lightUnder(lighting.value.leds, pos)
-  if (led === undefined) return toast('No light sits under that key. Click a key with a light under it.')
-  picking.value = undefined
-  return setLight(index, led)
-}
 /** Start or stop picking a light; placing the lights stops for it. */
 function pick(index: number) {
   if (picking.value === index) return (picking.value = undefined)
@@ -360,90 +236,12 @@ function pick(index: number) {
   picking.value = index
 }
 const keyDown = (pos: number) => (picking.value !== undefined ? pickAt(pos) : placeAt(pos))
-/** Firmware with a brightness per indicator and the top layer's colour. */
-const levels = computed(() => props.session.info.protocol >= INDICATOR_LEVELS_PROTOCOL)
-const STATES = computed<{ shows: Shows; name: string }[]>(() => [
-  { shows: 'CapsLock', name: 'Caps Lock' },
-  { shows: 'NumLock', name: 'Num Lock' },
-  { shows: 'ScrollLock', name: 'Scroll Lock' },
-  ...(levels.value && props.session.layers.length > 1 ? [{ shows: 'TopLayer' as const, name: 'Current layer' }] : []),
-  // Layer 0 is always on.
-  ...props.session.layers.slice(1).map((_, index) => ({ shows: { Layer: index + 1 }, name: `Layer ${index + 1}` })),
-])
 function setPlainPin(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   const pin = value === '' ? null : Number(value)
   picking.value = undefined
   return indicate({ pin, list: indicators.value.list.filter((rule) => pin !== null || rule.led !== PLAIN_LIGHT) })
 }
-
-/**
- * The indicators by light, in the order the lights first come, each light's
- * first: the one that wins when several are on. The keyboard lets the last one
- * of a light win, so each light's list is kept the other way round.
- */
-interface LightGroup {
-  led: number
-  rules: Indicator[]
-}
-const groups = computed<LightGroup[]>(() => {
-  const found: LightGroup[] = []
-  for (const rule of indicators.value.list) {
-    const group = found.find((each) => each.led === rule.led)
-    if (group) group.rules.unshift(rule)
-    else found.push({ led: rule.led, rules: [rule] })
-  }
-  return found
-})
-const setGroups = (to: LightGroup[]) => indicate({ list: to.flatMap((group) => [...group.rules].reverse().map((rule) => ({ ...rule, led: group.led }))) })
-const changeGroup = (index: number, change: (group: LightGroup) => LightGroup | undefined) =>
-  setGroups(groups.value.flatMap((group, at) => (at === index ? (change(group) ?? []) : [group])))
-const full = computed(() => indicators.value.list.length >= indicatorLimit(props.session.info.protocol))
-/** Move a light's indicators to another light; onto one that has its own they go first. */
-function setLight(index: number, led: number) {
-  const moved = groups.value[index]
-  const rest = groups.value.filter((_, at) => at !== index)
-  if (!rest.some((group) => group.led === led)) rest.splice(index, 0, { led, rules: [] })
-  return setGroups(rest.map((group) => (group.led === led ? { led, rules: [...moved.rules, ...group.rules] } : group)))
-}
-/** A new light, under the Caps Lock key if it has none yet, showing Caps Lock in white. */
-function addLight() {
-  const used = new Set(groups.value.map((group) => group.led))
-  const first = firstLight()
-  const led = used.has(first) ? (indicatorLights.value.find((light) => !used.has(light.led))?.led ?? first) : first
-  return setGroups([...groups.value, { led, rules: [{ led, shows: 'CapsLock', hue: 0, sat: 0, level: 255 }] }])
-}
-/** Another state for a light, after the ones it has: one it does not show yet. */
-const addRule = (index: number) =>
-  changeGroup(index, (group) => {
-    const shows = STATES.value.find((state) => !group.rules.some((rule) => sameShows(rule.shows, state.shows)))?.shows ?? 'CapsLock'
-    return { ...group, rules: [...group.rules, { led: group.led, shows, hue: 170, sat: 255, level: 255 }] }
-  })
-const sameShows = (a: Shows, b: Shows) => JSON.stringify(a) === JSON.stringify(b)
-const setRule = (index: number, at: number, patch: Partial<Indicator>) =>
-  changeGroup(index, (group) => ({ ...group, rules: group.rules.map((rule, each) => (each === at ? { ...rule, ...patch } : rule)) }))
-function moveRule(index: number, at: number, by: -1 | 1) {
-  return changeGroup(index, (group) => {
-    const rules = [...group.rules]
-    ;[rules[at], rules[at + by]] = [rules[at + by], rules[at]]
-    return { ...group, rules }
-  })
-}
-function removeRule(index: number, at: number) {
-  if (groups.value[index]?.rules.length === 1) picking.value = undefined
-  return changeGroup(index, (group) => (group.rules.length > 1 ? { ...group, rules: group.rules.filter((_, each) => each !== at) } : undefined))
-}
-function removeLight(index: number) {
-  picking.value = undefined
-  return changeGroup(index, () => undefined)
-}
-/** The colours of the layers above the base, for a light that shows them. */
-const layerSwatch = computed(() => {
-  const colors = props.session.layers.slice(1).map((_, index) => layerColor(props.session, index + 1) ?? '#888')
-  return colors.length > 1 ? `linear-gradient(135deg, ${colors.join(', ')})` : (colors[0] ?? '#888')
-})
-/** A brightness as people say it. */
-const percent = (level: number | undefined) => `${Math.round(((level ?? 255) * 100) / 255)} %`
 
 /** Rough current at full white, to explain the power limit: 60 mA per light. */
 const peakMa = computed(() => Math.round((lighting.value.leds.length * 60 * lighting.value.limit) / 255))
