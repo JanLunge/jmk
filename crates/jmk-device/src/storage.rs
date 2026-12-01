@@ -195,31 +195,20 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     config.letter_rows = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     config.more_wiring = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
     let combos: Vec<Combo, MAX_COMBOS> = combos;
-    let (
-        combo_options,
-        doubles,
-        indicators,
-        layers_with,
-        scan,
-        pointing,
-        key_parts,
-        power,
-        light_power,
-        indicator_levels,
-    ) = newest(bytes, combos.len(), config.layout.len())
+    let newest = newest(bytes, combos.len(), config.layout.len())
         .or_else(|| from_bluetooth_branch(bytes, combos.len()))
         .or_else(|| from_0_5_2(bytes, combos.len()))
         .or_else(|| from_0_5_0(bytes))?;
-    config.pointing = pointing;
-    config.key_parts = key_parts;
-    config.combo_options = combo_options;
-    config.doubles = doubles;
-    config.indicators = indicators;
-    config.layers_with = layers_with;
-    config.scan = scan;
-    config.power = power;
-    config.light_power = light_power;
-    config.indicator_levels = indicator_levels;
+    config.combo_options = newest.combo_options;
+    config.doubles = newest.doubles;
+    config.indicators = newest.indicators;
+    config.layers_with = newest.layers_with;
+    config.scan = newest.scan;
+    config.pointing = newest.pointing;
+    config.key_parts = newest.key_parts;
+    config.power = newest.power;
+    config.light_power = newest.light_power;
+    config.indicator_levels = newest.indicator_levels;
     config.hardware = hardware;
     config.layer_count = layer_count;
     config.profiles = profiles;
@@ -227,18 +216,21 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     Some(())
 }
 
-type Newest = (
-    Vec<ComboOptions, MAX_COMBOS>,
-    Doubles,
-    Indicators,
-    LayersWith,
-    ScanConfig,
-    PointingConfig,
-    KeyParts,
-    PowerConfig,
-    Option<Pin>,
-    Vec<u8, MAX_INDICATORS>,
-);
+/// The settings saved after the extra wiring, in the order they are saved.
+/// Whatever a save does not have keeps its default.
+#[derive(Default)]
+struct Newest {
+    combo_options: Vec<ComboOptions, MAX_COMBOS>,
+    doubles: Doubles,
+    indicators: Indicators,
+    layers_with: LayersWith,
+    scan: ScanConfig,
+    pointing: PointingConfig,
+    key_parts: KeyParts,
+    power: PowerConfig,
+    light_power: Option<Pin>,
+    indicator_levels: Vec<u8, MAX_INDICATORS>,
+}
 
 fn take<T: DeserializeOwned>(bytes: &mut &[u8]) -> Option<T> {
     let (value, rest) = postcard::take_from_bytes(bytes).ok()?;
@@ -271,38 +263,38 @@ fn power_fits(power: &PowerConfig) -> bool {
 fn newest(mut bytes: &[u8], combos: usize, keys: usize) -> Option<Newest> {
     let mut found = Newest::default();
     if !bytes.is_empty() {
-        found.0 = take(&mut bytes)?;
-        found.1 = take(&mut bytes)?;
+        found.combo_options = take(&mut bytes)?;
+        found.doubles = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.2 = take(&mut bytes)?;
+        found.indicators = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.3 = take(&mut bytes)?;
+        found.layers_with = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.4 = take(&mut bytes)?;
+        found.scan = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.5 = take(&mut bytes)?;
+        found.pointing = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.6 = take(&mut bytes)?;
+        found.key_parts = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.7 = take(&mut bytes)?;
+        found.power = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.8 = take(&mut bytes)?;
+        found.light_power = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.9 = take(&mut bytes)?;
+        found.indicator_levels = take(&mut bytes)?;
     }
-    (found.0.len() <= combos
-        && scan_fits(&found.4)
-        && pointing_fits(&found.5)
-        && parts_fit(&found.6, keys)
-        && power_fits(&found.7))
+    (found.combo_options.len() <= combos
+        && scan_fits(&found.scan)
+        && pointing_fits(&found.pointing)
+        && parts_fit(&found.key_parts, keys)
+        && power_fits(&found.power))
     .then_some(found)
 }
 
@@ -312,14 +304,18 @@ fn newest(mut bytes: &[u8], combos: usize, keys: usize) -> Option<Newest> {
 /// read as the newest form: the power settings are too short for a
 /// trackball.
 fn from_bluetooth_branch(mut bytes: &[u8], combos: usize) -> Option<Newest> {
-    let mut found = Newest::default();
-    found.0 = take(&mut bytes)?;
-    found.1 = take(&mut bytes)?;
-    found.2 = take(&mut bytes)?;
-    found.3 = take(&mut bytes)?;
-    found.4 = take(&mut bytes)?;
-    found.7 = take(&mut bytes)?;
-    (bytes.is_empty() && found.0.len() <= combos && scan_fits(&found.4) && power_fits(&found.7)).then_some(found)
+    // Fields are read in the order they are written here.
+    let found = Newest {
+        combo_options: take(&mut bytes)?,
+        doubles: take(&mut bytes)?,
+        indicators: take(&mut bytes)?,
+        layers_with: take(&mut bytes)?,
+        scan: take(&mut bytes)?,
+        power: take(&mut bytes)?,
+        ..Newest::default()
+    };
+    (bytes.is_empty() && found.combo_options.len() <= combos && scan_fits(&found.scan) && power_fits(&found.power))
+        .then_some(found)
 }
 
 /// Firmware 0.5.1 and 0.5.2, which only went onto boards used for
@@ -328,11 +324,14 @@ fn from_bluetooth_branch(mut bytes: &[u8], combos: usize) -> Option<Newest> {
 /// except with exactly one inverted key, no wait and no lines held high:
 /// that one loses the inverted key, which has to be set again.
 fn from_0_5_2(mut bytes: &[u8], combos: usize) -> Option<Newest> {
-    let mut found = Newest::default();
-    found.0 = take(&mut bytes)?;
-    found.1 = take(&mut bytes)?;
-    found.4 = take(&mut bytes)?;
-    (bytes.is_empty() && found.0.len() <= combos && scan_fits(&found.4)).then_some(found)
+    // Fields are read in the order they are written here.
+    let found = Newest {
+        combo_options: take(&mut bytes)?,
+        doubles: take(&mut bytes)?,
+        scan: take(&mut bytes)?,
+        ..Newest::default()
+    };
+    (bytes.is_empty() && found.combo_options.len() <= combos && scan_fits(&found.scan)).then_some(found)
 }
 
 /// Firmware 0.5.0, also only on boards used for development, wrote the scan
@@ -341,19 +340,11 @@ fn from_0_5_2(mut bytes: &[u8], combos: usize) -> Option<Newest> {
 /// board that has a combo: that one loses the inverted key too.
 fn from_0_5_0(mut bytes: &[u8]) -> Option<Newest> {
     let scan: ScanConfig = take(&mut bytes)?;
-    (bytes.is_empty() && scan_fits(&scan)).then(|| {
-        (
-            Vec::new(),
-            Vec::new(),
-            Indicators::default(),
-            LayersWith::default(),
-            scan,
-            PointingConfig::NONE,
-            Vec::new(),
-            PowerConfig::DEFAULT,
-            None,
-            Vec::new(),
-        )
+    (bytes.is_empty() && scan_fits(&scan)).then(|| Newest {
+        scan,
+        pointing: PointingConfig::NONE,
+        power: PowerConfig::DEFAULT,
+        ..Newest::default()
     })
 }
 
