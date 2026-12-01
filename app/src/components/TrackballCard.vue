@@ -26,8 +26,7 @@ const config = computed(() => status.value?.pointer)
 const sensor = computed(() => (config.value ? sensorOf(config.value) : null))
 /** Pins the sensor can go on: those nothing else uses, and its own. */
 const pins = computed(() => {
-  const used = pinsInUse(props.session)
-  Object.values(sensor.value ?? {}).forEach((pin) => used.delete(pin))
+  const used = pinsInUse(props.session, Object.values(sensor.value ?? {}))
   return wirablePins(board.value, info.usable_pins).filter((pin) => !used.has(pin))
 })
 

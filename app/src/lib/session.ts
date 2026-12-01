@@ -280,8 +280,9 @@ export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undef
  * Pins this board already uses, as the keyboard checks them: reserved pins,
  * keys, knobs, the cable, the lights and their power switch, the plain light, the battery and the
  * trackballs and trackpads. A new part goes on a pin outside this set.
+ * `except` are the pins of the part being chosen for, which it may keep.
  */
-export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointers' | 'lightPower'>): Set<Pin> {
+export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointers' | 'lightPower'>, except: (Pin | null)[] = []): Set<Pin> {
   const { hardware, lighting, indicators, power, pointers, lightPower } = session
   const used = new Set<Pin>(hardware.reserved_pins)
   wiringParts(hardware).flatMap(partPins).forEach((pin) => used.add(pin))
@@ -297,6 +298,7 @@ export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indi
     if (enable_low !== null) used.add(enable_low)
   }
   pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => used.add(pin))
+  except.forEach((pin) => pin !== null && used.delete(pin))
   return used
 }
 

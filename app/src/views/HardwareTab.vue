@@ -14,9 +14,9 @@ import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
 import { SCAN_PROTOCOL } from '../lib/client'
-import { switchCount, wiringParts } from '../lib/definition'
+import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, canSetPointers, hasWirelessKeys, linkPins, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canSetPointers, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -69,9 +69,10 @@ const divider = computed(() => (typeof power.value.battery === 'object' ? power.
 const XIAO_BATTERY: Battery = { Divider: { pin: 31, ratio_permille: 2961, enable_low: 14 } }
 const SLEEP_CHOICES = [5, 10, 15, 30, 60, 0]
 const sleepLabel = (minutes: number) => (minutes ? `after ${minutes} minutes without a key` : 'never')
-const pinsInUse = computed(() => new Set(roles.value.keys()))
-const analogChoices = computed(() => ANALOG_PINS.filter((pin) => info.usable_pins & (1 << pin) && !pinsInUse.value.has(pin)))
-const enableChoices = computed(() => [...Array(48).keys()].filter((pin) => info.usable_pins / 2 ** pin >= 1 && Math.floor(info.usable_pins / 2 ** pin) % 2 === 1 && !pinsInUse.value.has(pin)))
+// The divider's own pins are in use too; the pickers add them back.
+const taken = computed(() => pinsInUse(props.session))
+const analogChoices = computed(() => ANALOG_PINS.filter((pin) => info.usable_pins & (1 << pin) && !taken.value.has(pin)))
+const enableChoices = computed(() => [...Array(48).keys()].filter((pin) => info.usable_pins / 2 ** pin >= 1 && Math.floor(info.usable_pins / 2 ** pin) % 2 === 1 && !taken.value.has(pin)))
 
 const changePower = (battery: Battery, sleep_after_min = power.value.sleep_after_min) =>
   attempt(() => setPower(props.session, { battery, sleep_after_min }))
@@ -157,13 +158,8 @@ let collector: KeyCollector | undefined
 
 /** Pins a key could be wired to: everything free for wiring, including the pins already in use for keys. */
 const probePins = computed(() => {
-  const { reserved_pins, encoders } = hardware.value
-  const link = linkPins(hardware.value)
-  const taken = new Set<Pin>([...reserved_pins, ...encoders.flatMap((e) => [e.a, e.b])])
-  if (link) [link.tx, link.rx].forEach((pin) => taken.add(pin))
-  const light = props.session.lighting.pin
-  if (light !== null) taken.add(light)
-  return wirablePins(board.value, info.usable_pins).filter((pin) => !taken.has(pin))
+  const others = pinsInUse(props.session, wiringParts(hardware.value).flatMap(partPins))
+  return wirablePins(board.value, info.usable_pins).filter((pin) => !others.has(pin))
 })
 
 async function startAdding() {

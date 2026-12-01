@@ -5,7 +5,6 @@ import HalfSwitch from '../components/HalfSwitch.vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import { useIndicators } from '../composables/useIndicators'
 import { useLightPlacing } from '../composables/useLightPlacing'
-import { partPins, wiringParts } from '../lib/definition'
 import { attempt, toast, type HalfChoice } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { legend } from '../lib/keycodes'
@@ -14,7 +13,7 @@ import { bounds } from '../lib/layout'
 import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
 import type { Effect, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
 import { LIMITS, PLAIN_LIGHT, UNDERGLOW } from '../lib/protocol'
-import { linkPins, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
+import { pinsInUse, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
 
 // `session` is the half whose lights are shown. For a split with both halves
 // open, `halves` offers the choice and `main` is the half this editor is for.
@@ -48,14 +47,9 @@ const board = computed(() => findBoard(props.session.meta.controller, props.sess
 const half = computed(() => role(props.session) !== 'single' && sharesLights(props.session))
 
 // --- The chain ---------------------------------------------------------------
-/** Pins nothing else uses. */
+/** Pins nothing else uses, and the chain's own. */
 const freePins = computed(() => {
-  const { reserved_pins, encoders } = props.session.hardware
-  const taken = new Set<Pin>([...reserved_pins, ...encoders.flatMap((e) => [e.a, e.b]), ...wiringParts(props.session.hardware).flatMap(partPins)])
-  const link = linkPins(props.session.hardware)
-  if (link) [link.tx, link.rx].forEach((pin) => taken.add(pin))
-  if (indicators.value.pin !== null) taken.add(indicators.value.pin)
-  if (props.session.lightPower !== null) taken.add(props.session.lightPower)
+  const taken = pinsInUse(props.session, [props.session.lighting.pin])
   return wirablePins(board.value, props.session.info.usable_pins).filter((pin) => !taken.has(pin))
 })
 /** Pins free for the switch of the chain's power: not the data pin. */
