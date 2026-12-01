@@ -73,7 +73,7 @@ impl<F: NorFlash> Storage<F> {
         if self.read_slot(slot).is_none() {
             return false;
         }
-        let len = u32::from_le_bytes(self.buf[8..12].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(bytes(&self.buf[..], 8)) as usize;
         let loaded = decode(&self.buf[HEADER..HEADER + len], config).is_some();
         if !loaded {
             // A save from an incompatible version may have been half applied.
@@ -116,7 +116,7 @@ impl<F: NorFlash> Storage<F> {
     fn read_slot(&mut self, slot: u32) -> Option<u32> {
         let start = self.base + slot * SLOT_SIZE;
         self.flash.read(start, &mut self.buf[..HEADER]).ok()?;
-        let word = |i: usize| u32::from_le_bytes(self.buf[i..i + 4].try_into().unwrap());
+        let word = |i: usize| u32::from_le_bytes(bytes(&self.buf[..], i));
         let (magic, seq, len, crc) = (word(0), word(4), word(8) as usize, word(12));
         if magic != MAGIC || len > self.buf.len() - HEADER {
             return None;
@@ -346,6 +346,12 @@ fn from_0_5_0(mut bytes: &[u8]) -> Option<Newest> {
         power: PowerConfig::DEFAULT,
         ..Newest::default()
     })
+}
+
+/// The `N` bytes of `from` that start at `at`. The places are fixed, so the
+/// slice is always long enough.
+fn bytes<const N: usize>(from: &[u8], at: usize) -> [u8; N] {
+    core::array::from_fn(|i| from[at + i])
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

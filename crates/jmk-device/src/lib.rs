@@ -4,6 +4,9 @@
 //! A port supplies a [`Pins`] implementation, a flash driver and transports;
 //! everything here also runs on a PC against simulated hardware.
 #![cfg_attr(not(test), no_std)]
+// A panic stops the keys until the watchdog restarts the chip, so code that
+// runs on a keyboard has no unwrap or expect; tests may.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod config;
 mod cursor;

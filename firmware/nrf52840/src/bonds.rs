@@ -78,7 +78,7 @@ impl<'a> Bonds<'a> {
             if flash.read(BONDS_OFFSET + page * PAGE_SIZE, &mut table).is_err() {
                 continue;
             }
-            let word = |i: usize| u32::from_le_bytes(table[i..i + 4].try_into().unwrap());
+            let word = |i: usize| u32::from_le_bytes(bytes(&table, i));
             let (magic, seq, crc) = (word(0), word(4), word(8));
             let valid = match magic {
                 MAGIC => crc == crc32(&table[CHECKED..]),
@@ -95,7 +95,7 @@ impl<'a> Bonds<'a> {
         let Some((page, seq, table)) = newest else {
             return Self { flash, slots, active: 0, current: None };
         };
-        let slot = |at: usize| decode(table[at..at + SLOT].try_into().unwrap());
+        let slot = |at: usize| decode(&bytes(&table, at));
         let mut active = 0;
         if table[0..4] == OLD_MAGIC.to_le_bytes() {
             // Behind a table without the other half the flash is erased,
@@ -212,18 +212,24 @@ fn decode(slot: &[u8; SLOT]) -> Option<BondInformation> {
     if slot[0] != 1 {
         return None;
     }
-    let addr = Address::new(AddrKind::new(slot[1]), BdAddr::new(slot[2..8].try_into().unwrap()));
+    let addr = Address::new(AddrKind::new(slot[1]), BdAddr::new(bytes(slot, 2)));
     let irk = match slot[8] {
         0 => None,
-        _ => Some(IdentityResolvingKey::from_le_bytes(slot[12..28].try_into().unwrap())?),
+        _ => Some(IdentityResolvingKey::from_le_bytes(bytes(slot, 12))?),
     };
     let security_level = match slot[9] {
         1 => SecurityLevel::Encrypted,
         2 => SecurityLevel::EncryptedAuthenticated,
         _ => return None,
     };
-    let ltk = LongTermKey::from_le_bytes(slot[28..44].try_into().unwrap());
+    let ltk = LongTermKey::from_le_bytes(bytes(slot, 28));
     Some(BondInformation::new(Identity { addr, irk }, ltk, security_level, true))
+}
+
+/// The `N` bytes of `from` that start at `at`. The places are fixed, so the
+/// slice is always long enough.
+fn bytes<const N: usize>(from: &[u8], at: usize) -> [u8; N] {
+    core::array::from_fn(|i| from[at + i])
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

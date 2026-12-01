@@ -8,6 +8,9 @@
 //! README.md lists what has been checked on hardware and what has not.
 #![no_std]
 #![no_main]
+// A panic stops the keys until the watchdog restarts the chip: no unwrap or
+// expect.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod battery;
 mod ble;
@@ -196,7 +199,8 @@ async fn main(_spawner: Spawner) {
             lfclk::config(),
             SESSION.init(SessionMem::new()),
         )
-        .unwrap(),
+        // Halting is what the comment above asks for.
+        .unwrap_or_else(|_| panic!("the radio scheduler did not start")),
     );
     #[cfg(feature = "bringup")]
     bringup::reached(9);
