@@ -41,7 +41,7 @@ pub const BONDS_OFFSET: u32 = CONFIG_OFFSET + STORAGE_SIZE;
 pub const BONDS_SIZE: u32 = 2 * PAGE;
 const BOOTLOADER: u32 = 0x000F_4000;
 
-const _: () = assert!(BONDS_OFFSET + BONDS_SIZE == BOOTLOADER && BONDS_OFFSET % PAGE == 0);
+const _: () = assert!(BONDS_OFFSET + BONDS_SIZE == BOOTLOADER && BONDS_OFFSET.is_multiple_of(PAGE));
 
 pub struct Flash(RefCell<nrf_mpsl::Flash<'static>>);
 

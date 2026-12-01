@@ -190,11 +190,11 @@ struct HidService {
 
 /// The cable's two directions. The bytes are a stream: where one packet
 /// ends means nothing.
-#[gatt_service(uuid = Uuid::new_long(LINK_SERVICE))]
+#[gatt_service(uuid = LINK_SERVICE)]
 struct LinkService {
-    #[characteristic(uuid = Uuid::new_long(LINK_TO_OTHER), write_without_response, permissions(encrypted))]
+    #[characteristic(uuid = LINK_TO_OTHER, write_without_response, permissions(encrypted))]
     to_other: Vec<u8, LINK_CHUNK>,
-    #[characteristic(uuid = Uuid::new_long(LINK_TO_MAIN), notify, permissions(encrypted))]
+    #[characteristic(uuid = LINK_TO_MAIN, notify, permissions(encrypted))]
     to_main: Vec<u8, LINK_CHUNK>,
 }
 

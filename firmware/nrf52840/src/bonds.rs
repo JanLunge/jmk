@@ -58,7 +58,7 @@ const OLD_TABLE: usize = OLD_HEADER + 2 * SLOT;
 /// A table written before the other half had a slot ends here.
 const OLD_HOSTS_ONLY: usize = OLD_HEADER + SLOT;
 
-const _: () = assert!(TABLE <= PAGE_SIZE as usize && TABLE % 4 == 0 && OLD_TABLE <= TABLE);
+const _: () = assert!(TABLE <= PAGE_SIZE as usize && TABLE.is_multiple_of(4) && OLD_TABLE <= TABLE);
 
 pub struct Bonds<'a> {
     flash: &'a Flash,
@@ -169,9 +169,9 @@ impl<'a> Bonds<'a> {
             None => (0, 1),
         };
         let mut table = [0u8; TABLE];
-        for (bond, slot) in self.slots.iter().zip(table[HEADER..].chunks_exact_mut(SLOT)) {
+        for (bond, slot) in self.slots.iter().zip(table[HEADER..].as_chunks_mut::<SLOT>().0) {
             if let Some(bond) = bond {
-                encode(bond, slot.try_into().unwrap());
+                encode(bond, slot);
             }
         }
         table[12] = self.active as u8;

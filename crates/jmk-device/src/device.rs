@@ -808,7 +808,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             }
             Request::GetMoreWiring => Ok(Response::MoreWiring(self.config.more_wiring.clone())),
             Request::SetMoreWiring(more) => {
-                if more.iter().any(|part| *part == MatrixConfig::None) {
+                if more.contains(&MatrixConfig::None) {
                     return Err(Error::OutOfRange);
                 }
                 validate(

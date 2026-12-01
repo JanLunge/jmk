@@ -103,11 +103,13 @@ async fn main(_spawner: Spawner) {
         &link_queues,
         &config_queues,
         &wiring,
-        || watchdog.feed(WATCHDOG_TIMEOUT),
-        jmk_embassy::usb::listening,
-        reboot,
-        // Powered over USB: no reason to switch off.
-        None,
+        jmk_embassy::run::Chip {
+            feed_watchdog: || watchdog.feed(WATCHDOG_TIMEOUT),
+            host: jmk_embassy::usb::listening,
+            reboot,
+            // Powered over USB: no reason to switch off.
+            sleep: None,
+        },
     );
     let usb = Usb::new(Driver::new(p.USB, Irqs));
     let cable = link::run(&wiring, &link_queues, p.PIO1);

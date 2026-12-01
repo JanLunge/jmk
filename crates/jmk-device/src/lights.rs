@@ -283,7 +283,7 @@ fn is_on(shows: Shows, (layers, locks): (u8, u8), layer_colors: &[u8]) -> bool {
 /// colours: a layer's own, or one by its place; the base has none unless it
 /// was given one.
 fn top_layer_color(layers: u8, layer_colors: &[u8]) -> Option<(u8, u8)> {
-    let top = 7usize.checked_sub(layers.leading_zeros() as usize).unwrap_or(0);
+    let top = 7usize.saturating_sub(layers.leading_zeros() as usize);
     let chosen = layer_colors.get(top).copied().unwrap_or(0) as usize;
     let number = match chosen {
         1..=10 => chosen,

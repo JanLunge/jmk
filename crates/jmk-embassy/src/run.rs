@@ -49,15 +49,23 @@ pub struct Sleep {
     pub enter: fn(&WakePlan) -> !,
 }
 
+/// What differs from chip to chip around the main loop.
+pub struct Chip<W: FnMut(), H: Fn() -> bool> {
+    /// Called on every pass, so a watchdog started by the port resets the
+    /// chip if the loop stops and a hang never needs a hand on the board.
+    /// Saving to flash blocks one pass for a few hundred milliseconds; the
+    /// timeout must allow for that.
+    pub feed_watchdog: W,
+    /// Whether a computer is listening right now; of two connected halves
+    /// the one with a computer types.
+    pub host: H,
+    /// Restart; true for the bootloader.
+    pub reboot: fn(bool) -> !,
+    /// With this the chip switches off when idle.
+    pub sleep: Option<Sleep>,
+}
+
 /// Run the keyboard forever.
-///
-/// `feed_watchdog` is called on every pass, so a watchdog started by the
-/// port resets the chip if the loop stops and a hang never needs a hand on
-/// the board. Saving to flash blocks one pass for a few hundred
-/// milliseconds; the timeout must allow for that. `reboot` gets true for the
-/// bootloader. `host` says whether a computer is listening right now; of two
-/// connected halves the one with a computer types. With `sleep` the chip
-/// switches off when idle.
 ///
 /// The port's tasks for the cable and the lights must run next to this one
 /// in the same `join`, and follow `wiring` as described there.
@@ -67,11 +75,9 @@ pub async fn run<P: Pins, F: NorFlash>(
     mut link: impl Link,
     config: &ConfigQueues,
     wiring: &Wiring,
-    mut feed_watchdog: impl FnMut(),
-    host: impl Fn() -> bool,
-    reboot: fn(bool) -> !,
-    sleep: Option<Sleep>,
+    chip: Chip<impl FnMut(), impl Fn() -> bool>,
 ) -> ! {
+    let Chip { mut feed_watchdog, host, reboot, sleep } = chip;
     let send = |message: &DeviceMessage| {
         // If the configurator is not reading, messages are dropped and it
         // has to ask again.
