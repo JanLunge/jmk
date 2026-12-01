@@ -2,10 +2,28 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
-use jmk_device::{Link, Pins, Pull};
-use jmk_proto::{Battery, BatteryLevel, LinkConfig, Pin};
-use serde::{Deserialize, Serialize};
+use embedded_storage::nor_flash::{
+    ErrorType,
+    NorFlash,
+    NorFlashError,
+    NorFlashErrorKind,
+    ReadNorFlash,
+};
+use jmk_device::{
+    Link,
+    Pins,
+    Pull,
+};
+use jmk_proto::{
+    Battery,
+    BatteryLevel,
+    LinkConfig,
+    Pin,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// Something soldered between pins. Each wire is a switch that can be
 /// closed or open.
@@ -15,12 +33,18 @@ pub enum Wire {
     Supply(Pin),
     Plain(Pin, Pin),
     /// Conducts from anode to cathode.
-    Diode { anode: Pin, cathode: Pin },
+    Diode {
+        anode: Pin,
+        cathode: Pin,
+    },
     /// A light-beam key like the Svalboard's: its sensor is powered through
     /// a transistor that is on unless `power` is driven high (a pull-up is
     /// too weak to switch it off), and while powered a comparator drives
     /// `out` low when the key is closed and high when it is open.
-    Sensor { power: Pin, out: Pin },
+    Sensor {
+        power: Pin,
+        out: Pin,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -171,10 +195,12 @@ impl Pins for SimPins {
         }
         // Comparators of powered sensors drive their output either way.
         let powered = |power: Pin| state.modes[power as usize] != PinMode::High;
-        let sensors = || state.switches.iter().filter_map(|(w, closed)| match w {
-            Wire::Sensor { power, out } if *out == pin && powered(*power) => Some(*closed),
-            _ => None,
-        });
+        let sensors = || {
+            state.switches.iter().filter_map(|(w, closed)| match w {
+                Wire::Sensor { power, out } if *out == pin && powered(*power) => Some(*closed),
+                _ => None,
+            })
+        };
         if sensors().any(|closed| closed) {
             return false;
         }

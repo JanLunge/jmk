@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
-use std::{env, fs};
+use std::{
+    env,
+    fs,
+};
 
 const PAGE: u32 = 256;
 
@@ -61,7 +64,8 @@ fn pages(elf: &[u8]) -> Option<BTreeMap<u32, [u8; PAGE as usize]>> {
     let mut pages = BTreeMap::new();
     for header in (0..entries).map(|i| table + i * entry_size) {
         const PT_LOAD: u32 = 1;
-        let (kind, offset, address, size) = (u32_at(header)?, u32_at(header + 4)?, u32_at(header + 12)?, u32_at(header + 16)?);
+        let (kind, offset, address, size) =
+            (u32_at(header)?, u32_at(header + 4)?, u32_at(header + 12)?, u32_at(header + 16)?);
         if kind != PT_LOAD {
             continue;
         }
@@ -78,7 +82,8 @@ fn uf2(pages: &BTreeMap<u32, [u8; PAGE as usize]>, family: u32) -> Vec<u8> {
     const FAMILY_ID_PRESENT: u32 = 0x2000;
     let mut out = Vec::with_capacity(pages.len() * 512);
     for (number, (address, data)) in pages.iter().enumerate() {
-        let header = [0x0A32_4655, 0x9E5D_5157, FAMILY_ID_PRESENT, *address, PAGE, number as u32, pages.len() as u32, family];
+        let header =
+            [0x0A32_4655, 0x9E5D_5157, FAMILY_ID_PRESENT, *address, PAGE, number as u32, pages.len() as u32, family];
         out.extend(header.iter().flat_map(|word| word.to_le_bytes()));
         out.extend_from_slice(data);
         out.resize(out.len() + 476 - data.len(), 0);

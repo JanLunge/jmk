@@ -1,6 +1,22 @@
-use jmk_core::keycode::{self as kc, mods};
+use jmk_core::keycode::{
+    self as kc,
+    mods,
+};
 use jmk_core::{
-    Action, Basic, Combo, ComboOptions, Direction, Engine, HoldTapFlavor, HoldTapProfile, KeyboardReport, Keymap, MacroStep, MouseKeys, MouseReport, Output,
+    Action,
+    Basic,
+    Combo,
+    ComboOptions,
+    Direction,
+    Engine,
+    HoldTapFlavor,
+    HoldTapProfile,
+    KeyboardReport,
+    Keymap,
+    MacroStep,
+    MouseKeys,
+    MouseReport,
+    Output,
     Wireless,
 };
 
@@ -65,7 +81,14 @@ struct Rig {
 
 impl Rig {
     fn new(layers: Vec<Vec<Action>>) -> Self {
-        let map = Map { layers, profile: HoldTapProfile::default(), combos: vec![], combo_options: vec![], macros: vec![], layers_with: vec![] };
+        let map = Map {
+            layers,
+            profile: HoldTapProfile::default(),
+            combos: vec![],
+            combo_options: vec![],
+            macros: vec![],
+            layers_with: vec![],
+        };
         Rig { map, engine: Engine::new(), log: Log::default() }
     }
     fn flavor(mut self, flavor: HoldTapFlavor) -> Self {
@@ -309,7 +332,11 @@ fn consumer_and_custom_actions() {
 
 #[test]
 fn wireless_actions_fire_once_on_press() {
-    let tap_profile = Action::HoldTap { hold: Basic::Wireless(Wireless::ForgetProfile), tap: Basic::Wireless(Wireless::Profile(2)), profile: 0 };
+    let tap_profile = Action::HoldTap {
+        hold: Basic::Wireless(Wireless::ForgetProfile),
+        tap: Basic::Wireless(Wireless::Profile(2)),
+        profile: 0,
+    };
     let mut rig = Rig::new(vec![vec![basic(Basic::Wireless(Wireless::NextProfile)), tap_profile]]);
     rig.press(0, 0);
     rig.release(0, 1);
@@ -634,7 +661,10 @@ fn mouse_keys_are_held_state_not_reports() {
 #[test]
 fn mouse_button_as_hold_and_on_a_layer() {
     let mut rig = Rig::new(vec![
-        vec![Action::HoldTap { hold: Basic::MouseButtons(1), tap: Basic::Key(kc::A), profile: 0 }, basic(Basic::MomentaryLayer(1))],
+        vec![
+            Action::HoldTap { hold: Basic::MouseButtons(1), tap: Basic::Key(kc::A), profile: 0 },
+            basic(Basic::MomentaryLayer(1)),
+        ],
         vec![basic(Basic::MouseButtons(4)), Action::Transparent],
     ]);
     rig.press(0, 0);

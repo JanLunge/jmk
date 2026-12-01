@@ -1,20 +1,53 @@
 //! Talks to a JMK keyboard over its configuration channel.
 //! Linux only for now: it uses the kernel's hidraw device files directly.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::fs::{
+    self,
+    File,
+    OpenOptions,
+};
+use std::io::{
+    Read,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
-use std::{env, thread};
+use std::sync::mpsc::{
+    self,
+    Receiver,
+    RecvTimeoutError,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
+use std::{
+    env,
+    thread,
+};
 
 use jmk_core::Action;
-use jmk_proto::frame::{self, Assembler, REPORT_SIZE};
-use jmk_proto::{DeviceMessage, DiodeDirection, Event, HardwareConfig, Info, MatrixConfig, Pin, Request, Response};
-
+use jmk_proto::frame::{
+    self,
+    Assembler,
+    REPORT_SIZE,
+};
 /// The protocol's fixed-capacity vector.
 use jmk_proto::Vec as PinVec;
+use jmk_proto::{
+    DeviceMessage,
+    DiodeDirection,
+    Event,
+    HardwareConfig,
+    Info,
+    MatrixConfig,
+    Pin,
+    Request,
+    Response,
+};
 
 const USAGE: &str = "\
 usage: jmk [--device <chip id>] <command>
@@ -216,7 +249,8 @@ struct Keyboard {
 
 impl Keyboard {
     fn open(path: &Path) -> Result<Self> {
-        let device = OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let device =
+            OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut reader = device.try_clone().map_err(|e| e.to_string())?;
         let (sender, messages) = mpsc::channel();
         thread::spawn(move || {
@@ -378,7 +412,9 @@ fn select(device: Option<&str>) -> Result<Found> {
     match device {
         Some(id) => found
             .into_iter()
-            .find(|keyboard| Keyboard::open(&keyboard.hidraw).and_then(|mut k| k.info()).is_ok_and(|info| chip_id(&info) == id))
+            .find(|keyboard| {
+                Keyboard::open(&keyboard.hidraw).and_then(|mut k| k.info()).is_ok_and(|info| chip_id(&info) == id)
+            })
             .ok_or_else(|| format!("no keyboard with chip id {id} (see `jmk devices`)")),
         None if found.len() == 1 => Ok(found.remove(0)),
         None if found.is_empty() => Err("no JMK keyboard found (or no permission for its hidraw device)".into()),

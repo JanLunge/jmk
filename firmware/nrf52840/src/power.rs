@@ -7,7 +7,13 @@
 //! themselves. The press that wakes the keyboard is not typed.
 
 use embassy_nrf::pac;
-use embassy_nrf::pac::gpio::vals::{Dir, Drive, Input, Pull, Sense};
+use embassy_nrf::pac::gpio::vals::{
+    Dir,
+    Drive,
+    Input,
+    Pull,
+    Sense,
+};
 use jmk_core::Millis;
 use jmk_device::WakePlan;
 use jmk_proto::Pin;

@@ -6,7 +6,13 @@
 //! millisecond. Trackballs add their movement through [`Cursor::point`] and
 //! [`Cursor::scroll`] in between.
 
-use jmk_core::{Direction, Millis, MouseKeys, MouseReport, Output};
+use jmk_core::{
+    Direction,
+    Millis,
+    MouseKeys,
+    MouseReport,
+    Output,
+};
 
 /// Time between two steps of a moving cursor.
 const MOVE_INTERVAL_MS: Millis = 10;
@@ -157,7 +163,8 @@ impl Cursor {
         let mut report = MouseReport { buttons: keys.buttons, ..MouseReport::default() };
         if core::mem::take(&mut self.scrolled) {
             self.scrolled_at = now;
-        } else if now.saturating_sub(self.scrolled_at) >= UNLOCK_MS && (self.axis.is_some() || self.undecided != (0, 0)) {
+        } else if now.saturating_sub(self.scrolled_at) >= UNLOCK_MS && (self.axis.is_some() || self.undecided != (0, 0))
+        {
             // The ball came to rest: the next roll picks its axis anew.
             self.axis = None;
             self.undecided = (0, 0);

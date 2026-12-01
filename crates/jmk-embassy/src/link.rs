@@ -5,7 +5,10 @@
 use embassy_futures::join::join;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::pipe::Pipe;
-use embedded_io_async::{Read, Write};
+use embedded_io_async::{
+    Read,
+    Write,
+};
 use jmk_device::Link;
 
 pub const BAUD: u32 = 115_200;

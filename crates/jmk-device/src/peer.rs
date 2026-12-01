@@ -18,7 +18,11 @@ use heapless::Vec;
 use jmk_core::Millis;
 use jmk_proto::MAX_PEER_MESSAGE;
 
-use crate::link::{Link, Split, CHUNK};
+use crate::link::{
+    Link,
+    Split,
+    CHUNK,
+};
 
 /// Bytes of a message in one part.
 pub(crate) const PART: usize = CHUNK;
@@ -190,7 +194,11 @@ impl Peer {
             };
         }
         if part.id == 0 {
-            return if part.count == 1 { Taken::Message(part.data[..part.len as usize].iter().copied().collect()) } else { Taken::Nothing };
+            return if part.count == 1 {
+                Taken::Message(part.data[..part.len as usize].iter().copied().collect())
+            } else {
+                Taken::Nothing
+            };
         }
         let Some(asking) = &mut self.asking else { return Taken::Nothing };
         if asking.out.id != part.id {

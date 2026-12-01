@@ -18,9 +18,15 @@
 //! Frame: 0x4A, length, type, payload, CRC-8 over length, type and payload.
 
 use jmk_core::Millis;
-use jmk_proto::{BatteryLevel, MAX_KEYS};
+use jmk_proto::{
+    BatteryLevel,
+    MAX_KEYS,
+};
 
-use crate::peer::{Part, PART};
+use crate::peer::{
+    Part,
+    PART,
+};
 use crate::sync::Side;
 
 /// A byte pipe to the other half. Both calls return at once.
@@ -89,11 +95,21 @@ pub(crate) struct Chunk {
 pub(crate) enum Message {
     /// Whether a computer listens to the sender, its number of positions and
     /// one bit per position, set if pressed.
-    State { host: bool, positions: u8, pressed: [u8; BITMAP] },
+    State {
+        host: bool,
+        positions: u8,
+        pressed: [u8; BITMAP],
+    },
     Tap(u8),
-    About { uid: [u8; 8], side: Side },
+    About {
+        uid: [u8; 8],
+        side: Side,
+    },
     /// Send me the keymap with this digest from this offset on.
-    Fetch { digest: u32, offset: u16 },
+    Fetch {
+        digest: u32,
+        offset: u16,
+    },
     Chunk(Chunk),
     /// The sender's time in milliseconds, its active layers and lock keys.
     Clock(u32, (u8, u8)),
@@ -192,9 +208,10 @@ impl Parser {
                 };
                 Some(Message::About { uid, side })
             }
-            (TYPE_FETCH, [a, b, c, d, lo, hi]) => {
-                Some(Message::Fetch { digest: u32::from_le_bytes([*a, *b, *c, *d]), offset: u16::from_le_bytes([*lo, *hi]) })
-            }
+            (TYPE_FETCH, [a, b, c, d, lo, hi]) => Some(Message::Fetch {
+                digest: u32::from_le_bytes([*a, *b, *c, *d]),
+                offset: u16::from_le_bytes([*lo, *hi]),
+            }),
             (TYPE_CHUNK, [o0, o1, t0, t1, bytes @ ..]) if bytes.len() <= CHUNK => {
                 let mut data = [0; CHUNK];
                 data[..bytes.len()].copy_from_slice(bytes);

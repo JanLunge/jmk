@@ -2,7 +2,11 @@
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::channel::Channel;
-use jmk_core::{KeyboardReport, MouseReport, Output};
+use jmk_core::{
+    KeyboardReport,
+    MouseReport,
+    Output,
+};
 use jmk_proto::frame::REPORT_SIZE;
 
 pub type KeyboardQueue = Channel<NoopRawMutex, [u8; 8], 32>;

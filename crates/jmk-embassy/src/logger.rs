@@ -14,7 +14,11 @@ use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use heapless::Deque;
-use jmk_proto::{LogLevel, String, MAX_LOG_TEXT};
+use jmk_proto::{
+    LogLevel,
+    String,
+    MAX_LOG_TEXT,
+};
 
 /// Messages kept; each takes about `MAX_LOG_TEXT` bytes of RAM.
 const KEPT: usize = 32;

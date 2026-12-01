@@ -7,14 +7,30 @@
 use core::cell::RefCell;
 use core::future::Future;
 use core::pin::pin;
-use core::sync::atomic::{AtomicBool, Ordering};
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use core::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
+use core::task::{
+    Context,
+    Poll,
+    RawWaker,
+    RawWakerVTable,
+    Waker,
+};
 
 use embassy_nrf::peripherals::NVMC;
 use embassy_nrf::Peri;
-use embedded_storage::nor_flash::{ErrorType, NorFlash, ReadNorFlash};
+use embedded_storage::nor_flash::{
+    ErrorType,
+    NorFlash,
+    ReadNorFlash,
+};
 use jmk_device::STORAGE_SIZE;
-use nrf_mpsl::{FlashError, MultiprotocolServiceLayer};
+use nrf_mpsl::{
+    FlashError,
+    MultiprotocolServiceLayer,
+};
 
 const PAGE: u32 = 4096;
 /// Where the firmware image ends; must match FLASH in memory.in.x. The

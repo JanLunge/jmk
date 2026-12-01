@@ -8,9 +8,17 @@
 //! that probing many pins cannot hold up the rest of the firmware.
 
 use heapless::Vec;
-use jmk_proto::{Contact, Pin, MAX_CONTACTS, MAX_PROBE_PINS};
+use jmk_proto::{
+    Contact,
+    Pin,
+    MAX_CONTACTS,
+    MAX_PROBE_PINS,
+};
 
-use crate::pins::{Pins, Pull};
+use crate::pins::{
+    Pins,
+    Pull,
+};
 
 pub(crate) struct Prober {
     candidates: Vec<Pin, MAX_PROBE_PINS>,

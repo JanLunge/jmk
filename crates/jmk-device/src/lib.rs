@@ -19,8 +19,17 @@ mod storage;
 mod sync;
 
 pub use config::Config;
-pub use device::{Board, Device};
+pub use device::{
+    Board,
+    Device,
+};
 pub use link::Link;
-pub use pins::{Pins, Pull};
+pub use pins::{
+    Pins,
+    Pull,
+};
 pub use scan::WakePlan;
-pub use storage::{Storage, STORAGE_SIZE};
+pub use storage::{
+    Storage,
+    STORAGE_SIZE,
+};

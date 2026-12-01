@@ -4,7 +4,8 @@
 //! message, bits 0..=5 the number of payload bytes that follow.
 
 use heapless::Vec;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::MAX_MESSAGE;
 
@@ -63,7 +64,11 @@ impl Assembler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HardwareConfig, MatrixConfig, Request};
+    use crate::{
+        HardwareConfig,
+        MatrixConfig,
+        Request,
+    };
 
     fn round_trip(request: &Request) -> (Request, usize) {
         let mut assembler = Assembler::new();
@@ -100,7 +105,10 @@ mod tests {
     /// the end, so the ones already saved keep meaning what they meant.
     #[test]
     fn saved_actions_keep_their_place() {
-        use jmk_core::{Basic, Direction};
+        use jmk_core::{
+            Basic,
+            Direction,
+        };
         let mut buf = [0u8; 8];
         let mut bytes = |basic: Basic| postcard::to_slice(&basic, &mut buf).unwrap().to_vec();
         assert_eq!(bytes(Basic::Custom(1)), [10, 1]);

@@ -1,4 +1,9 @@
-use jmk_proto::{Battery, BatteryLevel, LinkConfig, Pin};
+use jmk_proto::{
+    Battery,
+    BatteryLevel,
+    LinkConfig,
+    Pin,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pull {

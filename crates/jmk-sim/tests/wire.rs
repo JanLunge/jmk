@@ -19,12 +19,52 @@
 //! The diff of `wire.txt` should then show added words at line ends and new
 //! lines, nothing else.
 
-use jmk_core::{Action, Basic, Combo, ComboOptions, HoldTapFlavor, HoldTapProfile, MacroStep, Wireless};
-use jmk_proto::{
-    Battery, ColorOrder, Contact, DeviceMessage, FoundSensor, DiodeDirection, Effect, EncoderConfig, Error, Event, HardwareConfig, Info, KeyGeometry, KeyPart, Led,
-    LightZone, LightingConfig, LinkConfig, MatrixConfig, Mcu, Meta, PowerConfig, Request, Response, SplitConfig, SplitStatus, SplitSync,
+use jmk_core::{
+    Action,
+    Basic,
+    Combo,
+    ComboOptions,
+    HoldTapFlavor,
+    HoldTapProfile,
+    MacroStep,
+    Wireless,
 };
-use serde::de::{value::Error as Noted, Deserialize, Deserializer, Error as _, Visitor};
+use jmk_proto::{
+    Battery,
+    ColorOrder,
+    Contact,
+    DeviceMessage,
+    DiodeDirection,
+    Effect,
+    EncoderConfig,
+    Error,
+    Event,
+    FoundSensor,
+    HardwareConfig,
+    Info,
+    KeyGeometry,
+    KeyPart,
+    Led,
+    LightZone,
+    LightingConfig,
+    LinkConfig,
+    MatrixConfig,
+    Mcu,
+    Meta,
+    PowerConfig,
+    Request,
+    Response,
+    SplitConfig,
+    SplitStatus,
+    SplitSync,
+};
+use serde::de::value::Error as Noted;
+use serde::de::{
+    Deserialize,
+    Deserializer,
+    Error as _,
+    Visitor,
+};
 
 /// Reads nothing; notes the names a type asks for.
 struct Names<'a>(&'a mut Shape);
@@ -43,12 +83,22 @@ impl<'de> Deserializer<'de> for Names<'_> {
         Err(Noted::custom("not an enum or a struct"))
     }
 
-    fn deserialize_enum<V: Visitor<'de>>(self, _: &'static str, variants: &'static [&'static str], _: V) -> Result<V::Value, Noted> {
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        variants: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Noted> {
         *self.0 = Shape::Enum(variants);
         Err(Noted::custom("noted"))
     }
 
-    fn deserialize_struct<V: Visitor<'de>>(self, _: &'static str, fields: &'static [&'static str], _: V) -> Result<V::Value, Noted> {
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Noted> {
         *self.0 = Shape::Struct(fields);
         Err(Noted::custom("noted"))
     }
@@ -72,13 +122,43 @@ fn types() -> Vec<(&'static str, Shape)> {
     }
     list![
         // Messages.
-        Request, Response, Error, Event, DeviceMessage,
+        Request,
+        Response,
+        Error,
+        Event,
+        DeviceMessage,
         // What they carry.
-        Info, Mcu, HardwareConfig, MatrixConfig, DiodeDirection, EncoderConfig, SplitConfig, LinkConfig,
-        SplitStatus, SplitSync, Contact, LightingConfig, LightZone, Led, ColorOrder, Effect, KeyGeometry, KeyPart, Meta, PowerConfig, Battery,
+        Info,
+        Mcu,
+        HardwareConfig,
+        MatrixConfig,
+        DiodeDirection,
+        EncoderConfig,
+        SplitConfig,
+        LinkConfig,
+        SplitStatus,
+        SplitSync,
+        Contact,
+        LightingConfig,
+        LightZone,
+        Led,
+        ColorOrder,
+        Effect,
+        KeyGeometry,
+        KeyPart,
+        Meta,
+        PowerConfig,
+        Battery,
         FoundSensor,
         // The keymap.
-        Action, Basic, Wireless, HoldTapProfile, HoldTapFlavor, Combo, ComboOptions, MacroStep,
+        Action,
+        Basic,
+        Wireless,
+        HoldTapProfile,
+        HoldTapFlavor,
+        Combo,
+        ComboOptions,
+        MacroStep,
     ]
 }
 
@@ -104,7 +184,9 @@ fn nothing_released_changed_its_place() {
     let mut problems = Vec::new();
     for line in include_str!("wire.txt").lines() {
         let (kind, listed) = line.split_once(": ").expect("a line of wire.txt has no names");
-        let Some(current) = now.iter().find_map(|each| each.strip_prefix(kind).and_then(|rest| rest.strip_prefix(": "))) else {
+        let Some(current) =
+            now.iter().find_map(|each| each.strip_prefix(kind).and_then(|rest| rest.strip_prefix(": ")))
+        else {
             problems.push(format!("{kind} is gone, or no longer listed in this test"));
             continue;
         };
@@ -122,5 +204,9 @@ fn nothing_released_changed_its_place() {
             ));
         }
     }
-    assert!(problems.is_empty(), "the protocol changed where it must not:\n{}\nSee the top of this file.", problems.join("\n"));
+    assert!(
+        problems.is_empty(),
+        "the protocol changed where it must not:\n{}\nSee the top of this file.",
+        problems.join("\n")
+    );
 }

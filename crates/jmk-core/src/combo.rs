@@ -8,8 +8,16 @@
 
 use heapless::Vec;
 
-use crate::action::{Combo, ComboOptions, MAX_COMBO_KEYS};
-use crate::{Event, Millis, Source};
+use crate::action::{
+    Combo,
+    ComboOptions,
+    MAX_COMBO_KEYS,
+};
+use crate::{
+    Event,
+    Millis,
+    Source,
+};
 
 const MAX_ACTIVE: usize = 4;
 /// Every key of the longest sequence, pressed and let go again.

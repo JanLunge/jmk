@@ -3,6 +3,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# A cargo from Homebrew comes first on many Macs and has no rustfmt or clippy
+# for these targets; rustup's own toolchain does.
+if toolchain=$(rustup which cargo 2>/dev/null); then PATH="$(dirname "$toolchain"):$PATH"; fi
+
+# Formatting first: it is quick and says nothing about whether the code works.
+# The import settings in rustfmt.toml need a nightly rustfmt; a dated one, so
+# that the formatting only changes when this line does. Building stays on the
+# Rust in rust-toolchain.toml. The firmware crates and jmk-embassy are outside
+# the workspace.
+fmt=nightly-2026-11-29
+rustup toolchain install "$fmt" --profile minimal --component rustfmt >/dev/null 2>&1
+RUSTFMT=$(rustup which --toolchain "$fmt" rustfmt)
+export RUSTFMT
+for dir in . crates/jmk-embassy firmware/rp2040 firmware/rp2350 firmware/nrf52840; do
+    (cd "$dir" && rustup run "$fmt" cargo fmt --all --check)
+done
+
 cargo test --workspace
 (cd crates/jmk-embassy && cargo test)
 (cd firmware/rp2040 && cargo build --release)
