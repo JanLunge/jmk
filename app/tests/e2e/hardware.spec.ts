@@ -1,0 +1,163 @@
+// The hardware tab: wirings the setup finds, knobs, keys added later and access to the keyboard on Linux.
+import { expect, test } from '@playwright/test'
+import { assign, giveLetters, openDemo, probingSettled, runWizard, saved, skipArranging, tap, transitionsDone, typed } from './helpers'
+
+test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
+  await openDemo(page, 'knobpad')
+  await runWizard(page, { knob: true })
+  await page.click('[data-test=nav-hardware]')
+  await expect(page.locator('[data-test=wiring-summary]')).toContainText('4 keys, each on its own pin (GP2, GP3, GP4, GP5)')
+
+  await page.click('[data-test=nav-keymap]')
+  // The knob sits in the picture: its right half is clockwise, its left half the other way.
+  await expect(page.locator('[data-test=keymap-board] [data-knob="4"]')).toBeVisible()
+  await assign(page, 5, 27) // clockwise: X
+  await assign(page, 4, 29) // counter-clockwise: Z
+  await page.click('[data-test=knob-cw-0]')
+  await page.click('[data-test=knob-ccw-0]')
+  await expect(typed(page)).toHaveText(/^(xz|zx)$/)
+  // Which way is clockwise depends on how the knob was soldered; one click fixes it.
+  const before = await typed(page).textContent()
+  await page.click('[data-test=nav-hardware]')
+  await page.click('[data-test=reverse-0]')
+  await page.click('[data-test=knob-cw-0]')
+  await expect(typed(page)).toHaveText(before! + before![1])
+
+  // The knob is also a switch: on key 3 it is drawn as one round key, turned and pressed.
+  // Slowly when filmed, so that each state can be seen.
+  const pause = () => page.waitForTimeout(process.env.SHOTS ? 1500 : 0)
+  await page.click('[data-test=nav-keymap]')
+  await pause()
+  await page.click('[data-test=edit-layout]')
+  await pause()
+  await page.locator('[data-test=keymap-board] [data-pos="3"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
+  await pause()
+  await page.selectOption('[data-test=knob-on-key]', '4')
+  await expect(page.locator('[data-test=keymap-board] [data-knob="4"] [data-pos]')).toHaveCount(3)
+  await pause()
+  await page.click('[data-test=view-keys]')
+  await expect(page.locator('[data-test=keymap-board] .key[data-pos="3"]')).toHaveCount(0)
+  await expect(page.locator('[data-test=keymap-board] [data-knob="4"] [data-pos]')).toHaveCount(3)
+  // The turns are small tabs on the key; with the knob selected they grow, to be easy to hit.
+  const part = (pos: number) => page.locator(`[data-test=keymap-board] [data-knob="4"] [data-pos="${pos}"]`)
+  // The key is still selected from arranging it; let go of it first.
+  await page.locator('[data-test=keymap-board]').locator('..').click({ position: { x: 20, y: 20 } })
+  await expect(page.locator('[data-test=keymap-board] .selected')).toHaveCount(0)
+  await transitionsDone(page.locator('[data-test=keymap-board]')) // the tabs shrink over a moment
+  const small = (await part(5).boundingBox())!
+  await pause()
+  await assign(page, 3, 4) // pressing the knob: A
+  await expect(part(3)).toContainText('A')
+  await expect.poll(async () => (await part(5).boundingBox())!.width).toBeGreaterThan(small.width * 1.8)
+  await pause()
+  await part(5).dispatchEvent('pointerdown')
+  await part(5).dispatchEvent('pointerup')
+  await expect(part(5)).toHaveClass(/selected/)
+  await saved(page)
+  if (process.env.SHOTS) await page.locator('[data-test=keymap-board]').locator('..').screenshot({ path: `${process.env.SHOTS}/knob-on-key.png` })
+  await pause()
+  // A click beside the keys lets go of the selection, and the tabs shrink again.
+  await page.locator('[data-test=keymap-board]').locator('..').click({ position: { x: 20, y: 20 } })
+  await expect(page.locator('[data-test=keymap-board] .selected')).toHaveCount(0)
+  await expect.poll(async () => (await part(5).boundingBox())!.width).toBeCloseTo(small.width, 0)
+  await pause()
+})
+
+test('a duplex matrix and keys on pins of their own are found on one board', async ({ page }) => {
+  await openDemo(page, 'duplex')
+  await runWizard(page)
+  await expect(page.locator('[data-test=key-count]')).toHaveText('15 keys')
+  // Every switch has a position of its own: fifteen taps, fifteen different letters.
+  for (let key = 0; key < 15; key++) await tap(page, key)
+  const letters = (await typed(page).innerText()).replace(/\s/g, '')
+  expect(new Set(letters).size).toBe(15)
+
+  await page.click('[data-test=nav-hardware]')
+  const summary = page.locator('[data-test=wiring-summary]')
+  await expect(summary).toContainText('Duplex matrix: rows GP2, GP3; columns GP4, GP5, GP6')
+  await expect(summary).toContainText('2 keys, each on its own pin (GP10, GP11)')
+  await expect(summary).toContainText('1 key on its own pin to supply voltage (GP12)')
+
+  // The wiring is kept through a restart.
+  await saved(page)
+  await page.click('[data-test=update-firmware]')
+  await expect(page.getByText('update mode')).toBeVisible()
+  await expect(page.locator('[data-test=update-firmware]')).toBeVisible({ timeout: 10_000 })
+  await expect(page.locator('[data-test=wiring-summary]')).toContainText('1 key on its own pin to supply voltage (GP12)')
+  await tap(page, 14)
+  await expect(typed(page)).not.toBeEmpty()
+})
+
+test('forty keys: a full hand-wired matrix is found', async ({ page }) => {
+  test.setTimeout(90_000)
+  await openDemo(page, 'forty')
+  await runWizard(page)
+  await page.click('[data-test=nav-hardware]')
+  await expect(page.locator('[data-test=wiring-summary]')).toContainText('rows GP2, GP3, GP4, GP5; columns GP6')
+  await expect(page.locator('[data-test=key-count]')).toHaveText('40 keys')
+})
+
+test('a key skipped during setup is added afterwards', async ({ page }) => {
+  await openDemo(page, 'macropad')
+  // The wizard, pressing every key but the last.
+  await expect(page.locator('[data-test=found]')).toBeVisible()
+  await probingSettled(page)
+  for (let key = 0; key < 5; key++) await tap(page, key)
+  await expect(page.locator('[data-test=count]')).toContainText('5 keys')
+  await page.click('[data-test=next]')
+  await skipArranging(page)
+  await expect(page.locator('[data-test=key-count]')).toHaveText('5 keys')
+
+  await page.click('[data-test=nav-hardware]')
+  await page.click('[data-test=add-key]')
+  await expect(page.locator('[data-test=add-key-listening]')).toBeVisible()
+  await probingSettled(page)
+  await tap(page, 0) // already known
+  await expect(page.locator('[data-test=add-key-problem]')).toContainText('already part')
+  await tap(page, 5)
+  await expect(page.locator('[data-test=key-count]')).toHaveText('6 keys')
+  await expect(page.locator('[data-test=add-key]')).toBeVisible()
+  // Like every key of a new keyboard it starts empty.
+  await page.click('[data-test=nav-keymap]')
+  await giveLetters(page)
+  await tap(page, 5)
+  await tap(page, 0)
+  await expect(typed(page)).toHaveText('fa')
+})
+
+test('linux: a keyboard the system keeps the app from is let in with one click', async ({ page }) => {
+  // Stands in for the desktop shell on a Linux computer without the udev rule.
+  await page.addInitScript(() => {
+    const state = { blocked: 1, asked: 0 }
+    Object.assign(window, {
+      linux: state,
+      jmkDesktop: {
+        platform: 'linux',
+        flash: async () => '',
+        drives: async () => [],
+        bundled: async () => [],
+        access: async () => ({ blocked: state.blocked, command: 'printf rule | sudo tee /etc/udev/rules.d/70-jmk-keyboard.rules' }),
+        allowAccess: async () => {
+          // The first time the password dialog cannot be shown.
+          if (state.asked++ === 0) return 'The system did not accept the password, or could not ask for it.'
+          state.blocked = 0
+          return ''
+        },
+        update: { state: async () => ({ kind: 'off', version: 'test' }), check: async () => ({ kind: 'off', version: 'test' }), install: async () => {}, watch: () => {} },
+      },
+    })
+  })
+  await page.goto('/')
+  const notice = page.locator('[data-test=linux-access]')
+  await expect(notice).toContainText('Linux keeps POG from your keyboard')
+  await expect(page.locator('[data-test=linux-command]')).toHaveCount(0)
+
+  // What cannot be done from the app is offered as a command to run.
+  await page.click('[data-test=linux-allow]')
+  await expect(page.locator('[data-test=linux-problem]')).toContainText('could not ask')
+  await expect(page.locator('[data-test=linux-command]')).toContainText('70-jmk-keyboard.rules')
+
+  await page.click('[data-test=linux-allow]')
+  await expect(notice).toHaveCount(0)
+})

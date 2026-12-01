@@ -1,0 +1,163 @@
+// Setting up a split keyboard: the two halves found and flashed, the cable between them, their rows and letters, a keyboard file.
+import { expect, test } from '@playwright/test'
+import { assign, openDemo, openShape, pickDemo, probingSettled, runSplitWizard, splitStatus, tap, typed, virtualKeys } from './helpers'
+
+test('split setup: rows on both halves, letters across them', async ({ page }) => {
+  await openDemo(page, 'split')
+  await expect(page.locator('[data-test=found-other]')).toBeVisible({ timeout: 20_000 })
+  await probingSettled(page)
+  const count = await virtualKeys(page).count()
+  for (let key = 0; key < count; key++) await tap(page, key)
+  await page.click('[data-test=next]')
+  // Five keys a row and two thumb keys, on either half.
+  for (const key of [4, 9, 14, 21, 26, 31]) await tap(page, key)
+  await expect(page.locator('[data-test=rows-1] .line')).toHaveCount(4)
+  await expect(page.locator('[data-test=rows-2] .line')).toHaveCount(4)
+  await page.click('[data-test=next]')
+
+  // QWERTY: each row runs on from the left half into the right one.
+  for (const first of [0, 5, 10]) {
+    await page.locator(`[data-test=letters-board] [data-pos="${first}"]`).dispatchEvent('pointerdown')
+    await page.dispatchEvent('body', 'pointerup')
+  }
+  await expect(page.locator('[data-test=letter-row-2]')).toContainText('10 keys')
+  await page.click('[data-test=next]')
+  await expect(page.locator('[data-test=split-status]')).toHaveAttribute('title', /types for both/, { timeout: 10_000 })
+  for (const key of [0, 17, 9, 31, 15]) await tap(page, key)
+  // The thumb key types nothing yet.
+  await expect(typed(page)).toHaveText('qyg/')
+
+  // The keyboard remembers the rows: another arrangement is picked, not painted again.
+  await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.check('[data-test=hold-tap]') // Q, held: Shift
+  await page.click('[data-test=letters-open]')
+  await expect(page.locator('[data-test=letters-dialog] [data-test=alphas-qwerty]')).toHaveClass(/on/)
+  await expect(page.locator('[data-test=letters-dialog] [data-test=letter-row-1]')).toContainText('10 keys')
+  await page.click('[data-test=letters-dialog] [data-test=alphas-dvorak]')
+  await page.click('[data-test=letters-apply]')
+  await expect(page.locator('[data-test=letters-dialog]')).toHaveCount(0)
+  for (const key of [0, 17, 9, 31]) await tap(page, key)
+  await expect(typed(page)).toHaveText("qyg/'fiz")
+  // The key that is Shift when held is still that.
+  await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('Shift')
+})
+
+test('split keyboard: a keyboard file restores both halves', async ({ page }) => {
+  await openDemo(page, 'split')
+  await runSplitWizard(page)
+  await assign(page, 0, 0x14) // left half, first key: Q
+  // The right half's first key, "r" until now: Z.
+  await page.locator('[data-test=keymap-board] [data-pos]', { hasText: /^R$/ }).dispatchEvent('pointerdown')
+  await page.click('.picker [data-usage="29"]')
+  await page.click('[data-test=nav-share]')
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-test=export]')])
+  const file = await download.path()
+
+  await page.goto('/')
+  await openDemo(page, 'split')
+  await expect(page.locator('[data-test=found-other]')).toBeVisible({ timeout: 20_000 })
+  await page.locator('[data-test=restore-file]').setInputFiles(file)
+  await expect(page.locator('[data-test=restore-dialog]')).toContainText('across two halves')
+  await page.click('[data-test=restore-apply]')
+  await expect(splitStatus(page)).toHaveAttribute('title', /types for both/, { timeout: 15_000 })
+  await tap(page, 0)
+  await tap(page, 17)
+  await expect(typed(page)).toHaveText('qz')
+})
+
+test('split keyboard: new boards are found, flashed and joined without questions', async ({ page }) => {
+  await page.goto('/')
+  await pickDemo(page, 'split')
+  // Two new controllers on the desk. Plugged in, they are offered firmware together.
+  await page.click('[data-test=usb-0]')
+  await expect(page.locator('[data-test=found-boot]')).toContainText('A board without firmware is connected.')
+  await page.click('[data-test=usb-1]')
+  await expect(page.locator('[data-test=found-boot]')).toContainText('Two boards without firmware are connected.')
+  await expect(page.locator('[data-test=setup-guide]')).toContainText('Find the cable')
+  await page.click('[data-test=install-found]')
+  // The cable between them is looked for without asking.
+  await expect(page.locator('[data-test=split-searching]')).toBeVisible()
+  await expect(page.locator('[data-test=next]')).toBeDisabled()
+  // Found, it is shown for a moment before the keys take over.
+  await expect(page.locator('[data-test=split-searching] [data-test=picture-cable-found]')).toHaveAttribute('data-found', 'true', { timeout: 20_000 })
+  const heading = page.locator('[data-test=keys-heading]')
+  await expect(heading).toHaveText('Press any key under your left hand.', { timeout: 20_000 })
+  await expect(page.locator('[data-test=rail-keyboard]')).toHaveCount(1)
+
+  // The half pressed first is the left one, which can be put right and taken back.
+  await probingSettled(page)
+  await tap(page, 17)
+  await expect(heading).toHaveText('Press every key once.')
+  await expect(page.locator('[data-test=found-1]')).toContainText('1 keys')
+  await page.click('[data-test=swap-sides]')
+  await expect(page.locator('[data-test=found-1]')).toContainText('no key pressed')
+  await page.click('[data-test=undo-key]')
+  await expect(heading).toHaveText('Press any key under your left hand.')
+
+  // Nothing goes on before each half has had a key pressed.
+  await tap(page, 0)
+  await expect(page.locator('[data-test=next]')).toBeDisabled()
+  await tap(page, 17)
+  await expect(page.locator('[data-test=next]')).toBeEnabled()
+  // A half unplugged in the middle keeps its keys and carries on when it is back.
+  await page.click('[data-test=usb-1]')
+  await expect(page.locator('[data-test=lonely-half]')).toContainText('Its 1 key is kept')
+  await expect(page.locator('[data-test=next]')).toBeDisabled()
+  await page.click('[data-test=usb-1]')
+  await expect(page.locator('[data-test=lonely-half]')).toHaveCount(0)
+  await probingSettled(page, 900)
+  await tap(page, 18)
+  await expect(page.locator('[data-test=count]')).toContainText('3 keys')
+
+  await openShape(page)
+  await expect(page.locator('[data-test=cable-found]')).toContainText('sends on GP0 and receives on GP1')
+  // One board can still be set up by itself.
+  await page.click('[data-test=set-up-alone]')
+  await page.click('[data-test=next]')
+  await expect(page.locator('h1')).toHaveText('Press every key once.')
+})
+
+test('split setup waits for the second half', async ({ page }) => {
+  // One board alone: the page says what to do to get the other half in.
+  await openDemo(page, 'macropad')
+  await openShape(page)
+  const guide = page.locator('[data-test=split-guide]')
+  await expect(guide.locator('li').nth(0)).toHaveClass(/done/)
+  await expect(guide.locator('[data-test=other-waiting]')).toBeVisible()
+  await expect(guide.locator('[data-test=cable-need-both]')).toBeVisible()
+  // Going back, the board is set up on its own as before.
+  await page.click('[data-test=back]')
+  await expect(page.locator('h1')).toHaveText('Press every key once.')
+
+  // With both halves open every step ticks off by itself.
+  await page.goto('/')
+  await openDemo(page, 'split')
+  await expect(page.locator('[data-test=keys-heading]')).toBeVisible({ timeout: 20_000 })
+  await openShape(page)
+  await expect(page.locator('[data-test=guide-other]')).toHaveClass(/done/)
+  await expect(page.locator('[data-test=guide-other]')).toContainText('Right half')
+  await expect(page.locator('[data-test=guide-cable]')).toHaveClass(/done/)
+
+  // The home screen lists what is plugged in.
+  await page.click('.rail .logo')
+  await expect(page.locator('[data-test=found-boards] .found-row')).toHaveCount(2)
+  await expect(page.locator('[data-test=found-boards]')).toContainText('new, not set up yet')
+})
+
+test('split keyboard: finding the keys again covers both halves', async ({ page }) => {
+  await openDemo(page, 'split')
+  await runSplitWizard(page)
+  await page.click('[data-test=nav-hardware]')
+  await expect(page.locator('[data-test=add-key-split]')).toBeVisible()
+  await page.click('[data-test=rerun]')
+  await page.click('[data-test=rerun-confirm]')
+  // The cable is known already, so there is no search this time.
+  await expect(page.locator('[data-test=keys-heading]')).toBeVisible()
+  await runSplitWizard(page)
+  await expect(page.locator('[data-test=keymap-board] .key')).toHaveCount(34)
+})
+
+test('split keyboards are marked experimental in the setup', async ({ page }) => {
+  await openDemo(page, 'split')
+  await expect(page.locator('[data-test=experimental]')).toBeVisible({ timeout: 20_000 })
+})
