@@ -159,7 +159,10 @@ export function stats(test: TypingTest, now: number): Stats {
     test.typed.forEach((typed, index) => {
       const word = test.words[index]
       const current = index === test.typed.length - 1
-      for (let at = 0; at < Math.min(typed.length, word.length); at++) typed[at] === word[at] ? out.correct++ : out.incorrect++
+      for (let at = 0; at < Math.min(typed.length, word.length); at++) {
+        if (typed[at] === word[at]) out.correct++
+        else out.incorrect++
+      }
       out.extra += Math.max(0, typed.length - word.length)
       if (!current) out.missed += Math.max(0, word.length - typed.length)
       // A word counts with the space after it; the one being typed counts as far as it is right.

@@ -876,7 +876,10 @@ export function createWizard(props: { session: Session }) {
 
   function next() {
     if (step.value === 'keys') allPressed()
-    else if (step.value === 'rows') fitsLetters.value ? go('letters') : apply()
+    else if (step.value === 'rows') {
+      if (fitsLetters.value) go('letters')
+      else apply()
+    }
     else if (step.value === 'letters') apply()
     else go('keys')
   }
