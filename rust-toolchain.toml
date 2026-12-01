@@ -1,0 +1,6 @@
+# The same Rust for everyone and for CI: a newer one brings new lints, and
+# scripts/check.sh treats every warning as an error.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown", "thumbv6m-none-eabi", "thumbv7em-none-eabihf", "thumbv8m.main-none-eabihf"]
