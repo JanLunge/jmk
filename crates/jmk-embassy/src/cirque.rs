@@ -11,14 +11,21 @@
 //! command byte (0xA0 | register to read, 0x80 | register to write), then
 //! the data.
 
+use core::future::Future;
+
 use embassy_time::{
+    with_timeout,
     Duration,
+    Instant,
     Ticker,
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
 
-use crate::pointers::PointingDevice;
+use crate::pointers::{
+    BusStuck,
+    PointingDevice,
+};
 use crate::wiring::Report;
 
 /// The chip's 7-bit address on I2C.
@@ -70,6 +77,14 @@ const POLL: Duration = Duration::from_millis(2);
 const RETRY: Duration = Duration::from_secs(1);
 /// Longest wait for an extended register access or the calibration.
 const SLOW_STEP: Duration = Duration::from_millis(500);
+/// Longest wait for one transfer on the bus. A register access takes well
+/// under a millisecond; one that does not end would stop the driver without
+/// a word.
+const TRANSFER: Duration = Duration::from_millis(20);
+/// How long the pad must be quiet before its settings are read back, and
+/// how often after that. A chip that restarts on its own (a dip in power,
+/// a static spark) comes back with its feed off and stays quiet for good.
+const CHECK: Duration = Duration::from_secs(1);
 
 /// A Cirque trackpad on its I2C bus, which it may share.
 pub struct Cirque<B> {
@@ -83,29 +98,31 @@ impl<B: I2c> Cirque<B> {
 }
 
 impl<B: I2c> PointingDevice for Cirque<B> {
-    /// Gives up on nothing: a chip that does not answer is tried again
-    /// every second.
-    async fn run(&mut self, report: Report<'_>) -> ! {
+    /// A chip that does not answer is tried again every second. Ends only
+    /// when a transfer does not end: retrying on that bus would not help.
+    async fn run(&mut self, report: Report<'_>) -> BusStuck {
         // The chip needs a moment after power-up before it talks.
         Timer::after_millis(50).await;
         loop {
-            match start(&mut self.bus).await {
+            let problem = match start(&mut self.bus).await {
                 Ok(()) => {
                     log::info!("trackpad found");
                     report.set_found(true);
-                    if let Err(error) = read(report, &mut self.bus).await {
-                        log::warn!("lost the trackpad: {error:?}");
-                    }
+                    let Err(problem) = read(report, &mut self.bus).await;
+                    log::warn!("lost the trackpad: {}", Described(&problem));
+                    problem
                 }
-                Err(Problem::Bus(error)) => log::warn!("no answer at 0x{ADDRESS:02x}: {error:?}"),
-                Err(Problem::NotPinnacle(id)) => {
-                    log::warn!("0x{ADDRESS:02x} answers with ID 0x{id:02x}, not a Pinnacle")
+                Err(problem) => {
+                    log::warn!("trackpad not set up: {}", Described(&problem));
+                    problem
                 }
-                Err(Problem::Stuck(register)) => log::warn!("register 0x{register:02x} did not clear in time"),
-            }
+            };
             // Nothing stays held while the chip is away.
             report.set_found(false);
             report.set_buttons(0);
+            if let Problem::Timeout = problem {
+                return BusStuck;
+            }
             Timer::after(RETRY).await;
         }
     }
@@ -113,16 +130,30 @@ impl<B: I2c> PointingDevice for Cirque<B> {
 
 enum Problem<E> {
     Bus(E),
+    /// A transfer on the bus did not end within [`TRANSFER`].
+    Timeout,
     /// Something answered, but not a Pinnacle: the firmware ID it read.
     NotPinnacle(u8),
     /// A register the chip clears when a step is done (an extended
     /// register access, the calibration) did not clear in time.
     Stuck(u8),
+    /// The chip's feed setting is no longer ours, what it reads now: the
+    /// chip restarted by itself.
+    LostSettings(u8),
 }
 
-impl<E> From<E> for Problem<E> {
-    fn from(error: E) -> Self {
-        Problem::Bus(error)
+/// A [`Problem`] in words, for the log.
+struct Described<'a, E>(&'a Problem<E>);
+
+impl<E: core::fmt::Debug> core::fmt::Display for Described<'_, E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            Problem::Bus(error) => write!(f, "no answer at 0x{ADDRESS:02x}: {error:?}"),
+            Problem::Timeout => write!(f, "a transfer on the bus did not end"),
+            Problem::NotPinnacle(id) => write!(f, "0x{ADDRESS:02x} answers with ID 0x{id:02x}, not a Pinnacle"),
+            Problem::Stuck(register) => write!(f, "register 0x{register:02x} did not clear in time"),
+            Problem::LostSettings(feed) => write!(f, "it lost its settings (feed 0x{feed:02x}), so it restarted"),
+        }
     }
 }
 
@@ -175,7 +206,7 @@ async fn era_write<B: I2c>(bus: &mut B, address: u16, value: u8) -> Result<(), P
     write_register(bus, ERA_ADDRESS_LOW, low).await?;
     write_register(bus, ERA_CONTROL, ERA_WRITE).await?;
     wait_for(bus, ERA_CONTROL, 0xFF).await?;
-    Ok(write_register(bus, STATUS_1, 0).await?)
+    write_register(bus, STATUS_1, 0).await
 }
 
 /// Wait until the `bits` of `register` read 0. After `SLOW_STEP` the step
@@ -196,15 +227,17 @@ async fn wait_for<B: I2c>(bus: &mut B, register: u8, bits: u8) -> Result<(), Pro
 /// is retried on the next poll: the chip now and then does not acknowledge.
 const GIVE_UP: u32 = 10;
 
-/// Hand every packet to `wiring` until the chip stops answering.
-async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<(), B::Error> {
+/// Hand every packet to `report` until something goes wrong.
+async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::Infallible, Problem<B::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut failed = 0;
     // Packets in the current second, to see how well a finger is seen, and
     // the largest step on either axis, to see how far one packet moves.
     let mut packets = 0u32;
     let mut largest = 0i32;
-    let mut second = embassy_time::Instant::now();
+    let mut second = Instant::now();
+    // The last packet, or the last look at the settings while none came.
+    let mut heard = Instant::now();
     loop {
         ticker.next().await;
         if second.elapsed() >= Duration::from_secs(1) {
@@ -213,25 +246,33 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<(), B::Error> {
             }
             packets = 0;
             largest = 0;
-            second = embassy_time::Instant::now();
+            second = Instant::now();
+        }
+        if heard.elapsed() >= CHECK {
+            let feed = read_register(bus, FEED_CONFIG_1).await?;
+            if feed != FEED_ENABLE {
+                return Err(Problem::LostSettings(feed));
+            }
+            heard = Instant::now();
         }
         match poll(bus).await {
             Ok(None) => failed = 0,
             Ok(Some(packet)) => {
                 failed = 0;
                 packets += 1;
+                heard = Instant::now();
                 report.set_buttons(packet[0] & BUTTONS);
                 let (x, y) = movement(&packet);
                 largest = largest.max(x.abs()).max(y.abs());
                 report.moved(x, y);
             }
-            Err(error) => {
+            Err(problem) => {
                 failed += 1;
                 if failed == 1 {
-                    log::debug!("not acknowledged, trying again: {error:?}");
+                    log::debug!("trying again: {}", Described(&problem));
                 }
                 if failed >= GIVE_UP {
-                    return Err(error);
+                    return Err(problem);
                 }
             }
         }
@@ -254,24 +295,32 @@ fn movement(packet: &[u8; 3]) -> (i32, i32) {
 }
 
 /// The packet waiting, if there is one.
-async fn poll<B: I2c>(bus: &mut B) -> Result<Option<[u8; 3]>, B::Error> {
+async fn poll<B: I2c>(bus: &mut B) -> Result<Option<[u8; 3]>, Problem<B::Error>> {
     if read_register(bus, STATUS_1).await? & DATA_READY == 0 {
         return Ok(None);
     }
     let mut packet = [0u8; 3];
-    bus.write_read(ADDRESS, &[READ | PACKET_BYTE_0], &mut packet).await?;
+    transfer(bus.write_read(ADDRESS, &[READ | PACKET_BYTE_0], &mut packet)).await?;
     write_register(bus, STATUS_1, 0).await?;
     Ok(Some(packet))
 }
 
-async fn read_register<B: I2c>(bus: &mut B, register: u8) -> Result<u8, B::Error> {
+async fn read_register<B: I2c>(bus: &mut B, register: u8) -> Result<u8, Problem<B::Error>> {
     let mut value = [0u8];
-    bus.write_read(ADDRESS, &[READ | register], &mut value).await?;
+    transfer(bus.write_read(ADDRESS, &[READ | register], &mut value)).await?;
     Ok(value[0])
 }
 
-async fn write_register<B: I2c>(bus: &mut B, register: u8, value: u8) -> Result<(), B::Error> {
-    bus.write(ADDRESS, &[WRITE | register, value]).await
+async fn write_register<B: I2c>(bus: &mut B, register: u8, value: u8) -> Result<(), Problem<B::Error>> {
+    transfer(bus.write(ADDRESS, &[WRITE | register, value])).await
+}
+
+/// One transfer on the bus, given up after [`TRANSFER`].
+async fn transfer<E>(bus: impl Future<Output = Result<(), E>>) -> Result<(), Problem<E>> {
+    match with_timeout(TRANSFER, bus).await {
+        Ok(done) => done.map_err(Problem::Bus),
+        Err(_) => Err(Problem::Timeout),
+    }
 }
 
 #[cfg(test)]

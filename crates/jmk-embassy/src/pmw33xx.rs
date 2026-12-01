@@ -18,7 +18,10 @@ use embassy_time::{
 };
 use jmk_proto::SensorModel;
 
-use crate::pointers::PointingDevice;
+use crate::pointers::{
+    BusStuck,
+    PointingDevice,
+};
 use crate::wiring::Report;
 
 /// The four wires to a sensor.
@@ -56,7 +59,8 @@ impl<B: SensorBus> Pmw33xx<B> {
 }
 
 impl<B: SensorBus> PointingDevice for Pmw33xx<B> {
-    async fn run(&mut self, report: Report<'_>) -> ! {
+    /// Never ends: the sensor's bus is driven pin by pin and cannot get stuck.
+    async fn run(&mut self, report: Report<'_>) -> BusStuck {
         loop {
             let found = start(&mut self.bus, self.cpi).await;
             report.set_found(found.is_some());

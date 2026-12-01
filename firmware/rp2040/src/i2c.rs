@@ -14,6 +14,7 @@ use core::sync::atomic::{
 use embassy_rp::gpio::{
     AnyPin,
     Flex,
+    Pull,
 };
 use embassy_rp::i2c::{
     self,
@@ -84,6 +85,7 @@ impl Bus {
             return None;
         }
         IN_USE[number].store(true, Ordering::Relaxed);
+        free_the_lines(sda, scl);
         // SAFETY: a block is only taken while IN_USE says it is free, and the
         // keyboard logic refuses a configuration that uses a pointing
         // device's pins for anything else.
@@ -127,6 +129,51 @@ impl embedded_hal_async::i2c::I2c for Bus {
             Block::One(bus) => bus.transaction(address, operations).await,
         }
     }
+}
+
+/// Clock the bus until no device holds the data line low any more, then end
+/// with a stop: the usual way to free an I2C bus. A device cut off in the
+/// middle of a byte (a loose wire, a restart of ours) waits for the rest of
+/// its clock pulses and holds SDA low until it gets them; then nothing on
+/// the bus can talk. A line is driven low or let go, never driven high.
+fn free_the_lines(sda: Pin, scl: Pin) {
+    // SAFETY: as for the block, in `Bus::open`; both are dropped before the
+    // block takes the pins.
+    let mut sda = Flex::new(unsafe { AnyPin::steal(sda) });
+    let mut scl = Flex::new(unsafe { AnyPin::steal(scl) });
+    let release = |pin: &mut Flex| {
+        pin.set_pull(Pull::Up);
+        pin.set_as_input();
+    };
+    let pull_low = |pin: &mut Flex| {
+        pin.set_low();
+        pin.set_as_output();
+    };
+    // About 60 kHz on the 125 MHz RP2040, slow enough for the chip's weak
+    // pull-ups alone.
+    let wait = || cortex_m::asm::delay(1_000);
+    release(&mut sda);
+    release(&mut scl);
+    wait();
+    // A byte and its acknowledgement are nine clock pulses.
+    for _ in 0..9 {
+        if sda.is_high() {
+            break;
+        }
+        pull_low(&mut scl);
+        wait();
+        release(&mut scl);
+        wait();
+    }
+    // A stop: SDA rises while SCL is high.
+    pull_low(&mut scl);
+    wait();
+    pull_low(&mut sda);
+    wait();
+    release(&mut scl);
+    wait();
+    release(&mut sda);
+    wait();
 }
 
 fn config() -> Config {

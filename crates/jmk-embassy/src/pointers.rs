@@ -11,18 +11,18 @@
 //! and shared by every other device on the same pins; each transfer takes
 //! the bus for itself, so the devices take turns. When the configuration
 //! changes, every driver and bus is dropped, which lets their pins go, and
-//! all of it is set up again from the new list.
-
-use core::convert::Infallible;
+//! all of it is set up again from the new list. The same happens when a
+//! driver finds its bus stuck: opening a bus again is what frees it.
 
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
-use embassy_futures::join::join_array;
 use embassy_futures::select::{
     select,
+    select_array,
     Either,
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
 use heapless::Vec;
 use jmk_proto::{
@@ -44,14 +44,18 @@ use crate::wiring::{
 };
 
 /// What every pointing device does: read its bus, and hand what it reads
-/// to `report`, forever.
+/// to `report`, for as long as the bus works.
 // Only one thread runs the keyboard, so `run` need not promise its future
 // can move between threads (`Send`), which the lint asks a public trait to
 // say.
 #[allow(async_fn_in_trait)]
 pub trait PointingDevice {
-    async fn run(&mut self, report: Report<'_>) -> !;
+    async fn run(&mut self, report: Report<'_>) -> BusStuck;
 }
+
+/// A driver's bus stopped working in a way only opening it again fixes: a
+/// transfer that never ends.
+pub struct BusStuck;
 
 /// One pointing device of any kind, with `S` the bus of a trackball's
 /// sensor and `B` an I2C bus.
@@ -65,7 +69,7 @@ enum Driver<S, B> {
 }
 
 impl<S: SensorBus, B: I2c> PointingDevice for Driver<S, B> {
-    async fn run(&mut self, report: Report<'_>) -> ! {
+    async fn run(&mut self, report: Report<'_>) -> BusStuck {
         match self {
             Driver::Pmw33xx(ball) => ball.run(report).await,
             Driver::Cirque(pad) => pad.run(report).await,
@@ -89,19 +93,24 @@ pub trait PointerPort {
 pub async fn run(wiring: &Wiring, port: &mut impl PointerPort) -> ! {
     let mut pointers = wiring.pointers().await;
     loop {
-        // Ends with a new list. Dropping the drivers and buses lets the old
-        // pins go at once.
-        pointers = match select(drive_all(wiring, port, &pointers), wiring.pointers()).await {
-            Either::First(never) => match never {},
-            Either::Second(pointers) => pointers,
-        };
+        // Ends with a new list, or with a stuck bus. Dropping the drivers and
+        // buses lets the old pins go at once.
+        match select(drive_all(wiring, port, &pointers), wiring.pointers()).await {
+            Either::First(BusStuck) => {
+                log::warn!("a bus is stuck: opening the buses again");
+                // A new list meanwhile waits in `wiring` until it is asked for.
+                Timer::after_secs(1).await;
+            }
+            Either::Second(new) => pointers = new,
+        }
     }
 }
 
 /// One I2C bus and the two pins it is on.
 type Bus<P> = ((Pin, Pin), Mutex<NoopRawMutex, <P as PointerPort>::I2c>);
 
-async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Pointer]) -> Infallible {
+/// Ends when a driver finds its bus stuck.
+async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Pointer]) -> BusStuck {
     wiring.forget_reports();
     // The I2C buses first: the devices on them borrow them.
     let mut buses: Vec<Bus<P>, MAX_POINTERS> = Vec::new();
@@ -126,13 +135,12 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Po
         }
     });
     let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));
-    let never = join_array(runs).await;
-    match never[0] {}
+    select_array(runs).await.0
 }
 
 /// Run one pointing device, or nothing for an empty place in the list or a
 /// device whose bus could not be opened.
-async fn run_one(driver: Option<impl PointingDevice>, report: Report<'_>) -> Infallible {
+async fn run_one(driver: Option<impl PointingDevice>, report: Report<'_>) -> BusStuck {
     match driver {
         Some(mut driver) => driver.run(report).await,
         None => core::future::pending().await,
