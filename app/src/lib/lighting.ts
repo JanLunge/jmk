@@ -217,3 +217,29 @@ export function knownLights(mcu: Mcu, hardware: HardwareConfig): KnownLights | u
 
 /** Lights under keys in a known chain order, each placed under its key. */
 export const placedLights = (layout: KeyGeometry[], keys: number[]): Led[] => keys.map((key) => ({ key, ...placeAtKey(layout, key) }))
+
+/** The lights once light `index` is placed at key `pos`: under it, or as underglow near it. */
+export const placedAt = (layout: KeyGeometry[], leds: Led[], index: number, pos: number, asUnderglow: boolean): Led[] =>
+  leds.map((led, i) => (i === index ? { key: asUnderglow ? UNDERGLOW : pos, ...placeAtKey(layout, pos) } : led))
+
+/**
+ * The lights once light `index` is dragged in the picture. Onto a key it sits
+ * under that key, and a light that was there takes its old place; anywhere
+ * else it is underglow. Undefined when there is no such light.
+ */
+export function movedLight(layout: KeyGeometry[], lights: Led[], index: number, to: { pos?: number; x: number; y: number }): Led[] | undefined {
+  const leds = [...lights]
+  const moved = leds[index]
+  if (!moved) return undefined
+  if (to.pos !== undefined && to.pos < layout.length) {
+    const there = leds.findIndex((led, at) => at !== index && led.key === to.pos)
+    if (there >= 0) leds[there] = moved
+    leds[index] = { key: to.pos, ...placeAtKey(layout, to.pos) }
+  } else {
+    const box = bounds(layout)
+    const size = Math.max(box.w, box.h, 1)
+    const scale = (value: number) => Math.max(0, Math.min(255, Math.round((value / size) * 255)))
+    leds[index] = { key: UNDERGLOW, x: scale(to.x - box.x), y: scale(to.y - box.y) }
+  }
+  return leds
+}

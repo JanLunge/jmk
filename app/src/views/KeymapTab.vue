@@ -1,21 +1,24 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import ActionPicker from '../components/ActionPicker.vue'
 import BottomSheet from '../components/BottomSheet.vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import KeymapOverview from '../components/KeymapOverview.vue'
 import LayoutEditor from '../components/LayoutEditor.vue'
 import LetterRows from '../components/LetterRows.vue'
-import { app, attempt, partnerOf, toast } from '../lib/app'
+import { useLayerOptions } from '../composables/useLayerOptions'
+import { useLetters } from '../composables/useLetters'
+import { useMarquee } from '../composables/useMarquee'
+import { useTypeToAssign } from '../composables/useTypeToAssign'
+import { attempt, partnerOf, toast } from '../lib/app'
 import { localPositions } from '../lib/definition'
 import { dropped, landOn } from '../lib/drag'
-import { isModifierUsage, usageForCode } from '../lib/keycodes'
+import { knobsAt } from '../lib/keymap'
 import { heldOn, LAYER_COLORS, layerColor, layerColorNumber, layerLegend, topLayer as topLayerOf } from '../lib/layers'
-import { hasKey, nextInRow } from '../lib/layout'
-import type { Action, Basic } from '../lib/protocol'
-import { recordingKeys } from '../lib/recording'
-import { ALPHAS, guessAlphas, letterActions } from '../lib/starter'
-import { canColorLayers, canJoinLayers, canKeepLetterRows, knobPositions, positionCount, setAction, setLayerColor, setLayerCount, setLayerWith, setLetterRows, type Session } from '../lib/session'
+import { hasKey } from '../lib/layout'
+import type { Action } from '../lib/protocol'
+import { ALPHAS } from '../lib/starter'
+import { canColorLayers, canJoinLayers, canKeepLetterRows, knobPositions, positionCount, setAction, setLayerCount, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
 
@@ -66,11 +69,7 @@ const topLayer = computed(() => topLayerOf(props.session))
 const layerActive = (index: number) => props.session.layerAware && (props.session.activeLayers & (1 << index)) !== 0
 
 /** Knob directions live after this half's switches in the keymap. */
-const knobs = computed(() => {
-  const count = props.session.hardware.encoders.length
-  const first = localPositions(props.session.hardware) - 2 * count
-  return [...Array(count).keys()].map((index) => ({ index, ccw: first + 2 * index, cw: first + 2 * index + 1 }))
-})
+const knobs = computed(() => knobsAt(localPositions(props.session.hardware), props.session.hardware.encoders.length))
 /** Knobs without a place in the picture get buttons under it. */
 const looseKnobs = computed(() => knobs.value.filter((knob) => !hasKey(props.session.layout[knob.ccw])))
 
@@ -87,43 +86,9 @@ const keyTint = (pos: number) => {
   const target = keyLegend(pos)?.layer
   return target === undefined ? undefined : layerColor(props.session, target)
 }
-const coloring = ref(false)
-async function pickColor(number: number) {
-  coloring.value = false
-  await attempt(() => setLayerColor(props.session, layer.value, number))
-}
-/** The layers that turn the open one on while they are on together, one bit each. */
-const joined = computed(() => props.session.layersWith[layer.value] ?? 0)
-const toggleJoined = (other: number) => attempt(() => setLayerWith(props.session, layer.value, joined.value ^ (1 << other)))
-/** Where the open layer's options hang: under its button, within the row of layers. */
-const popAt = ref({ left: 0, top: 0 })
+/** The open layer's options, floating under its button. */
 const pop = ref<HTMLElement>()
-function openLayer(index: number, event?: MouseEvent) {
-  // A second click on the open layer offers its colours and what turns it on.
-  coloring.value = view.value === 'edit' && layer.value === index && !coloring.value
-  const button = event?.currentTarget as HTMLElement | undefined
-  if (coloring.value && button) popAt.value = { left: button.offsetLeft, top: button.offsetTop + button.offsetHeight + 8 }
-  layer.value = index
-  if (view.value === 'all') view.value = 'edit'
-}
-// The options float over the page, so a click anywhere else, or Escape, puts them away.
-function closeOptions(event: Event) {
-  if (!coloring.value) return
-  if (event instanceof KeyboardEvent) {
-    if (event.key === 'Escape') coloring.value = false
-    return
-  }
-  const target = event.target as HTMLElement
-  if (!pop.value?.contains(target) && !target.closest('.layer')) coloring.value = false
-}
-onMounted(() => {
-  window.addEventListener('pointerdown', closeOptions, true)
-  window.addEventListener('keydown', closeOptions, true)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('pointerdown', closeOptions, true)
-  window.removeEventListener('keydown', closeOptions, true)
-})
+const { coloring, pickColor, joined, toggleJoined, popAt, openLayer } = useLayerOptions({ session: () => props.session, layer, view, pop })
 
 // --- Dragging ------------------------------------------------------------------
 /** Something from the picker landed on a key. */
@@ -188,109 +153,9 @@ const PICKER_KEY = 'jmk.keymap.picker'
 /** The sheet under the keyboard folded down to one bar; kept, as it is a way of working and not a passing state. */
 const minimized = ref(localStorage.getItem(PICKER_KEY) === 'min')
 watch(minimized, (on) => localStorage.setItem(PICKER_KEY, on ? 'min' : 'open'))
-const TYPING_KEY = 'jmk.keymap.typing'
-// Off unless asked for: a key press meant for something else must not change the keymap.
-const typing = ref(localStorage.getItem(TYPING_KEY) === 'on')
-watch(typing, (on) => localStorage.setItem(TYPING_KEY, on ? 'on' : 'off'))
-
-/** A JMK keyboard reported a key change this recently, so what was typed came from it. */
-const OWN_KEY_MS = 350
-function typedByJmkKeyboard(): boolean {
-  const now = performance.now()
-  return app.sessions.some((s) => s.transport.kind === 'usb' && !s.closed && (s.pressed.size > 0 || now - s.lastKeyAt < OWN_KEY_MS))
-}
-
-/**
- * The key after `pos`: the next one to the right, else the first of the row
- * below, as text is read. `pos` itself after the last key.
- */
-function nextKey(pos: number): number {
-  const layout = props.session.layout
-  // A knob is turned both ways: the second direction comes right after the first, and has no shape of its own.
-  const knob = knobs.value.find((k) => k.ccw === pos || k.cw === pos)
-  if (knob?.ccw === pos) return knob.cw
-  const from = knob ? knob.ccw : pos
-  if (hasKey(layout[from])) return nextInRow(layout, from) ?? pos
-  // Without a place in the picture, keymap order is all there is.
-  for (let next = pos + 1; next < layout.length; next++) {
-    if (hasKey(layout[next]) || knobs.value.some((k) => k.ccw === next || k.cw === next)) return next
-  }
-  return pos
-}
-
-/** Put a typed key on the selected key and move on to the next one. With several selected it goes on all of them, and they stay selected. */
-function assignTyped(basic: Basic) {
-  const keys = [...selection.value]
-  const pos = selected.value
-  if (pos === undefined || typedByJmkKeyboard()) return
-  const onLayer = layer.value
-  const typed = keys.flatMap((key) => {
-    const before = props.session.layers[onLayer]?.[key]
-    if (before === undefined) return []
-    // The tap half of a hold-tap is the key; its hold half stays.
-    const action: Action = typeof before === 'object' && 'HoldTap' in before ? { HoldTap: { ...before.HoldTap, tap: basic } } : { Basic: basic }
-    return [{ key, action }]
-  })
-  if (!typed.length) return
-  if (keys.length === 1) selected.value = nextKey(pos)
-  // The keyboard's own report can arrive a moment after what it typed.
-  setTimeout(() => {
-    if (typedByJmkKeyboard()) {
-      if (keys.length === 1 && selected.value === nextKey(pos)) selected.value = pos
-      return
-    }
-    attempt(async () => {
-      for (const { key, action } of typed) await setAction(props.session, onLayer, key, action)
-    })
-  }, 60)
-}
-
-/** A modifier held on its own; it becomes a key when released untouched. */
-let loneModifier: number | undefined
-
-function wantsTyping(event: KeyboardEvent): number | undefined {
-  if (view.value !== 'edit' || !typing.value || recordingKeys.value || lettersOpen.value || selected.value === undefined) return undefined
-  const target = event.target as HTMLElement | null
-  if (target?.closest?.('input, textarea, select, [contenteditable]')) return undefined
-  return usageForCode(event.code)
-}
-
-function onKeydown(event: KeyboardEvent) {
-  const usage = wantsTyping(event)
-  if (usage === undefined) return
-  // Cmd/Win shortcuts belong to the app and the system, and so do undo and
-  // redo with Ctrl. The modifier held for them is not a key being typed.
-  const undoKey = event.ctrlKey && (event.code === 'KeyZ' || event.code === 'KeyY')
-  if ((event.metaKey || undoKey) && !isModifierUsage(usage)) {
-    loneModifier = undefined
-    return
-  }
-  event.preventDefault()
-  if (event.repeat) return
-  if (isModifierUsage(usage)) {
-    loneModifier = usage
-    return
-  }
-  loneModifier = undefined
-  const mods = (event.ctrlKey ? 0x01 : 0) | (event.shiftKey ? 0x02 : 0) | (event.altKey ? 0x04 : 0)
-  assignTyped(mods ? { ModKey: { mods, key: usage } } : { Key: usage })
-}
-
-function onKeyup(event: KeyboardEvent) {
-  const usage = wantsTyping(event)
-  if (usage === undefined || usage !== loneModifier) return
-  loneModifier = undefined
-  assignTyped({ Key: usage })
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', onKeydown, true)
-  window.addEventListener('keyup', onKeyup, true)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown, true)
-  window.removeEventListener('keyup', onKeyup, true)
-})
+// The letters are placed in a dialog; typing waits while it is open.
+const { lettersOpen, letterRowsDraft, alphasDraft, openLetters, applyLetters, wantsLetters } = useLetters({ session: () => props.session, layer })
+const { typing } = useTypeToAssign({ session: () => props.session, layer, selection, selected, view, lettersOpen, knobs })
 
 const maxLayers = props.session.info.max_layers
 /** One layer change at a time: each builds on the count the last one left. */
@@ -305,83 +170,13 @@ async function changeLayers(by: number) {
 }
 const addLayer = () => changeLayers(1)
 const removeLayer = () => changeLayers(-1)
-// --- Letters -------------------------------------------------------------------
-// The whole block of letters at once: where its rows are is remembered, so
-// another arrangement is a matter of picking it.
-const lettersOpen = ref(false)
-const letterRowsDraft = ref<number[][]>([[], [], []])
-const alphasDraft = ref(ALPHAS[0].id)
-function openLetters() {
-  letterRowsDraft.value = [0, 1, 2].map((row) => [...(props.session.letterRows[row] ?? [])])
-  alphasDraft.value = guessAlphas(props.session.layers[layer.value], letterRowsDraft.value).id
-  lettersOpen.value = true
-}
-async function applyLetters() {
-  const rows = letterRowsDraft.value
-  const alphas = ALPHAS.find((a) => a.id === alphasDraft.value) ?? ALPHAS[0]
-  const onLayer = layer.value
-  lettersOpen.value = false
-  const done = await attempt(async () => {
-    await setLetterRows(props.session, rows)
-    for (const [pos, action] of letterActions(rows, alphas)) {
-      const before = props.session.layers[onLayer]?.[pos]
-      if (before === undefined) continue
-      // What a key does when held stays; only the letter it types changes.
-      const next: Action = typeof before === 'object' && 'HoldTap' in before && typeof action === 'object' && 'Basic' in action ? { HoldTap: { ...before.HoldTap, tap: action.Basic } } : action
-      if (JSON.stringify(next) !== JSON.stringify(before)) await setAction(props.session, onLayer, pos, next)
-    }
-    return true
-  })
-  if (done) toast(`${alphas.name} is on layer ${onLayer}`)
-}
-
-/**
- * A keyboard big enough for the alphabet that types no letter yet: point at
- * the quick way to place them. A macro pad has no use for it.
- */
-const wantsLetters = computed(() => {
-  const knobs = knobPositions(props.session)
-  const switches = props.session.layout.filter((key, pos) => hasKey(key) && !knobs.includes(pos)).length
-  if (switches < 26) return false
-  const usages = [...JSON.stringify(props.session.layers).matchAll(/"Key":(\d+)/g)].map((match) => Number(match[1]))
-  return !usages.some((usage) => usage >= 0x04 && usage <= 0x1d)
-})
-
 const layerElsewhere = computed(() => held.value.elsewhere.size > 0 && topLayer.value !== undefined && topLayer.value !== layer.value)
 const selectedAction = computed(() => (selected.value === undefined ? undefined : actions.value[selected.value]))
 const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify(actions.value[pos]))).size > 1)
 
 // --- Selecting several keys by dragging across them -----------------------------
 const board = ref<HTMLElement>()
-const marquee = ref<{ x: number; y: number; w: number; h: number }>()
-function bandDown(event: PointerEvent) {
-  if (event.button !== 0 || (event.target as Element).closest('[data-pos], button')) return
-  const start = { x: event.clientX, y: event.clientY }
-  const kept = event.shiftKey ? [...selection.value] : []
-  const move = (now: PointerEvent) => {
-    const box = { x: Math.min(start.x, now.clientX), y: Math.min(start.y, now.clientY), w: Math.abs(now.clientX - start.x), h: Math.abs(now.clientY - start.y) }
-    if (!marquee.value && box.w + box.h < 6) return
-    marquee.value = box
-    const inside = [...(board.value?.querySelectorAll<SVGElement>('[data-pos]') ?? [])]
-      .filter((key) => {
-        const r = key.getBoundingClientRect()
-        return r.left < box.x + box.w && r.right > box.x && r.top < box.y + box.h && r.bottom > box.y
-      })
-      .map((key) => Number(key.dataset.pos))
-    selection.value = [...new Set([...kept, ...inside])]
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener(
-    'pointerup',
-    () => {
-      window.removeEventListener('pointermove', move)
-      // A plain click beside the keys lets go of the selection.
-      if (!marquee.value && !event.shiftKey) selection.value = []
-      marquee.value = undefined
-    },
-    { once: true },
-  )
-}
+const { marquee, bandDown } = useMarquee({ board, selection })
 const missingRemote = computed(() => props.session.layout.length > positionCount(props.session))
 </script>
 
