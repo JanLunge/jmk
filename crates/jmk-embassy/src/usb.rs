@@ -372,6 +372,17 @@ impl Handler for BusState {
     }
 }
 
+/// `uid` in lowercase hex, two digits a byte.
+fn serial(uid: [u8; 8]) -> heapless::String<16> {
+    use core::fmt::Write;
+    let mut text = heapless::String::new();
+    for byte in uid {
+        // Sixteen digits always fit.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
 pub struct Usb<D: Driver<'static>> {
     device: UsbDevice<'static, D>,
     keyboard: Keyboard<D>,
@@ -386,8 +397,10 @@ struct ConfigChannel<D: Driver<'static>>(HidReaderWriter<'static, D, REPORT_SIZE
 struct Mouse<D: Driver<'static>>(HidWriter<'static, D, MOUSE_REPORT_SIZE>);
 
 impl<D: Driver<'static>> Usb<D> {
-    /// Must be called at most once.
-    pub fn new(driver: D) -> Self {
+    /// Must be called at most once. `uid` is the chip's unique id, which
+    /// becomes the USB serial number.
+    pub fn new(driver: D, uid: [u8; 8]) -> Self {
+        static SERIAL: StaticCell<heapless::String<16>> = StaticCell::new();
         static CONFIG_DESC: StaticCell<[u8; 256]> = StaticCell::new();
         static BOS_DESC: StaticCell<[u8; 64]> = StaticCell::new();
         static CONTROL_BUF: StaticCell<[u8; 128]> = StaticCell::new();
@@ -402,6 +415,9 @@ impl<D: Driver<'static>> Usb<D> {
         let mut config = Config::new(VID, PID);
         config.manufacturer = Some(MANUFACTURER);
         config.product = Some(PRODUCT);
+        // The chip id in hex, as the configurator and the CLI show it: lets
+        // a computer tell boards apart in its device list before asking one.
+        config.serial_number = Some(SERIAL.init(serial(uid)).as_str());
         config.max_power = 100;
 
         let mut builder = Builder::new(

@@ -266,7 +266,7 @@ async fn main(_spawner: Spawner) {
         let driver = Driver::new(p.USBD, Irqs, HardwareVbusDetect::new(Irqs));
         #[cfg(feature = "bringup")]
         bringup::reached(5);
-        let usb = Usb::new(driver);
+        let usb = Usb::new(driver, board.uid);
         #[cfg(feature = "bringup")]
         bringup::reached(6);
         usb.run(&usb_reports, &config_queues).await;
