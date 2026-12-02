@@ -45,6 +45,16 @@ export type Wireless =
   | 'PreferBluetooth'
   | 'ToggleOutput'
 
+/** Bluetooth as a keyboard with a radio has it right now (crates/jmk-proto, `WirelessStatus`). */
+export interface WirelessStatus {
+  /** The profile in use, counted from 0. */
+  profile: number
+  /** One bit per profile that has a host paired. */
+  paired: number
+  /** The host of the profile in use is connected. */
+  connected: boolean
+}
+
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
 
 export type HoldTapFlavor = 'TapPreferred' | 'Balanced' | 'HoldPreferred'
@@ -394,6 +404,10 @@ export type Request =
   | 'GetPointers'
   /** Up to four per board. */
   | { SetPointers: Pointer[] }
+  /** The hosts a keyboard with a radio is paired with. */
+  | 'GetWireless'
+  /** What a Bluetooth key does when pressed: another profile, or forget the host of the one in use. */
+  | { Wireless: Wireless }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
   /** The app scrolls for the trackball while this is renewed (see HOST_SCROLL_MS), or stops with false. */
@@ -446,6 +460,7 @@ export type Response =
   | { LightPower: Pin | null }
   | { Sensors: FoundSensor[] }
   | { Pointers: PointerStatus[] }
+  | { Wireless: WirelessStatus }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

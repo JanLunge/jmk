@@ -290,6 +290,7 @@ async fn main(_spawner: Spawner) {
                 &ble_reports,
                 &config_queues,
                 &link_queues,
+                &radio_name(board.uid),
             )
             .await;
         }
@@ -376,6 +377,17 @@ fn start_watchdog(wdt: embassy_nrf::Peri<'static, WDT>, seconds: u32) -> [Watchd
 }
 
 /// The identifier the chip was given in the factory.
+/// The name the keyboard goes by over Bluetooth: the product's, then the
+/// last four digits of its serial number, which the configurator shows
+/// too. Two keyboards in a room can be told apart by it when pairing.
+fn radio_name(uid: [u8; 8]) -> heapless::String<24> {
+    use core::fmt::Write;
+    let mut name = heapless::String::new();
+    // Twelve letters, a space and four digits always fit.
+    let _ = write!(name, "{} {:02x}{:02x}", jmk_embassy::usb::PRODUCT, uid[6], uid[7]);
+    name
+}
+
 fn device_id() -> [u8; 8] {
     let mut id = [0u8; 8];
     id[..4].copy_from_slice(&pac::FICR.deviceid(0).read().to_le_bytes());

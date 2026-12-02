@@ -116,6 +116,26 @@ const OUTPUT_REPORT: u8 = 2;
 
 static CONNECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The profile in use and, one bit each, the profiles with a host: kept
+/// for the configurator, which asks from outside this module's task.
+static PROFILE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static PAIRED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Note what `bonds` holds, after loading and after every change.
+fn note_profiles(bonds: &Bonds<'_>) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let paired =
+        bonds.profiles().iter().enumerate().fold(0u8, |bits, (at, host)| bits | ((host.is_some() as u8) << at));
+    PROFILE.store(bonds.active() as u8, Relaxed);
+    PAIRED.store(paired, Relaxed);
+}
+
+/// The hosts this keyboard is paired with, for [`jmk_proto::Request::GetWireless`].
+pub fn status() -> jmk_proto::WirelessStatus {
+    use core::sync::atomic::Ordering::Relaxed;
+    jmk_proto::WirelessStatus { profile: PROFILE.load(Relaxed), paired: PAIRED.load(Relaxed), connected: connected() }
+}
+
 /// True while a host is connected over Bluetooth.
 pub fn connected() -> bool {
     CONNECTED.load(core::sync::atomic::Ordering::Relaxed)
@@ -295,6 +315,7 @@ pub async fn run(
     reports: &HidQueues,
     config: &ConfigQueues,
     link: &LinkQueues,
+    name: &str,
 ) {
     let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, 1, BONDS_MAX> =
         HostResources::new();
@@ -303,9 +324,10 @@ pub async fn run(
         // Cannot fail: the table has room for all of them.
         let _ = stack.add_bond_information(bond.clone());
     }
+    note_profiles(&bonds);
     let bonds = &RefCell::new(bonds);
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
-        name: PRODUCT,
+        name,
         appearance: &appearance::human_interface_device::KEYBOARD,
     })) else {
         return;
@@ -348,7 +370,7 @@ pub async fn run(
                             Timer::after(Duration::from_secs(1)).await;
                         }
                     } else if let Some(command) =
-                        serve_host(&stack, &mut peripheral, &server, bonds, reports, config).await
+                        serve_host(&stack, &mut peripheral, &server, bonds, reports, config, name).await
                     {
                         apply(&stack, bonds, command);
                     }
@@ -386,6 +408,7 @@ async fn serve_host<'values>(
     bonds: &RefCell<Bonds<'_>>,
     reports: &HidQueues,
     config: &ConfigQueues,
+    name: &str,
 ) -> Option<Wireless> {
     let commanded = async {
         loop {
@@ -396,7 +419,7 @@ async fn serve_host<'values>(
         }
     };
     let serve = async {
-        let Ok(connection) = advertise(peripheral, server).await else {
+        let Ok(connection) = advertise(peripheral, server, name).await else {
             Timer::after(Duration::from_secs(1)).await;
             return None;
         };
@@ -477,6 +500,7 @@ fn apply(
         }
         Wireless::PreferUsb | Wireless::PreferBluetooth | Wireless::ToggleOutput => Ok(()),
     };
+    note_profiles(&bonds);
     #[cfg(feature = "bringup")]
     crate::bringup::note(format_args!("{:?}: profile {} now", command, bonds.active()));
 }
@@ -505,6 +529,7 @@ fn judge_host(
             if bonds.active_host().is_none() || own(bond) {
                 // If flash fails the bond lasts until the next restart.
                 let _ = bonds.set_active_host(Some(bond.clone()));
+                note_profiles(&bonds);
                 Trust::Granted
             } else {
                 // Keys are not handed out then, so this should not come;
@@ -868,20 +893,20 @@ async fn reach_other_half<'d>(
 async fn advertise<'values, 'server>(
     peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &'server Server<'values>,
+    name: &str,
 ) -> Result<GattConnection<'values, 'server, DefaultPacketPool>, BleHostError<nrf_sdc::Error>> {
     let mut data = [0; 31];
     let len = AdStructure::encode_slice(
         &[
             AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-            AdStructure::IncompleteServiceUuids16(&[
-                service::HUMAN_INTERFACE_DEVICE.to_le_bytes(),
-                service::BATTERY.to_le_bytes(),
-            ]),
+            // Only the one a host looks for: with the serial in the name,
+            // a second one would not fit the 31 bytes.
+            AdStructure::IncompleteServiceUuids16(&[service::HUMAN_INTERFACE_DEVICE.to_le_bytes()]),
             AdStructure::Unknown {
                 ty: 0x19, // Appearance
                 data: &appearance::human_interface_device::KEYBOARD.to_le_bytes(),
             },
-            AdStructure::CompleteLocalName(PRODUCT.as_bytes()),
+            AdStructure::CompleteLocalName(name.as_bytes()),
         ],
         &mut data,
     )?;

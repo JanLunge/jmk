@@ -104,6 +104,12 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Request::GetKeyParts => Ok(Response::KeyParts(self.config.key_parts.clone())),
             Request::SetKeyParts(parts) => self.set_key_parts(parts),
             Request::GetBattery => self.get_battery(),
+            Request::GetWireless => self.pins.wireless().map(Response::Wireless).ok_or(Error::Unsupported),
+            Request::Wireless(command) => {
+                self.pins.wireless().ok_or(Error::Unsupported)?;
+                out.wireless(command);
+                Ok(Response::Ok)
+            }
             Request::GetSplitStatus => self.get_split_status(),
             Request::Save => self.save(),
             Request::ResolveSplit { keep_this } => self.resolve_split(keep_this),

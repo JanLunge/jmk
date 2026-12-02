@@ -8,6 +8,8 @@ import type {
   DeviceEvent,
   DeviceMessage,
   FoundSensor,
+  Wireless,
+  WirelessStatus,
   HardwareConfig,
   HoldTapProfile,
   Info,
@@ -63,6 +65,8 @@ export const KEY_PARTS_PROTOCOL = 20
 export const RADIO_PROTOCOL = 22
 /** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
 export const WIRELESS_PROTOCOL = 23
+/** Firmware that tells which hosts it is paired with, and takes the Bluetooth keys' commands from the configurator. */
+export const PAIRING_PROTOCOL = 28
 /** Firmware with the ripple effect and a pin that switches the lights' power. */
 export const LIGHT_POWER_PROTOCOL = 24
 /** Firmware with 16 indicators, a brightness for each, and ones that show the top layer's colour. */
@@ -319,6 +323,8 @@ export class KeyboardClient {
   lightPower = (): Promise<Pin | null> => this.expect('GetLightPower', 'LightPower')
   setLightPower = (pin: Pin | null) => this.ok({ SetLightPower: pin })
   findSensors = (): Promise<FoundSensor[]> => this.expect('FindSensors', 'Sensors')
+  wireless = (): Promise<WirelessStatus> => this.expect('GetWireless', 'Wireless')
+  sendWireless = (command: Wireless) => this.ok({ Wireless: command })
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

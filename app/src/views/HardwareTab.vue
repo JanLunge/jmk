@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import BluetoothCard from '../components/BluetoothCard.vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
 import HalfSwitch from '../components/HalfSwitch.vue'
@@ -13,10 +14,10 @@ import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
-import { SCAN_PROTOCOL } from '../lib/client'
+import { PAIRING_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, canSetPointers, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -280,6 +281,16 @@ async function updateFirmware() {
  * request on. Nothing is erased. The first screen then finds them.
  */
 const confirmBoot = ref(false)
+
+// --- Bluetooth -----------------------------------------------------------------
+const pairs = (half: Session) => hasRadio(half) && half.info.protocol >= PAIRING_PROTOCOL && !half.closed
+/** The half that computers pair with, where it can be asked: the keyboard itself, or the main half of a split. */
+const radioHalf = computed(() => {
+  const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].filter(pairs)
+  return halves.find((half) => role(half) === 'single' || radioLink(half.hardware)?.main || !radioLink(half.hardware))
+})
+/** A keyboard with a radio whose main half is not here. */
+const radioElsewhere = computed(() => !radioHalf.value && pairs(props.session))
 /** A half reached only through the cable cannot be erased and then sent on: erased, it no longer listens on the cable. */
 const eraseNeedsUsb = computed(() => !!otherHalf.value && [props.session, otherHalf.value].some((half) => half.transport.kind === 'cable'))
 /** With `erase`, wiring, layout and keymap go first: after the next install the keyboard is a new one. */
@@ -483,6 +494,11 @@ async function toBootloader(erase = false) {
         <p class="muted small">If one click registers twice or only every second click, try another knob type.</p>
       </div>
 
+      <BluetoothCard v-if="radioHalf" :key="radioHalf.id" :session="radioHalf" />
+      <div v-else-if="radioElsewhere" class="card col" data-test="bluetooth-elsewhere">
+        <h2>Bluetooth</h2>
+        <p class="muted">Computers pair with the main half, which is not plugged in. Plug it into this computer to see and change what it is paired with.</p>
+      </div>
 
       <div class="card col">
         <h2>Firmware</h2>

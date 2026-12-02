@@ -19,6 +19,7 @@ use jmk_core::{
     ComboOptions,
     HoldTapProfile,
     MacroStep,
+    Wireless,
 };
 use serde::{
     Deserialize,
@@ -36,8 +37,9 @@ use serde::{
 /// 25 [`Shows::TopLayer`], [`Request::SetIndicatorLevels`] and 16 indicators;
 /// 26 [`Request::FindSensors`]; 27 a list of pointers,
 /// [`Request::SetPointers`], which replaced [`Request::GetPointing`] and
-/// [`Request::SetPointing`]; those still work on the first trackball.
-pub const PROTOCOL_VERSION: u16 = 27;
+/// [`Request::SetPointing`]; those still work on the first trackball;
+/// 28 [`Request::GetWireless`] and [`Request::Wireless`].
+pub const PROTOCOL_VERSION: u16 = 28;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -1015,6 +1017,25 @@ pub enum Request {
     /// free like those of the wiring; I2C devices may share two pins, at
     /// different addresses.
     SetPointers(Vec<Pointer, MAX_POINTERS>),
+    /// Which hosts a keyboard with a radio is paired with; answered with
+    /// [`Response::Wireless`]. Refused with [`Error::Unsupported`] by a
+    /// board without a radio.
+    GetWireless,
+    /// Do what a [`jmk_core::Basic::Wireless`] key does when pressed: switch
+    /// to another profile, or forget the host of the one in use so that
+    /// another can pair there.
+    Wireless(Wireless),
+}
+
+/// Bluetooth as a keyboard with a radio has it right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirelessStatus {
+    /// The profile in use, counted from 0.
+    pub profile: u8,
+    /// One bit per profile that has a host paired.
+    pub paired: u8,
+    /// The host of the profile in use is connected.
+    pub connected: bool,
 }
 
 /// How long one [`Request::HostScroll`] lasts.
@@ -1065,6 +1086,7 @@ pub enum Response {
     IndicatorLevels(Vec<u8, MAX_INDICATORS>),
     Sensors(Vec<FoundSensor, MAX_FOUND_SENSORS>),
     Pointers(Vec<PointerStatus, MAX_POINTERS>),
+    Wireless(WirelessStatus),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

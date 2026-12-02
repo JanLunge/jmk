@@ -2404,3 +2404,15 @@ fn swapping_the_main_half_over_the_link_saves_both_halves() {
     right.kb.reboot();
     assert_eq!(right.kb.request(Request::GetHardware), Response::Hardware(role(true)), "the right half kept it");
 }
+
+#[test]
+fn a_board_without_a_radio_has_no_hosts_to_tell_of() {
+    let mut left = Rig::new(Wiring::direct(&[7]));
+    // The simulator's boards have no Bluetooth hosts: the question and the
+    // commands are refused instead of answered with something made up.
+    assert_eq!(left.kb.request(Request::GetWireless), Response::Error(Error::Unsupported));
+    assert_eq!(
+        left.kb.request(Request::Wireless(jmk_core::Wireless::ForgetProfile)),
+        Response::Error(Error::Unsupported)
+    );
+}
