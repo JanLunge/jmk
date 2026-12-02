@@ -14,7 +14,7 @@ const OWN_KEY_MS = 350
 
 function typedByJmkKeyboard(): boolean {
   const now = performance.now()
-  return app.sessions.some((s) => s.transport.kind === 'usb' && !s.closed && (s.pressed.size > 0 || now - s.lastKeyAt < OWN_KEY_MS))
+  return app.sessions.some((s) => (s.transport.kind === 'usb' || s.transport.kind === 'bluetooth') && !s.closed && (s.pressed.size > 0 || now - s.lastKeyAt < OWN_KEY_MS))
 }
 
 export function useTypeToAssign(options: {

@@ -12,6 +12,16 @@
 //! ([`Wireless::ForgetProfile`]). Switching profiles lets the connected
 //! host go.
 //!
+//! # The configurator
+//!
+//! The host of the profile in use can configure the keyboard too: the
+//! report map has the same 64-byte vendor reports as the USB channel, as
+//! one more numbered report beside keys, media keys and mouse. A frame
+//! needs a packet of 67 bytes, which hosts ask for by themselves. The
+//! keyboard answers on USB or here, wherever the configurator spoke last
+//! (`ConfigQueues`). A host that paired before this channel existed keeps
+//! the old report map until it forgets the keyboard and pairs anew.
+//!
 //! # The link between halves
 //!
 //! The halves exchange the same bytes as over a cable, through a service
@@ -54,7 +64,10 @@ use embassy_time::{
 use heapless::Vec;
 use jmk_core::Wireless;
 use jmk_embassy::link::Queues as LinkQueues;
-use jmk_embassy::queue::HidQueues;
+use jmk_embassy::queue::{
+    ConfigQueues,
+    HidQueues,
+};
 use jmk_embassy::usb::{
     report_map,
     MANUFACTURER,
@@ -63,6 +76,7 @@ use jmk_embassy::usb::{
     REPORT_MAP_SIZE,
     VID,
 };
+use jmk_proto::frame::REPORT_SIZE;
 use nrf_sdc::SoftdeviceController;
 use trouble_host::prelude::*;
 
@@ -95,6 +109,8 @@ const HOST_SECURITY_TIMEOUT: Duration = Duration::from_secs(30);
 const KEYBOARD_REPORT_ID: u8 = 1;
 const CONSUMER_REPORT_ID: u8 = 2;
 const MOUSE_REPORT_ID: u8 = 3;
+/// The configurator's channel, as on USB: 64 bytes each way.
+const CONFIG_REPORT_ID: u8 = 4;
 const INPUT_REPORT: u8 = 1;
 const OUTPUT_REPORT: u8 = 2;
 
@@ -143,7 +159,8 @@ const LINK_TO_MAIN: [u8; 16] = 0x4a4d4b03_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le
 /// Bytes per packet: what fits without negotiating a larger one.
 const LINK_CHUNK: usize = 20;
 
-static REPORT_MAP: [u8; REPORT_MAP_SIZE] = report_map(KEYBOARD_REPORT_ID, CONSUMER_REPORT_ID, MOUSE_REPORT_ID);
+static REPORT_MAP: [u8; REPORT_MAP_SIZE] =
+    report_map(KEYBOARD_REPORT_ID, CONSUMER_REPORT_ID, MOUSE_REPORT_ID, CONFIG_REPORT_ID);
 
 /// HID version 1.11, no country, remote wake and normally connectable.
 const HID_INFORMATION: [u8; 4] = [0x11, 0x01, 0x00, 0x03];
@@ -186,6 +203,21 @@ struct HidService {
     #[descriptor(uuid = descriptors::REPORT_REFERENCE, read, value = [MOUSE_REPORT_ID, INPUT_REPORT])]
     #[characteristic(uuid = characteristic::REPORT, read, notify, permissions(encrypted))]
     mouse_input: [u8; 7],
+    /// Frames to the configurator.
+    #[descriptor(uuid = descriptors::REPORT_REFERENCE, read, value = [CONFIG_REPORT_ID, INPUT_REPORT])]
+    #[characteristic(uuid = characteristic::REPORT, read, notify, value = [0; REPORT_SIZE], permissions(encrypted))]
+    config_input: [u8; REPORT_SIZE],
+    /// Frames from the configurator.
+    #[descriptor(uuid = descriptors::REPORT_REFERENCE, read, value = [CONFIG_REPORT_ID, OUTPUT_REPORT])]
+    #[characteristic(
+        uuid = characteristic::REPORT,
+        read,
+        write,
+        write_without_response,
+        value = [0; REPORT_SIZE],
+        permissions(encrypted)
+    )]
+    config_output: [u8; REPORT_SIZE],
 }
 
 /// The cable's two directions. The bytes are a stream: where one packet
@@ -261,6 +293,7 @@ pub async fn run(
     address: [u8; 6],
     bonds: Bonds<'_>,
     reports: &HidQueues,
+    config: &ConfigQueues,
     link: &LinkQueues,
 ) {
     let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, 1, BONDS_MAX> =
@@ -314,7 +347,9 @@ pub async fn run(
                         if serve_main_half(&stack, &mut peripheral, &server, bonds, link).await.is_err() {
                             Timer::after(Duration::from_secs(1)).await;
                         }
-                    } else if let Some(command) = serve_host(&stack, &mut peripheral, &server, bonds, reports).await {
+                    } else if let Some(command) =
+                        serve_host(&stack, &mut peripheral, &server, bonds, reports, config).await
+                    {
                         apply(&stack, bonds, command);
                     }
                 }
@@ -350,6 +385,7 @@ async fn serve_host<'values>(
     server: &Server<'values>,
     bonds: &RefCell<Bonds<'_>>,
     reports: &HidQueues,
+    config: &ConfigQueues,
 ) -> Option<Wireless> {
     let commanded = async {
         loop {
@@ -383,10 +419,16 @@ async fn serve_host<'values>(
             // Whatever was typed while no host listened must not arrive now.
             reports.clear();
             CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
-            select(send_reports(server, &connection, reports), report_battery(server, &connection)).await;
+            select3(
+                send_reports(server, &connection, reports),
+                report_battery(server, &connection),
+                send_config(server, &connection, config),
+            )
+            .await;
         };
-        let ended = select(handle_events(stack, server, &connection, bonds, &trusted), serve).await;
+        let ended = select(handle_events(stack, server, &connection, bonds, &trusted, config), serve).await;
         CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        config.radio_gone();
         if let Either::Second(()) = ended {
             connection.raw().disconnect();
         }
@@ -398,6 +440,7 @@ async fn serve_host<'values>(
             // The connection, if there was one, ended with its future;
             // make sure the host hears so at once.
             CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+            config.radio_gone();
             Some(command)
         }
     }
@@ -864,6 +907,7 @@ async fn handle_events(
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
     bonds: &RefCell<Bonds<'_>>,
     trusted: &Signal<NoopRawMutex, ()>,
+    config: &ConfigQueues,
 ) {
     let mut granted = false;
     loop {
@@ -901,6 +945,15 @@ async fn handle_events(
                     if granted && write.handle() == server.hid.keyboard_output.handle {
                         write.with_data(|_, bytes| bytes.first().copied().map(jmk_embassy::usb::set_locks));
                     }
+                    // The configurator, from a host that is this profile's own.
+                    if granted && write.handle() == server.hid.config_output.handle {
+                        write.with_data(|_, bytes| {
+                            let mut frame = [0u8; REPORT_SIZE];
+                            let len = bytes.len().min(REPORT_SIZE);
+                            frame[..len].copy_from_slice(&bytes[..len]);
+                            config.from_radio(frame);
+                        });
+                    }
                 }
                 if let Ok(reply) = event.accept() {
                     reply.send().await;
@@ -930,6 +983,19 @@ async fn send_reports(
                 let _ = server.hid.mouse_input.notify(connection, &report, true).await;
             }
         }
+    }
+}
+
+/// Notify the host of the keyboard's frames for the configurator. They
+/// only come while a configurator there has spoken last.
+async fn send_config(
+    server: &Server<'_>,
+    connection: &GattConnection<'_, '_, DefaultPacketPool>,
+    config: &ConfigQueues,
+) {
+    loop {
+        let frame = config.next_for_radio().await;
+        let _ = server.hid.config_input.notify(connection, &frame, true).await;
     }
 }
 

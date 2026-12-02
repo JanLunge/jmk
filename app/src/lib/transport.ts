@@ -1,12 +1,13 @@
-// How reports reach a keyboard: USB (WebHID), a virtual keyboard running
-// in the WebAssembly bridge, or the cable from the other half of a split.
+// How reports reach a keyboard: USB or Bluetooth (both WebHID), a virtual
+// keyboard running in the WebAssembly bridge, or the cable from the other
+// half of a split.
 // All look the same to the rest of the app.
 
 import type { HostEvent, Wiring } from './protocol'
 import { bridge } from './wasm'
 
 export interface Transport {
-  readonly kind: 'usb' | 'virtual' | 'cable'
+  readonly kind: 'usb' | 'bluetooth' | 'virtual' | 'cable'
   readonly label: string
   send(report: number[]): Promise<void>
   /** Called for every 64-byte report from the keyboard. */
@@ -23,8 +24,21 @@ export function usbSupported(): boolean {
   return 'hid' in navigator
 }
 
+/**
+ * The report the configurator's channel has on this device. Over USB the
+ * channel is a device of its own and its reports have no number (0). Over
+ * Bluetooth the keyboard is one device for everything, and the channel's
+ * reports are told from the keys' by their number.
+ */
+export function configReportId(device: Pick<HIDDevice, 'collections'>): number {
+  const channel = device.collections.find((collection) => collection.usagePage === VENDOR_USAGE_PAGE)
+  return channel?.outputReports?.[0]?.reportId ?? channel?.inputReports?.[0]?.reportId ?? 0
+}
+
 export class UsbTransport implements Transport {
-  readonly kind = 'usb'
+  readonly kind: 'usb' | 'bluetooth'
+  /** See `configReportId`. */
+  private readonly reportId: number
   onReport: (report: number[]) => void = () => {}
   onClose: () => void = () => {}
   private readonly onDisconnect = (event: HIDConnectionEvent) => {
@@ -32,14 +46,21 @@ export class UsbTransport implements Transport {
   }
 
   private constructor(private readonly device: HIDDevice) {
+    this.reportId = configReportId(device)
+    // WebHID does not say how a device is connected. A keyboard that sends
+    // its keys and the configurator's channel as one device is on Bluetooth.
+    this.kind = this.reportId === 0 ? 'usb' : 'bluetooth'
     device.addEventListener('inputreport', (event) => {
+      // On Bluetooth the keys come through here too; they are not for us.
+      if (event.reportId !== this.reportId) return
       this.onReport(Array.from(new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)))
     })
     navigator.hid.addEventListener('disconnect', this.onDisconnect)
   }
 
   get label(): string {
-    return this.device.productName || 'JMK keyboard'
+    const name = this.device.productName || 'JMK keyboard'
+    return this.kind === 'bluetooth' ? `${name} (Bluetooth)` : name
   }
 
   static async open(device: HIDDevice): Promise<UsbTransport> {
@@ -48,7 +69,7 @@ export class UsbTransport implements Transport {
   }
 
   async send(report: number[]): Promise<void> {
-    await this.device.sendReport(0, new Uint8Array(report))
+    await this.device.sendReport(this.reportId, new Uint8Array(report))
   }
 
   async close(): Promise<void> {

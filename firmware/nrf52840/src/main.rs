@@ -283,7 +283,15 @@ async fn main(_spawner: Spawner) {
         if let Ok(controller) = controller(controller_peripherals, &mut rng, mpsl, &mut memory) {
             #[cfg(feature = "bringup")]
             bringup::reached(17);
-            ble::run(controller, bluetooth_address(), bonds::Bonds::load(flash), &ble_reports, &link_queues).await;
+            ble::run(
+                controller,
+                bluetooth_address(),
+                bonds::Bonds::load(flash),
+                &ble_reports,
+                &config_queues,
+                &link_queues,
+            )
+            .await;
         }
         // Without Bluetooth the keyboard still works over USB.
         core::future::pending::<()>().await;

@@ -234,7 +234,7 @@ const previews = computed(() =>
                   <template v-if="updateDue(session)"> · <span class="due" data-test="found-update-due">update ready, open to install</span></template>
                   <template v-else-if="updateNeedsUsb(session)"> · <span class="due">update ready, plug it in by USB to install</span></template>
                   <template v-if="session.transport.kind === 'cable'"> · over the cable</template>
-                  <template v-if="session.transport.kind === 'usb'"> · serial …{{ serial(session) }}</template>
+                  <template v-if="session.transport.kind === 'usb' || session.transport.kind === 'bluetooth'"> · serial …{{ serial(session) }}</template>
                 </span>
               </div>
               <span class="grow" />

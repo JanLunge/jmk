@@ -8,6 +8,7 @@ use core::sync::atomic::{
 };
 
 use embassy_futures::join::join;
+use embassy_futures::select::select;
 use embassy_usb::class::hid::{
     Config as HidConfig,
     HidBootProtocol,
@@ -214,11 +215,20 @@ const CONFIG_DESCRIPTOR: &[u8] = &[
 ];
 
 /// Where a collection's own items start: after usage page, usage and the
-/// collection opener.
-const COLLECTION_HEADER: usize = 6;
+/// collection opener (`0xA1, 0x01`, an application collection).
+const fn collection_header(descriptor: &[u8]) -> usize {
+    let mut at = 2;
+    while at < descriptor.len() {
+        if descriptor[at - 2] == 0xA1 && descriptor[at - 1] == 0x01 {
+            return at;
+        }
+        at += 1;
+    }
+    panic!("no application collection")
+}
 
 /// The descriptors a report map joins, in the order of `report_map`'s IDs.
-const REPORT_MAP_PARTS: [&[u8]; 3] = [KEYBOARD_DESCRIPTOR, CONSUMER_DESCRIPTOR, MOUSE_DESCRIPTOR];
+const REPORT_MAP_PARTS: [&[u8]; 4] = [KEYBOARD_DESCRIPTOR, CONSUMER_DESCRIPTOR, MOUSE_DESCRIPTOR, CONFIG_DESCRIPTOR];
 /// Prefix of a Report ID item with one byte of data (HID 1.11, §6.2.2.7).
 const REPORT_ID_PREFIX: u8 = 0x85;
 /// The Report ID item `report_map` puts into each descriptor: the prefix,
@@ -235,19 +245,20 @@ pub const REPORT_MAP_SIZE: usize = {
     size
 };
 
-/// The keyboard, consumer and mouse descriptors as one report map with
-/// report IDs, for transports that carry all reports in one HID device
-/// (Bluetooth).
-pub const fn report_map(keyboard_id: u8, consumer_id: u8, mouse_id: u8) -> [u8; REPORT_MAP_SIZE] {
-    let ids = [keyboard_id, consumer_id, mouse_id];
+/// The keyboard, consumer, mouse and configurator descriptors as one
+/// report map with report IDs, for transports that carry all reports in
+/// one HID device (Bluetooth).
+pub const fn report_map(keyboard_id: u8, consumer_id: u8, mouse_id: u8, config_id: u8) -> [u8; REPORT_MAP_SIZE] {
+    let ids = [keyboard_id, consumer_id, mouse_id, config_id];
     let mut map = [0; REPORT_MAP_SIZE];
     let mut at = 0;
     let mut part = 0;
     while part < REPORT_MAP_PARTS.len() {
         let (descriptor, id) = (REPORT_MAP_PARTS[part], ids[part]);
+        let header = collection_header(descriptor);
         let mut i = 0;
         while i < descriptor.len() {
-            if i == COLLECTION_HEADER {
+            if i == header {
                 map[at] = REPORT_ID_PREFIX;
                 map[at + 1] = id;
                 at += REPORT_ID_ITEM;
@@ -557,8 +568,10 @@ impl<D: Driver<'static>> ConfigChannel<D> {
         let (mut reader, mut writer) = self.0.split();
         let send = async {
             loop {
-                let report = queues.to_host.receive().await;
-                let _ = writer.write(&report).await;
+                let report = queues.next_for_usb().await;
+                // Given up when the configurator on the radio takes over:
+                // a write to a computer that is not there never ends.
+                let _ = select(writer.write(&report), queues.radio_takes_over()).await;
             }
         };
         let receive = async {
@@ -568,7 +581,7 @@ impl<D: Driver<'static>> ConfigChannel<D> {
                     Ok(len) => {
                         let mut report = [0u8; REPORT_SIZE];
                         report[..len].copy_from_slice(&buf[..len]);
-                        queues.from_host.send(report).await;
+                        queues.from_usb(report).await;
                     }
                     // Some drivers (nRF) fail a read at once while the bus
                     // is down instead of waiting. Retrying right away would
@@ -587,18 +600,21 @@ mod tests {
 
     #[test]
     fn report_map_is_all_descriptors_with_report_ids() {
-        let map = report_map(1, 2, 3);
-        let (keyboard, rest) = map.split_at(KEYBOARD_DESCRIPTOR.len() + 2);
-        let (consumer, mouse) = rest.split_at(CONSUMER_DESCRIPTOR.len() + 2);
-        for (part, descriptor, id) in
-            [(keyboard, KEYBOARD_DESCRIPTOR, 1), (consumer, CONSUMER_DESCRIPTOR, 2), (mouse, MOUSE_DESCRIPTOR, 3)]
+        let map = report_map(1, 2, 3, 4);
+        let mut rest = &map[..];
+        for (descriptor, id) in
+            [(KEYBOARD_DESCRIPTOR, 1), (CONSUMER_DESCRIPTOR, 2), (MOUSE_DESCRIPTOR, 3), (CONFIG_DESCRIPTOR, 4)]
         {
-            assert_eq!(part[..COLLECTION_HEADER], descriptor[..COLLECTION_HEADER]);
-            assert_eq!(part[COLLECTION_HEADER..COLLECTION_HEADER + 2], [0x85, id]);
-            assert_eq!(part[COLLECTION_HEADER + 2..], descriptor[COLLECTION_HEADER..]);
+            let (part, after) = rest.split_at(descriptor.len() + 2);
+            rest = after;
+            let header = collection_header(descriptor);
+            assert_eq!(part[..header], descriptor[..header]);
+            assert_eq!(part[header..header + 2], [0x85, id]);
+            assert_eq!(part[header + 2..], descriptor[header..]);
             // The ID must come directly after the collection opens.
-            assert_eq!(descriptor[COLLECTION_HEADER - 2..COLLECTION_HEADER], [0xA1, 0x01]);
+            assert_eq!(descriptor[header - 2..header], [0xA1, 0x01]);
         }
+        assert!(rest.is_empty());
     }
 
     /// Bits of input and feature reports a descriptor describes, by adding

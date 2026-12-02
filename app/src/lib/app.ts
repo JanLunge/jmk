@@ -410,11 +410,15 @@ export function addSession(session: Session, front = true): void {
   }
   // Over USB a half answers faster than over the cable: a half open both
   // ways stays the USB one.
-  if (session.transport.kind === 'cable') {
+  const old = app.sessions[index]
+  // Nor does Bluetooth replace USB: a keyboard that is plugged in and paired
+  // with this computer is reached both ways, and USB is the quick one.
+  if (session.transport.kind === 'cable' || (session.transport.kind === 'bluetooth' && old.transport.kind === 'usb' && !old.closed)) {
     session.client.close().catch(() => {})
+    // The keyboard answers whoever spoke last, and that was the connection just dropped: speak on the one kept.
+    if (session.transport.kind === 'bluetooth') old.client.meta().catch(() => {})
     return
   }
-  const old = app.sessions[index]
   // The same id keeps its place in the list, its split pairing and, if it
   // was in front, the view.
   session.id = old.id

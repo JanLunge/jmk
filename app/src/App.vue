@@ -66,6 +66,8 @@ onMounted(() => {
   runSmoothScrolling(() => scrollingBoards(app.sessions, halvesOf))
   // A keyboard plugged in later (or back from a firmware update) opens by itself.
   if ('hid' in navigator) navigator.hid.addEventListener('connect', reconnectUsb)
+  // A keyboard that was open over USB may still be here over Bluetooth once its cable is pulled.
+  if ('hid' in navigator) navigator.hid.addEventListener('disconnect', () => setTimeout(reconnectUsb, 500))
 })
 </script>
 
