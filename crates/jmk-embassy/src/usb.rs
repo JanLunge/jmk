@@ -26,6 +26,7 @@ use embassy_usb::{
     Handler,
     UsbDevice,
 };
+use jmk_device::HostState;
 use jmk_proto::frame::REPORT_SIZE;
 use static_cell::StaticCell;
 
@@ -277,6 +278,18 @@ static SUSPENDED: AtomicBool = AtomicBool::new(false);
 /// connected halves of a split, the one this is true for does the typing.
 pub fn listening() -> bool {
     configured() && !SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// What the computer on the other end of USB is doing: listening, asleep
+/// (configured, with the bus suspended), or not there.
+pub fn host() -> HostState {
+    if listening() {
+        HostState::Listening
+    } else if configured() {
+        HostState::Asleep
+    } else {
+        HostState::Away
+    }
 }
 
 static LOCKS: AtomicU8 = AtomicU8::new(0);
