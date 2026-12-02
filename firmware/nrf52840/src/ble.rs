@@ -130,10 +130,30 @@ fn note_profiles(bonds: &Bonds<'_>) {
     PAIRED.store(paired, Relaxed);
 }
 
+/// Keys go over Bluetooth while its host is connected, even with a
+/// computer on USB. The bring-up build starts so: it is for trying
+/// Bluetooth on a board that gets its power from the computer's USB port.
+static PREFER_BLUETOOTH: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(cfg!(feature = "bringup"));
+
+pub fn prefers_bluetooth() -> bool {
+    PREFER_BLUETOOTH.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn prefer_bluetooth(on: bool) {
+    PREFER_BLUETOOTH.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// The hosts this keyboard is paired with, for [`jmk_proto::Request::GetWireless`].
 pub fn status() -> jmk_proto::WirelessStatus {
     use core::sync::atomic::Ordering::Relaxed;
-    jmk_proto::WirelessStatus { profile: PROFILE.load(Relaxed), paired: PAIRED.load(Relaxed), connected: connected() }
+    jmk_proto::WirelessStatus {
+        profile: PROFILE.load(Relaxed),
+        paired: PAIRED.load(Relaxed),
+        connected: connected(),
+        usb: jmk_embassy::usb::configured(),
+        prefer_bluetooth: prefers_bluetooth(),
+    }
 }
 
 /// True while a host is connected over Bluetooth.
@@ -432,13 +452,20 @@ async fn serve_host<'values>(
         // Keys are only handed out to a profile without a host. Without
         // this a pairing would leave none to reconnect with.
         let _ = connection.raw().set_bondable(bonds.borrow().active_host().is_none());
+        log::info!(
+            "bluetooth: a host connected, profile {} {}",
+            bonds.borrow().active() + 1,
+            if bonds.borrow().active_host().is_some() { "has its host" } else { "is empty" }
+        );
         let trusted = Signal::<NoopRawMutex, ()>::new();
         let serve = async {
             if embassy_time::with_timeout(HOST_SECURITY_TIMEOUT, trusted.wait()).await.is_err() {
+                log::warn!("bluetooth: the host did not pair or prove itself in time, let go");
                 #[cfg(feature = "bringup")]
                 crate::bringup::note(format_args!("host not trusted in time"));
                 return;
             }
+            log::info!("bluetooth: the host is the profile's own, keys go to it");
             // Whatever was typed while no host listened must not arrive now.
             reports.clear();
             CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -522,25 +549,44 @@ fn judge_host(
                 Trust::Granted
             } else {
                 // The host of another profile.
+                log::warn!("bluetooth: refused, that host belongs to another profile");
                 Trust::Refused
             }
         }
         GattConnectionEvent::PairingComplete { bond: Some(bond), .. } => {
             if bonds.active_host().is_none() || own(bond) {
                 // If flash fails the bond lasts until the next restart.
-                let _ = bonds.set_active_host(Some(bond.clone()));
+                let kept = bonds.set_active_host(Some(bond.clone())).is_ok();
                 note_profiles(&bonds);
+                log::info!(
+                    "bluetooth: paired into profile {}{}",
+                    bonds.active() + 1,
+                    if kept { "" } else { ", not written to flash" }
+                );
                 Trust::Granted
             } else {
                 // Keys are not handed out then, so this should not come;
                 // if it does, they are not kept.
                 let _ = stack.remove_bond_information(bond.identity);
+                log::warn!("bluetooth: refused a pairing, the profile has another host");
                 Trust::Refused
             }
         }
         // A pairing without keys decides nothing: the stack reports one
         // too when the profile's host encrypts with its keys, and a
         // stranger that pairs so is never granted and times out.
+        GattConnectionEvent::PairingComplete { bond: None, .. } => {
+            log::info!("bluetooth: a pairing left no keys to keep");
+            Trust::Open
+        }
+        GattConnectionEvent::PairingFailed(_) => {
+            log::warn!("bluetooth: pairing failed");
+            Trust::Open
+        }
+        GattConnectionEvent::Disconnected { .. } => {
+            log::info!("bluetooth: the host is gone");
+            Trust::Open
+        }
         _ => Trust::Open,
     }
 }

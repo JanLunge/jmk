@@ -37,12 +37,37 @@ async function forget() {
   await send('ForgetProfile')
 }
 
+/** Where the keys go right now, in words. */
+const goesTo = computed(() => {
+  const now = status.value
+  if (!now) return ''
+  const radio = `profile ${now.profile + 1} over Bluetooth`
+  if (now.usb && !(now.prefer_bluetooth && now.connected)) return 'this computer, over USB'
+  if (now.connected) return radio
+  return paired(now.profile) ? `${radio}, once its device is in reach` : 'nowhere yet: this profile has no device'
+})
+
+// What the keyboard says about its radio, kept for looking into a pairing
+// that did not work: read it from the developer console as `__pogRadioLog`.
+const radioLog: string[] = []
+;(globalThis as { __pogRadioLog?: string[] }).__pogRadioLog = radioLog
+const logBefore = props.session.client.onLog
+
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   read()
   timer = setInterval(read, 2000)
+  props.session.client.onLog = (level, text) => {
+    radioLog.push(`${new Date().toLocaleTimeString()} ${level} ${text}`)
+    if (radioLog.length > 400) radioLog.shift()
+  }
+  props.session.client.watchLog(true).catch(() => {})
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  props.session.client.onLog = logBefore
+  if (!props.session.closed) props.session.client.watchLog(false).catch(() => {})
+})
 </script>
 
 <template>
@@ -64,9 +89,17 @@ onBeforeUnmount(() => clearInterval(timer))
         <button v-else class="btn small ghost" :data-test="'bt-use-' + profile" @click="send({ Profile: profile })">Use</button>
       </li>
     </ul>
+    <div class="col output" data-test="bt-output">
+      <span>Keys go to <strong>{{ goesTo }}</strong>.</span>
+      <div class="pills row" role="radiogroup" aria-label="Where the keys go while a computer is on USB">
+        <button class="pill" :class="{ on: !status.prefer_bluetooth }" role="radio" :aria-checked="!status.prefer_bluetooth" title="Keys go over USB whenever the keyboard is plugged into a computer, and over Bluetooth otherwise" data-test="bt-prefer-usb" @click="send('PreferUsb')">USB when plugged in</button>
+        <button class="pill" :class="{ on: status.prefer_bluetooth }" role="radio" :aria-checked="status.prefer_bluetooth" title="Keys go to the profile's device over Bluetooth also while the keyboard is plugged in, for instance to charge" data-test="bt-prefer-bluetooth" @click="send('PreferBluetooth')">Bluetooth, also when plugged in</button>
+      </div>
+      <span class="muted small">The choice lasts until the keyboard restarts; then it is USB when plugged in again.</span>
+    </div>
     <div v-if="!paired(status.profile)" class="note" data-test="bt-pair-hint">
       <strong>Ready to pair.</strong> Open the Bluetooth settings of the computer and pick
-      <strong class="mono">{{ radioName }}</strong>. Without a USB cable to that computer, the keyboard types there as soon as it is paired.
+      <strong class="mono">{{ radioName }}</strong>. The cable can stay in.
     </div>
     <div v-else class="row wrap">
       <button v-if="!forgetting" class="btn" data-test="bt-forget" @click="forgetting = true">Pair another computer here…</button>
@@ -122,5 +155,30 @@ onBeforeUnmount(() => clearInterval(timer))
 
 .ok {
   color: var(--ok);
+}
+
+.output {
+  gap: 8px;
+}
+
+.pills {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pill {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.pill.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 </style>

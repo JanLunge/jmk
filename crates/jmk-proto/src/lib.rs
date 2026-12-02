@@ -38,8 +38,9 @@ use serde::{
 /// 26 [`Request::FindSensors`]; 27 a list of pointers,
 /// [`Request::SetPointers`], which replaced [`Request::GetPointing`] and
 /// [`Request::SetPointing`]; those still work on the first trackball;
-/// 28 [`Request::GetWireless`] and [`Request::Wireless`].
-pub const PROTOCOL_VERSION: u16 = 28;
+/// 28 [`Request::GetWireless`] and [`Request::Wireless`];
+/// 29 where the keys go, in [`WirelessStatus`].
+pub const PROTOCOL_VERSION: u16 = 29;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -48,7 +49,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 1);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 2);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -1036,6 +1037,12 @@ pub struct WirelessStatus {
     pub paired: u8,
     /// The host of the profile in use is connected.
     pub connected: bool,
+    /// A computer has the keyboard on USB.
+    pub usb: bool,
+    /// Keys go over Bluetooth while its host is connected, even with a
+    /// computer on USB; see [`jmk_core::Wireless::PreferBluetooth`]. Without
+    /// it they go over USB whenever a computer is there.
+    pub prefer_bluetooth: bool,
 }
 
 /// How long one [`Request::HostScroll`] lasts.

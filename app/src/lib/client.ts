@@ -66,7 +66,7 @@ export const RADIO_PROTOCOL = 22
 /** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
 export const WIRELESS_PROTOCOL = 23
 /** Firmware that tells which hosts it is paired with, and takes the Bluetooth keys' commands from the configurator. */
-export const PAIRING_PROTOCOL = 28
+export const PAIRING_PROTOCOL = 29
 /** Firmware with the ripple effect and a pin that switches the lights' power. */
 export const LIGHT_POWER_PROTOCOL = 24
 /** Firmware with 16 indicators, a brightness for each, and ones that show the top layer's colour. */
@@ -93,6 +93,8 @@ export class KeyboardClient {
   onPeer: (bytes: number[]) => void = () => {}
   /** Trackball scrolling, in sensor counts with right and down positive, while the app scrolls for it. */
   onScroll: (x: number, y: number) => void = () => {}
+  /** A line of the firmware's log, while it is watched (see `watchLog`). */
+  onLog: (level: string, text: string) => void = () => {}
   private readonly channel = nextChannel++
   private queue: Promise<unknown> = Promise.resolve()
   private waiting: ((response: Response) => void) | undefined
@@ -125,6 +127,7 @@ export class KeyboardClient {
     else if ('Layers' in event) this.onLayers(event.Layers)
     else if ('Peer' in event) this.onPeer(event.Peer)
     else if ('Scroll' in event) this.onScroll(event.Scroll.x, event.Scroll.y)
+    else if ('Log' in event) this.onLog(event.Log.level, event.Log.text)
   }
 
   /** Requests in a row that got no answer. */
@@ -323,6 +326,8 @@ export class KeyboardClient {
   lightPower = (): Promise<Pin | null> => this.expect('GetLightPower', 'LightPower')
   setLightPower = (pin: Pin | null) => this.ok({ SetLightPower: pin })
   findSensors = (): Promise<FoundSensor[]> => this.expect('FindSensors', 'Sensors')
+  /** Have the firmware send its log: what it still keeps, then new lines as they come. */
+  watchLog = (on: boolean) => this.ok({ WatchLog: on })
   wireless = (): Promise<WirelessStatus> => this.expect('GetWireless', 'Wireless')
   sendWireless = (command: Wireless) => this.ok({ Wireless: command })
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')

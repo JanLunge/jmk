@@ -53,6 +53,10 @@ export interface WirelessStatus {
   paired: number
   /** The host of the profile in use is connected. */
   connected: boolean
+  /** A computer has the keyboard on USB. */
+  usb: boolean
+  /** Keys go over Bluetooth while its host is connected, even with a computer on USB. */
+  prefer_bluetooth: boolean
 }
 
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }

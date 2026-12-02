@@ -117,21 +117,16 @@ struct RoutedOutput<'a> {
     usb: &'a HidQueues,
     ble: &'a HidQueues,
     over_usb: bool,
-    /// Send over Bluetooth while a host is connected there, even with a
-    /// computer on USB ([`Wireless::PreferBluetooth`]).
-    prefer_bluetooth: bool,
 }
 
 impl<'a> RoutedOutput<'a> {
     fn new(usb: &'a HidQueues, ble: &'a HidQueues) -> Self {
-        // The bring-up build is for trying Bluetooth on a board that gets
-        // its power from the computer's USB port.
-        Self { usb, ble, over_usb: false, prefer_bluetooth: cfg!(feature = "bringup") }
+        Self { usb, ble, over_usb: false }
     }
 
     fn route(&mut self) -> &'a HidQueues {
         let queues = |over_usb| if over_usb { self.usb } else { self.ble };
-        let over_usb = jmk_embassy::usb::configured() && !(self.prefer_bluetooth && ble::connected());
+        let over_usb = jmk_embassy::usb::configured() && !(ble::prefers_bluetooth() && ble::connected());
         if over_usb != self.over_usb {
             // Keys held on the transport being left would stay down there.
             let mut left = queues(self.over_usb);
@@ -159,9 +154,9 @@ impl Output for RoutedOutput<'_> {
 
     fn wireless(&mut self, command: Wireless) {
         match command {
-            Wireless::PreferUsb => self.prefer_bluetooth = false,
-            Wireless::PreferBluetooth => self.prefer_bluetooth = true,
-            Wireless::ToggleOutput => self.prefer_bluetooth = !self.prefer_bluetooth,
+            Wireless::PreferUsb => ble::prefer_bluetooth(false),
+            Wireless::PreferBluetooth => ble::prefer_bluetooth(true),
+            Wireless::ToggleOutput => ble::prefer_bluetooth(!ble::prefers_bluetooth()),
             Wireless::Profile(_) | Wireless::NextProfile | Wireless::PreviousProfile | Wireless::ForgetProfile => {
                 ble::command(command)
             }
