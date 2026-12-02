@@ -20,6 +20,10 @@ use crate::pins::{
     Pull,
 };
 
+/// How long a line takes to follow when the pulls on the pins around it
+/// change: longer than one settle, as two lines and a diode are in the way.
+const SETTLE_ALONE_US: u16 = 120;
+
 pub(crate) struct Prober {
     candidates: Vec<Pin, MAX_PROBE_PINS>,
     step: usize,
@@ -60,7 +64,7 @@ impl Prober {
             }
             _ if step <= n => {
                 let pin = self.candidates[step - 1];
-                if pins.read(pin) {
+                if pins.read(pin) && self.high_by_itself(pins, pin) {
                     self.fixed |= 1 << pin;
                     let _ = self.found.push(Contact::Supply(pin));
                 }
@@ -130,6 +134,26 @@ impl Prober {
         if !self.found.contains(&link) {
             let _ = self.found.push(link);
         }
+    }
+
+    /// Whether a pin that reads high against its pull-down is held high by
+    /// the board, and not by another candidate's pull-up through a pressed
+    /// key. A key (and its diode) joins the pin to one that is pulled up
+    /// just as strongly as this one is pulled down: the pin then sits near
+    /// half the supply, where it reads either way. Seen on a Glove80, whose
+    /// held keys showed up as a pin tied to supply every few passes. With
+    /// the other pulls off for a moment, only a real tie to supply is left.
+    fn high_by_itself(&self, pins: &mut impl Pins, pin: Pin) -> bool {
+        for other in self.candidates.iter().filter(|other| **other != pin) {
+            pins.input(*other, Pull::None);
+        }
+        pins.wait_us(SETTLE_ALONE_US);
+        let high = pins.read(pin);
+        for other in self.candidates.iter().filter(|other| **other != pin) {
+            pins.input(*other, Pull::Up);
+        }
+        pins.wait_us(SETTLE_ALONE_US);
+        high
     }
 
     fn is_free(&self, pin: Pin) -> bool {

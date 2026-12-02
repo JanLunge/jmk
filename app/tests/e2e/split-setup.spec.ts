@@ -74,9 +74,9 @@ test('split keyboard: new boards are found, flashed and joined without questions
   await pickDemo(page, 'split')
   // Two new controllers on the desk. Plugged in, they are offered firmware together.
   await page.click('[data-test=usb-0]')
-  await expect(page.locator('[data-test=found-boot]')).toContainText('A board without firmware is connected.')
+  await expect(page.locator('[data-test=found-boot]')).toContainText('Found your board.')
   await page.click('[data-test=usb-1]')
-  await expect(page.locator('[data-test=found-boot]')).toContainText('Two boards without firmware are connected.')
+  await expect(page.locator('[data-test=found-boot]')).toContainText('Found both halves.')
   await expect(page.locator('[data-test=setup-guide]')).toContainText('Find the cable')
   await page.click('[data-test=install-found]')
   // The cable between them is looked for without asking.
@@ -183,4 +183,26 @@ test('split keyboard: erasing everything erases both halves, and the setup start
   await expect(page.locator('[data-test=suggestion]')).toBeVisible()
   await page.click('[data-test=next]')
   await expect(page.locator('[data-test=split-status]')).toHaveAttribute('title', /types for both/, { timeout: 10_000 })
+})
+
+
+test('split keyboard: a half that runs JMK and is in its setup counts as found beside a new board', async ({ page }) => {
+  await page.goto('/')
+  await pickDemo(page, 'split')
+  // One half gets its firmware and opens in its setup.
+  await page.click('[data-test=usb-0]')
+  await page.click('[data-test=install-found]')
+  await expect(page.locator('.wizard')).toBeVisible({ timeout: 20_000 })
+  // Back on the first screen, the other half is plugged in without firmware: both halves are there, and one needs installing.
+  await page.click('button.logo')
+  await page.click('[data-test=usb-1]')
+  const found = page.locator('[data-test=found-boot]')
+  await expect(found).toContainText('Found both halves.')
+  await expect(found).toContainText('One of them has no firmware yet.')
+  await expect(page.locator('[data-test=picture-board-first]')).toHaveAttribute('data-state', 'new')
+  await expect(page.locator('[data-test=picture-board-second]')).toHaveAttribute('data-state', 'ready')
+  await expect(page.locator('[data-test=install-found]')).toHaveText('Install on the new half')
+  await page.click('[data-test=install-found]')
+  // The setup opens and joins the two.
+  await expect(page.locator('[data-test=keys-heading]')).toHaveText('Press any key under your left hand.', { timeout: 30_000 })
 })

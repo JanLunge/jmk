@@ -15,11 +15,11 @@ import { attempt, partnerOf, toast } from '../lib/app'
 import { localPositions } from '../lib/definition'
 import { dropped, landOn } from '../lib/drag'
 import { knobsAt } from '../lib/keymap'
-import { heldOn, LAYER_COLORS, layerColor, layerColorNumber, layerLegend, topLayer as topLayerOf } from '../lib/layers'
+import { heldOn, LAYER_COLORS, layerColor, layerColorNumber, layerLegend } from '../lib/layers'
 import { hasKey } from '../lib/layout'
 import type { Action } from '../lib/protocol'
 import { ALPHAS } from '../lib/starter'
-import { canColorLayers, canJoinLayers, canKeepLetterRows, knobPositions, positionCount, setAction, setLayerCount, type Session } from '../lib/session'
+import { canColorLayers, canJoinLayers, canKeepLetterRows, knobPositions, setAction, setLayerCount, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
 
@@ -66,8 +66,6 @@ const held = computed(() => {
   const here = new Set([...mine.here, ...theirs.here])
   return { here, elsewhere: new Set([...mine.elsewhere, ...theirs.elsewhere].filter((pos) => !here.has(pos))) }
 })
-/** The layer new presses are looked up on first. */
-const topLayer = computed(() => topLayerOf(props.session))
 const layerActive = (index: number) => props.session.layerAware && (props.session.activeLayers & (1 << index)) !== 0
 
 /** Knob directions live after this half's switches in the keymap. */
@@ -208,11 +206,8 @@ async function changeLayers(by: number) {
 const starterOpen = ref(false)
 const addLayer = () => changeLayers(1)
 const removeLayer = () => changeLayers(-1)
-const layerElsewhere = computed(() => held.value.elsewhere.size > 0 && topLayer.value !== undefined && topLayer.value !== layer.value)
 const selectedAction = computed(() => (selected.value === undefined ? undefined : actions.value[selected.value]))
 const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify(actions.value[pos]))).size > 1)
-
-const missingRemote = computed(() => props.session.layout.length > positionCount(props.session))
 </script>
 
 <template>
@@ -338,6 +333,7 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
             :knobs="knobPositions(session)"
             :max-unit="minimized ? 120 : 80"
             interactive
+            stage
             :droppable="!arranger"
             data-test="keymap-board"
             data-morph-board
@@ -363,10 +359,6 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
             No letters on this keyboard yet.
             <button class="btn small primary" data-test="letters-nudge-open" @click="openLetters">Place the letters</button>
             <span class="muted">QWERTY, Colemak or Dvorak in one go</span>
-          </span>
-          <span v-if="view === 'edit' && (layerElsewhere || missingRemote)" class="muted" data-test="keymap-hint">
-            <template v-if="layerElsewhere">Layer {{ topLayer }} is active on the keyboard, so the faintly marked keys are doing what that layer says.</template>
-            <template v-if="missingRemote"> The other half is not connected right now; its keys can still be edited.</template>
           </span>
         </div>
       </template>

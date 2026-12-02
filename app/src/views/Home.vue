@@ -5,7 +5,7 @@ import SplitPicture, { type PictureBoard } from '../components/SplitPicture.vue'
 import SetupGuide from '../components/SetupGuide.vue'
 import { isConfigured, role } from '../lib/session'
 import KeyboardView from '../components/KeyboardView.vue'
-import { app, connectUsb, openDemo, reconnectUsb } from '../lib/app'
+import { app, benchOf, connectUsb, openDemo, reconnectUsb } from '../lib/app'
 import { DEMOS } from '../lib/demos'
 import { appUpdate, desktop, type KeyboardAccess } from '../lib/desktop'
 import { usbSupported } from '../lib/transport'
@@ -101,23 +101,85 @@ async function install() {
 
 /** What the top of the page is about, decided by what is plugged in. */
 const stage = computed(() => (!seen.size ? 'waiting' : installing.value === 'done' && !arrivals.value.length ? 'installed' : 'install'))
+/**
+ * One piece or two halves, as chosen on the picture. Nothing has to be
+ * chosen: a board that is plugged in is found either way. Chosen, the screen
+ * leads through the plugging in one cable at a time.
+ */
+const intent = ref<'single' | 'split'>()
+/** The halves of a split are joined by their cable, as the user says: that comes first, while nothing has power. */
+const joined = ref(false)
+/**
+ * Boards that run JMK already and are in their setup, there beside one that
+ * waits for its firmware: most likely the other half, which needs none.
+ */
+const inSetup = computed(() => {
+  // They count beside a board without firmware, and whenever two halves were said to come: then
+  // the first half waits here for the second, whether it has firmware already or not.
+  if (!seen.size && intent.value !== 'split') return []
+  // On the same desk only: a virtual board and a real one are never the halves of one keyboard.
+  const desks = new Set(arrivals.value.map((arrival) => arrival.virtual?.bench))
+  return app.sessions.filter((session) => !session.closed && !isConfigured(session) && (!desks.size || desks.has(benchOf(session))))
+})
+/** Everything that is plugged in and new: the boards without firmware and those in their setup. */
+const here = computed(() => seen.size + inSetup.value.length)
+const kind = computed(() => (here.value > 1 ? 'split' : intent.value))
+/** One half is here and the other is waited for. */
+const oneOfTwo = computed(() => kind.value === 'split' && here.value === 1 && installing.value === 'idle')
+/** The one thing to do now, which the words say and the picture shows. */
+const act = computed(() => {
+  if (stage.value === 'installed') return 'installed'
+  if (installing.value === 'waiting') return 'installing'
+  if (oneOfTwo.value) return 'other-half'
+  if (stage.value === 'install') return 'found'
+  if (kind.value === 'split') return joined.value ? 'first-half' : 'join'
+  return kind.value === 'single' ? 'plug' : 'choose'
+})
+const prompt = computed(() => (act.value === 'join' ? 'join' : act.value === 'plug' || act.value === 'first-half' || act.value === 'other-half' ? 'usb' : undefined))
+/**
+ * The keyboards that are open already are listed above the picture, until one
+ * kind is chosen: from then on the screen is about the new keyboard alone.
+ * They stay in the bar at the side.
+ */
+const listing = computed(() => app.sessions.length > 0 && !intent.value)
+function choose(to: 'single' | 'split' | undefined) {
+  intent.value = to
+  joined.value = false
+}
+// Back with nothing plugged in after an install: the next keyboard starts from the choice again.
+watch(stage, (now, was) => now === 'waiting' && was !== 'waiting' && choose(undefined))
 // While a board waits here for its firmware, a keyboard that opens (the
 // other half of a split, say, running on power from the cable between the
 // halves) is listed above instead of taking the screen away from it.
-watchEffect(() => (app.holding = copying.value || stage.value === 'install'))
-onBeforeUnmount(() => (app.holding = false))
-const arriving = computed<PictureBoard[]>(() =>
-  [...seen.entries()].slice(0, 2).map(([key, model], index) => {
-    const arrival = arrivals.value.find((each) => each.key === key)
-    const label = seen.size > 1 ? (index ? 'second board' : 'first board') : model
-    if (!arrival) return { label, state: 'installing', progress: 1, note: 'restarting as a keyboard…' }
-    return { label, state: arrival.progress !== undefined || installing.value === 'waiting' ? 'installing' : 'new', progress: arrival.progress }
-  }),
+// Nor does the first of two halves open its setup before the second is there.
+watchEffect(() => (app.holding = copying.value || stage.value === 'install' || intent.value === 'split'))
+// Two halves that both run JMK already need nothing installed: with the second one there, their setup opens.
+watch(
+  () => intent.value === 'split' && !seen.size && inSetup.value.length > 1,
+  (both) => both && (app.currentId = inSetup.value[0].id),
 )
+/** Not waiting for a second half after all: the one that is here is set up by itself. */
+function aloneAfterAll() {
+  const [only] = inSetup.value
+  if (seen.size) return install()
+  intent.value = undefined
+  if (only) app.currentId = only.id
+}
+onBeforeUnmount(() => (app.holding = false))
+const arriving = computed<PictureBoard[]>(() => {
+  const name = (index: number, model: string) => (kind.value === 'split' ? (index ? 'second half' : 'first half') : model)
+  const fresh = [...seen.entries()].map(([key, model], index): PictureBoard => {
+    const arrival = arrivals.value.find((each) => each.key === key)
+    if (!arrival) return { label: name(index, model), state: 'installing', progress: 1, note: 'restarting as a keyboard…' }
+    return { label: name(index, model), state: arrival.progress !== undefined || installing.value === 'waiting' ? 'installing' : 'new', progress: arrival.progress }
+  })
+  const running = inSetup.value.map((_, index): PictureBoard => ({ label: name(seen.size + index, ''), state: 'ready', note: 'firmware is running · in setup' }))
+  return [...fresh, ...running].slice(0, 2)
+})
 const helping = ref(false)
 /** The list of virtual keyboards is open. */
 const trying = ref(false)
-const steps = computed(() => (seen.size > 1 ? ['Plug in', 'Firmware', 'Find the cable', 'Find the keys'] : ['Plug in', 'Firmware', 'Find the keys']))
+const steps = computed(() => (kind.value === 'split' ? ['Plug in', 'Firmware', 'Find the cable', 'Find the keys'] : ['Plug in', 'Firmware', 'Find the keys']))
 /** One line on what an open keyboard is, so it is clear the app has seen it. */
 function describe(session: (typeof app.sessions)[number]): string {
   if (session.closed) return session.restarting ? 'restarting…' : 'unplugged'
@@ -140,7 +202,7 @@ const previews = computed(() =>
   <div class="home">
     <SetupGuide :steps="steps" :current="stage === 'waiting' ? 0 : 1" />
     <div class="side col">
-      <div class="setup-fill" :class="{ listed: app.sessions.length }">
+      <div class="setup-fill" :class="{ listed: listing }">
         <Transition name="rise">
           <div v-if="access?.blocked" class="note warn access col" data-test="linux-access">
             <div class="row">
@@ -159,7 +221,8 @@ const previews = computed(() =>
           </div>
         </Transition>
         <!-- Keyboards that are open already come first: they are what you came back for. -->
-        <section v-if="app.sessions.length" class="col open" data-test="found-boards">
+        <Transition name="rise">
+        <section v-if="listing" class="col open" data-test="found-boards">
           <h2>Your keyboards</h2>
           <TransitionGroup name="pop" tag="div" class="found-list col">
             <button v-for="session in app.sessions" :key="session.id" class="found-row card row" :data-test="'found-' + session.id" @click="app.currentId = session.id">
@@ -179,62 +242,96 @@ const previews = computed(() =>
             </button>
           </TransitionGroup>
         </section>
+        </Transition>
 
         <!-- One thing to do at a time, chosen by what is plugged in. The picture stays and changes with it. -->
-        <section class="setup-stage" :class="{ quiet: app.sessions.length }">
+        <section class="setup-stage" :class="{ quiet: listing }">
           <Transition name="words" mode="out-in">
-            <div :key="stage + (installing === 'waiting') + seen.size" class="words" :data-test="stage === 'install' ? 'found-boot' : undefined">
-              <template v-if="stage === 'install'">
-                <h1>{{ installing === 'waiting' ? 'Installing the firmware…' : 'Install the firmware.' }}</h1>
-                <p class="muted lead">
-                  {{ seen.size > 1 ? 'Two boards without firmware are connected.' : 'A board without firmware is connected.' }}
-                  Copying it takes a few seconds.
-                </p>
-                <p v-if="seen.size === 1 && installing === 'idle'" class="muted small" data-test="split-boot-hint">
-                  The other half of a split, joined by its cable, gets its power through that cable, so holding its
-                  BOOT button while plugging it in does nothing. Hold BOOT and tap RESET instead. A half that runs JMK
-                  already needs neither: it is listed above and can be updated from there. Never pull or plug the cable
-                  between the halves while either half has power: that can short its contacts.
-                </p>
+            <div :key="act + seen.size" class="words" :data-test="stage === 'install' ? 'found-boot' : undefined" :data-act="act">
+              <template v-if="act === 'installing'">
+                <h1>Installing the firmware…</h1>
+                <p class="muted lead">Nothing to do. Leave the cables in for these few seconds.</p>
               </template>
-              <template v-else-if="stage === 'installed'">
+              <template v-else-if="act === 'installed'">
                 <h1>Installed.</h1>
                 <p class="muted lead">{{ seen.size > 1 ? 'The boards are' : 'The board is' }} restarting. The setup opens in a moment…</p>
+              </template>
+              <template v-else-if="act === 'other-half'">
+                <h1>Now the other half.</h1>
+                <p class="muted lead">Found the first one. Give the second half its own USB cable too, just for the setup.</p>
+                <button v-if="!seen.size" class="link small again" data-test="half-alone" @click="aloneAfterAll">Set up this half alone</button>
+              </template>
+              <template v-else-if="act === 'found'">
+                <h1>{{ here > 1 ? 'Found both halves.' : 'Found your board.' }}</h1>
+                <p class="muted lead">
+                  {{ seen.size > 1 ? 'There is no firmware on them yet.' : here > 1 ? 'One of them has no firmware yet.' : 'There is no firmware on it yet.' }}
+                  Installing it takes a few seconds.
+                </p>
+              </template>
+              <template v-else-if="act === 'join'">
+                <h1>First, join the two halves.</h1>
+                <p class="muted lead">With the cable that runs between them, before anything is plugged into the computer.</p>
+              </template>
+              <template v-else-if="act === 'first-half'">
+                <h1>Plug a USB cable into one half.</h1>
+                <p class="muted lead">Either one. It shows up here by itself.</p>
               </template>
               <template v-else>
                 <h1>{{ app.sessions.length ? 'Plug in another keyboard.' : 'Plug in your keyboard.' }}</h1>
                 <p class="muted lead">
-                  <template v-if="desktop">It shows up here by itself.</template>
-                  <template v-else>Then connect it below.</template>
-                </p>
-                <p class="split-first small" data-test="split-first">
-                  <strong>Two halves?</strong> Join them with their cable first, while nothing has power. Then give each half its
-                  own USB cable, just for the setup.
+                  <template v-if="!desktop">Then connect it below.</template>
+                  <template v-else-if="act === 'plug'">With its USB cable, into this computer. It shows up here by itself.</template>
+                  <template v-else>Is it one piece, or two halves?</template>
                 </p>
               </template>
             </div>
           </Transition>
-          <SplitPicture :boards="arriving" cable="idle" />
+          <SplitPicture :boards="arriving" :kind="kind" :prompt="prompt" :boot="helping" cable="idle" @choose="choose" />
           <div class="below col">
             <p v-if="installError" class="note warn">{{ installError }}</p>
-            <button v-if="stage === 'waiting'" class="btn small ghost help" data-test="boot-help" @click="helping = !helping">
-              {{ helping ? 'Hide' : 'It does not show up?' }}
-            </button>
+            <Transition name="words" mode="out-in">
+              <span v-if="act === 'choose'" key="choose" class="muted small">Click the one that is yours. Or just plug it in.</span>
+              <div v-else-if="act === 'join'" key="join" class="col join">
+                <p class="split-first small" data-test="split-first">
+                  <strong>Only while nothing has power.</strong> Plugging that cable in or pulling it out later, with a USB cable
+                  connected, can short its contacts.
+                </p>
+                <button class="btn primary" data-test="halves-joined" @click="joined = true">They are joined</button>
+              </div>
+              <div v-else-if="act === 'found' && here === 1 && !intent" key="more" class="row kinds">
+                <button class="chip pick" data-test="has-other-half" @click="choose('split'), (joined = true)">It is one half of two</button>
+              </div>
+              <div v-else-if="act === 'plug' || act === 'first-half' || act === 'other-half'" key="help" class="col join">
+                <button class="btn small ghost help" data-test="boot-help" @click="helping = !helping">
+                  {{ helping ? 'Hide' : 'It does not show up?' }}
+                </button>
+              </div>
+            </Transition>
             <Transition name="rise">
-              <ul v-if="helping && stage === 'waiting'" class="help-list muted small">
-                <li>A board that runs JMK already opens by itself: new ones in the setup, the others where you left them.</li>
-                <li>
-                  A new board, or one with other firmware: hold BOOT or BOOTSEL, plug in the USB cable, let go. For a
-                  split whose halves are joined, the half plugged in second has power already through the cable
-                  between them: hold BOOT and tap RESET on it instead. Leave that cable alone while either half has
-                  power.
-                  <template v-if="!desktop">A drive appears; copy the JMK firmware file onto it. The desktop app does this for you.</template>
-                </li>
+              <ul v-if="helping && prompt === 'usb'" class="help-list muted small" data-test="boot-steps">
+                <template v-if="act === 'other-half'">
+                  <li data-test="split-boot-hint">
+                    This half has power already, through the cable between the halves. Hold its <strong>BOOT</strong> button
+                    and tap <strong>RESET</strong>; holding BOOT while plugging in does nothing here.
+                  </li>
+                  <li>A half that runs JMK already needs neither: it is in the bar at the side and can be updated from there.</li>
+                  <li>Leave the cable between the halves alone while either half has power.</li>
+                </template>
+                <template v-else>
+                  <li>
+                    A new board, or one with other firmware: hold <strong>BOOT</strong> (or BOOTSEL) on its controller, plug in
+                    the USB cable, let go.
+                    <template v-if="!desktop">A drive appears; copy the JMK firmware file onto it. The desktop app does this for you.</template>
+                  </li>
+                  <li>A board that runs JMK already opens by itself: new ones in the setup, the others where you left them.</li>
+                  <li>Boards with a single button (the 0xCB Helios, for one): plug in, hold the button for a full second, let go.</li>
+                </template>
                 <li>Try another USB cable: many carry power only.</li>
-                <li>Boards with a single button (the 0xCB Helios, for one): plug in, hold the button for a full second, let go.</li>
-                <li>A split keyboard has two boards. Do this for each half, each on its own USB cable.</li>
               </ul>
             </Transition>
+            <button v-if="intent && stage === 'waiting' && !helping" class="link small again" data-test="kind-again" @click="choose(intent === 'split' ? 'single' : 'split')">
+              {{ intent === 'split' ? 'It is one piece after all' : 'It has two halves after all' }}
+            </button>
           </div>
         </section>
       </div>
@@ -244,8 +341,8 @@ const previews = computed(() =>
           <span class="muted small">{{ seen.size > 1 ? seen.size + ' × ' : '' }}{{ [...seen.values()][0] }}</span>
           <span class="grow" />
           <span v-if="stage === 'installed'" class="muted small">continues by itself</span>
-          <button v-else class="btn primary" :disabled="installing === 'waiting' || !arrivals.length" data-test="install-found" @click="install()">
-            {{ installing === 'waiting' ? 'Copying…' : seen.size > 1 ? 'Install on both' : 'Install' }}
+          <button v-else class="btn" :class="oneOfTwo ? 'ghost' : 'primary'" :disabled="installing === 'waiting' || !arrivals.length" data-test="install-found" @click="install()">
+            {{ installing === 'waiting' ? 'Copying…' : oneOfTwo ? 'Set up this half alone' : seen.size > 1 ? 'Install on both halves' : here > 1 ? 'Install on the new half' : 'Install the firmware' }}
           </button>
         </template>
         <template v-else>
@@ -322,6 +419,63 @@ const previews = computed(() =>
 
 .split-first strong {
   color: var(--text);
+}
+
+.split-first strong {
+  color: var(--accent);
+}
+
+.kinds {
+  gap: 10px;
+  justify-content: center;
+}
+
+.chip.pick {
+  padding: 8px 18px;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    transform 0.15s var(--ease);
+}
+
+.chip.pick:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
+.join {
+  align-items: center;
+  gap: 12px;
+}
+
+.below {
+  position: relative;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Over what is below, so that opening it moves nothing. */
+.below .help-list {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  translate: -50% 0;
+  width: min(620px, 100%);
+  z-index: 3;
+  box-shadow: var(--shadow);
+}
+
+.again {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .side {

@@ -234,6 +234,8 @@ async function factoryReset() {
     // through the cable goes first: once this one forgets the cable, the other cannot be told any more.
     const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
     for (const half of halves) await half.client.factoryReset()
+    // What the app remembered about how the halves reach each other went with it: the next setup finds it anew.
+    for (const half of halves) half.cable = half.radio = undefined
     for (const half of halves) {
       // A half behind the cable is out of reach now, until it gets a USB cable of its own for the setup.
       if (half.transport.kind === 'cable') continue

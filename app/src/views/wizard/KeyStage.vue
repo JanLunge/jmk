@@ -238,7 +238,7 @@ watch(pressed, (now, before) => {
       v-for="(area, side) in scene.areas"
       :key="area.half.id"
       class="area"
-      :class="{ live: isSplit && !drawn && shown === area.half && keyTotal > 0 }"
+      :class="{ live: isSplit && !drawn && keyTotal > 0 && (mode === 'rows' || shown === area.half) }"
       :style="{ left: px(area.x), top: px(area.y), width: px(area.w), height: px(area.h) }"
       :data-test="mode === 'rows' ? 'rows-' + (side + 1) : 'found-' + (side + 1)"
       :data-rows="mode === 'rows' ? area.rows : undefined"
@@ -320,7 +320,7 @@ watch(pressed, (now, before) => {
     height 0.5s var(--ease);
 }
 
-/* A soft light under the half being pressed, instead of a box around it. */
+/* A soft light under the half being pressed, instead of a box around it. Under both where the rows are marked: a row end is pressed on either. */
 .area::before {
   content: '';
   position: absolute;

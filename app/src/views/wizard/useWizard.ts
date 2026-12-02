@@ -3,7 +3,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, watch, type InjectionKey } from 'vue'
 import type { PinRole } from '../../components/BoardDiagram.vue'
 import type { PictureBoard } from '../../components/SplitPicture.vue'
-import { app, attempt, benchOf, pairUp, partnerOf, relink, toast } from '../../lib/app'
+import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
 import { boardsFor, chipLabel, findBoard, genericBoard, pinLabel, pinsOfAnyShape, shapeFromPins, wirablePins } from '../../lib/boards'
 import type { BootDrive } from '../../lib/desktop'
 import { localPositions, parseDefinition, type Definition } from '../../lib/definition'
@@ -15,7 +15,9 @@ import { inferWiring } from '../../lib/infer'
 import { moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
-import { suggestions, type SuggestOptions } from '../../lib/suggest'
+import { pictureOf, suggestions, type SuggestOptions } from '../../lib/suggest'
+import { keyboardsOf } from '../../lib/catalogue'
+import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
@@ -52,6 +54,10 @@ interface Kept {
   history: string[]
 }
 const kept = new Map<string, Kept>()
+/** The least time two halves with a radio are shown reaching for each other. */
+const RADIO_SHOWN_MS = 1500
+/** How long two halves get to find each other by radio before the setup says they did not. */
+const RADIO_WAIT_MS = 20_000
 
 /** Set up the wizard for a board, and hand it to the steps. Called once from the wizard's setup. */
 export function createWizard(props: { session: Session }) {
@@ -213,6 +219,7 @@ export function createWizard(props: { session: Session }) {
   async function findCable(quiet = false) {
     const candidate = other.value
     if (!candidate || cable.state === 'searching') return
+    byRadio.value = false
     cable.state = 'searching'
     cable.progress = 0
     cable.problem = ''
@@ -338,6 +345,65 @@ export function createWizard(props: { session: Session }) {
     adopt(candidate)
   }
 
+  /** The search on screen is for the other half's radio, not for a cable. */
+  const byRadio = ref(false)
+  /** Which halves hear the other one over the radio right now, by id. */
+  const heard = reactive<Record<string, boolean>>({})
+  /**
+   * Join two halves with a radio for real, and watch it happen: each is told
+   * its part, the main half looks for the other, they pair, and each says
+   * whose radio it hears. Only when both name each other are they taken as
+   * joined. The firmware keeps the pairing in flash from that moment; which
+   * half is the main one is saved with the rest when the setup ends.
+   */
+  async function joinByRadio() {
+    const candidate = other.value
+    if (!candidate || cable.state === 'searching') return
+    byRadio.value = true
+    cable.state = 'searching'
+    cable.progress = 0
+    cable.problem = ''
+    alone.value = false
+    const pair = [props.session, candidate]
+    const before = pair.map((half) => half.hardware)
+    for (const half of pair) heard[half.id] = false
+    const wasProbing = probing
+    await stopProbing()
+    let joinedNow = false
+    try {
+      for (const [index, half] of pair.entries()) {
+        await setHardware(half, { ...half.hardware, split: { Half: { link: { Ble: { main: index === 0 } }, offset: 0 } } })
+      }
+      const started = Date.now()
+      while (Date.now() - started < RADIO_WAIT_MS && !pair.some((half) => half.closed)) {
+        await new Promise((done) => setTimeout(done, 250))
+        for (const half of pair) half.split = await half.client.splitStatus()
+        heard[pair[0].id] = cabled(pair[0], pair[1])
+        heard[pair[1].id] = cabled(pair[1], pair[0])
+        cable.progress = (Date.now() - started) / RADIO_WAIT_MS
+        // Long enough on screen to be seen, also where the radios are quick.
+        if (heard[pair[0].id] && heard[pair[1].id] && Date.now() - started >= RADIO_SHOWN_MS) {
+          joinedNow = true
+          break
+        }
+      }
+    } catch (error) {
+      cable.problem = error instanceof Error ? error.message : String(error)
+    }
+    if (joinedNow) {
+      linkByRadio()
+      // Let the tick between the halves be seen before the keys take over.
+      found.value = true
+      setTimeout(() => (found.value = false), 1400)
+    } else {
+      // Not joined: neither half keeps waiting for the other.
+      for (const [index, half] of pair.entries()) if (!half.closed) await attempt(() => setHardware(half, before[index]))
+      cable.state = 'failed'
+      cable.problem ||= 'The halves did not find each other by Bluetooth. Keep them close together and switched on.'
+    }
+    if (wasProbing && step.value === 'keys' && !probing) await startProbing()
+  }
+
   /** The half chosen as the main one; until there is a choice, the half whose keys come first. */
   const chosenMain = ref(mine.mainId)
   watch(chosenMain, (id) => (mine.mainId = id))
@@ -430,7 +496,24 @@ export function createWizard(props: { session: Session }) {
     return reachable(half).filter((pin) => !reserved.has(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.lighting.pin)
   }
 
+  /**
+   * What the boards reported while looking for keys, each change with its
+   * time: for finding out why a board reads a press oddly. Read it from the
+   * developer console as `__pogProbeLog`.
+   */
+  const probeLog: { at: number; half: string; contacts: Contact[] }[] = []
+  const lastReport = new Map<string, string>()
+  ;(globalThis as { __pogProbeLog?: unknown }).__pogProbeLog = probeLog
+  function noteProbe(half: Session, contacts: Contact[]) {
+    const now = JSON.stringify(contacts)
+    if (lastReport.get(half.id) === now) return
+    lastReport.set(half.id, now)
+    probeLog.push({ at: Math.round(performance.now()), half: half.id, contacts })
+    if (probeLog.length > 2000) probeLog.shift()
+  }
+
   function onProbe(half: Session, contacts: Contact[]) {
+    noteProbe(half, contacts)
     const setup = setupOf(half)
     if (setup.finder) {
       const pins = setup.finder.update(contacts)
@@ -580,6 +663,8 @@ export function createWizard(props: { session: Session }) {
   })
 
   let probing = false
+  /** How long a screen of the setup takes to come up. */
+  const SCREEN_MS = 300
   const allCandidates = () => halves.value.map((half) => half.id + ':' + candidatesOf(half).join(',')).join(';')
   async function startProbing() {
     // The keys found so far stay, except those on pins that are no longer
@@ -602,6 +687,8 @@ export function createWizard(props: { session: Session }) {
     probing = true
     for (const half of halves.value) {
       ensure(half)
+      // Nothing counts as a press until the screen has been there for a moment.
+      setupOf(half).collector.rest(SCREEN_MS)
       half.client.onProbe = (contacts) => onProbe(half, contacts)
       await attempt(() => half.client.startProbe(candidatesOf(half)))
     }
@@ -633,8 +720,8 @@ export function createWizard(props: { session: Session }) {
     else if (!listens(now) && now !== 'result') await stopProbing()
   })
   watch(searchUnasked, (now) => now && findCable(true))
-  watch(radioUnasked, (now) => now && linkByRadio())
-  aboutToSearch.value = searchUnasked.value && !led.has(props.session.id)
+  watch(radioUnasked, (now) => now && joinByRadio())
+  aboutToSearch.value = (searchUnasked.value || radioUnasked.value) && !led.has(props.session.id)
   // A half that was unplugged keeps its place and its keys. When it is back it
   // is a new connection to the same board: tell it again what to look at.
   watch(second, async (now, before) => {
@@ -663,7 +750,7 @@ export function createWizard(props: { session: Session }) {
     if (partner && !partner.cable && mine.cables.has(partner.id)) partner.cable = mine.cables.get(partner.id)
     if (partner && !partner.radio && mine.radios.has(partner.id)) partner.radio = mine.radios.get(partner.id)
     if (partner && !partner.closed && joined(partner) && joined(props.session) && canSplit(partner) && canSplit(props.session)) adopt(partner)
-    else if (radioUnasked.value) linkByRadio()
+    else if (radioUnasked.value) await joinByRadio()
     else if (searchUnasked.value) {
       aboutToSearch.value = false
       await findCable(true)
@@ -777,6 +864,39 @@ export function createWizard(props: { session: Session }) {
   /** Back to the suggestions from marking rows by hand. */
   function useSuggestion(id: string) {
     suggestionId.value = id
+    suggestLayer.value = 0
+  }
+  /**
+   * The catalogue for this many keys: every keyboard known by name that has
+   * them, and the shapes nobody is named for. Picking one takes its rows and
+   * its keymap, and is remembered as what this keyboard is.
+   */
+  const catalogue = computed(() =>
+    offered.value.flatMap((shape) => {
+      const picture = pictureOf(shape)
+      const named = keyboardsOf(shape.id)
+      const cards = named.length ? named.map((keyboard) => ({ key: keyboard.id, name: keyboard.name, keyboard })) : [{ key: shape.id, name: shape.name, keyboard: undefined }]
+      return cards.map((card) => ({ ...card, shape, picture }))
+    }),
+  )
+  /** The keyboard of the catalogue that was picked, if one known by name was. */
+  const modelId = ref<string>()
+  /**
+   * The card that stands for the keyboard on the stage: the one picked, or
+   * the only keyboard there is of that shape. With several keyboards built
+   * alike and none picked, it is the shape and no keyboard by name.
+   */
+  const pickedCard = computed(() => {
+    const alike = catalogue.value.filter((card) => card.shape.id === suggestion.value?.id)
+    return alike.find((card) => card.key === modelId.value) ?? (alike.length === 1 ? alike[0] : undefined)
+  })
+  function pickKeyboard(key: string) {
+    const card = catalogue.value.find((each) => each.key === key)
+    if (!card) return
+    modelId.value = card.keyboard?.id
+    // One with other rows than those marked takes its own.
+    if (fitting.value.some((each) => each.id === card.shape.id)) useSuggestion(card.shape.id)
+    else pickShape(card.shape.id)
     suggestLayer.value = 0
   }
   /** The layer of the suggested keymap that is shown. */
@@ -977,6 +1097,8 @@ export function createWizard(props: { session: Session }) {
         if (canKeepLetterRows(half)) await half.client.setLetterRows(placed)
         half.letterRows = placed
         await setMeta(half, { name: name.value.trim().slice(0, LIMITS.nameLength), controller: board.value.id })
+        // Which keyboard of the catalogue this is, where the suggestion was taken: later screens offer what belongs to it.
+        setModel(half, step.value === 'suggest' || celebrating.value ? pickedCard.value?.keyboard?.id : undefined)
       }
       return true
     })
@@ -1083,7 +1205,9 @@ export function createWizard(props: { session: Session }) {
   )
   /** After the rows comes a suggested keyboard, unless the user declined it. */
   const offersKeyboard = computed(() => !!suggestion.value && !(byHand.value && view.value === 'letters'))
-  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : [])])
+  /** The halves in play talk by Bluetooth, or are about to. */
+  const wireless = computed(() => byRadio.value || !!radioOf(props.session) || radioBoth.value)
+  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : [])])
   const guideAt = computed(() => {
     if (view.value === 'cable') return 2
     const keysAt = guideSteps.value.indexOf('Find the keys')
@@ -1200,6 +1324,9 @@ export function createWizard(props: { session: Session }) {
     bothReady,
     radioBoth,
     linkByRadio,
+    joinByRadio,
+    heard,
+    wireless,
     mainId,
     mainHalf,
     setMain,
@@ -1232,6 +1359,9 @@ export function createWizard(props: { session: Session }) {
     useSuggestion,
     arrangeByHand,
     guessRows,
+    catalogue,
+    pickedCard,
+    pickKeyboard,
     rowShapes,
     rowShape,
     pickShape,

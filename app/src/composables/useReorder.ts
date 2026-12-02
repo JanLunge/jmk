@@ -20,13 +20,28 @@ export function useReorder(move: (group: string, from: number, to: number) => vo
 
   const find = (group: string, index: number) => document.querySelector(`[data-reorder="${CSS.escape(group + ':' + index)}"]`)
 
+  /**
+   * Where a key rests: the place it is on its way to, not where it is drawn
+   * while it slides there. A key placed by `left` and `top` says so itself.
+   */
+  function restBox(element: HTMLElement): { x: number; y: number; w: number; h: number } {
+    const box = element.getBoundingClientRect()
+    const parent = element.offsetParent?.getBoundingClientRect()
+    const [left, top] = [parseFloat(element.style.left), parseFloat(element.style.top)]
+    if (!parent || Number.isNaN(left) || Number.isNaN(top)) return { x: box.x, y: box.y, w: box.width, h: box.height }
+    return { x: parent.x + left, y: parent.y + top, w: parseFloat(element.style.width) || box.width, h: parseFloat(element.style.height) || box.height }
+  }
+
+  /** The key whose place the pointer is over. A key sliding past under the pointer is not it. */
   function target(event: PointerEvent): number | undefined {
-    for (const element of document.elementsFromPoint(event.clientX, event.clientY)) {
-      const name = element.closest('[data-reorder]')?.getAttribute('data-reorder')
-      if (!name) continue
+    if (!start) return undefined
+    for (const element of document.querySelectorAll<HTMLElement>('[data-reorder]')) {
+      const name = element.getAttribute('data-reorder')!
       const at = name.lastIndexOf(':')
       const [group, index] = [name.slice(0, at), Number(name.slice(at + 1))]
-      if (group === start?.group && index !== start.from) return index
+      if (group !== start.group || index === start.from) continue
+      const box = restBox(element)
+      if (event.clientX >= box.x && event.clientX < box.x + box.w && event.clientY >= box.y && event.clientY < box.y + box.h) return index
     }
     return undefined
   }

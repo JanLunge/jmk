@@ -5,6 +5,7 @@
 //
 // Every suggestion lists its keys in the order they are pressed in: row by
 // row from the top, each row from left to right.
+import { keyboardsOf } from './catalogue'
 import { key, NONE } from './keycodes'
 import { bounds, hasKey, UNIT } from './layout'
 import type { Action, Basic, KeyGeometry } from './protocol'
@@ -74,27 +75,7 @@ function letterPlace(char: string): [row: number, column: number] | undefined {
  * say "like the …" beside a suggestion, and to offer what is known before
  * what is merely possible; a keyboard not listed gets the same suggestions.
  */
-const KNOWN: Record<string, string[]> = {
-  '60-ansi': ['GH60', 'Poker', 'Anne Pro'],
-  '60-hhkb': ['Happy Hacking Keyboard'],
-  '60-arrows': ['GK64'],
-  '65-ansi': ['Keychron K6', 'Tada68'],
-  '75-ansi': ['Keychron K2'],
-  'grid-4x12': ['Planck'],
-  'grid-4x12-wide': ['Planck with a wide space bar', 'BM40'],
-  'grid-5x12': ['Preonic'],
-  'ergo-3x5-2': ['Ferris Sweep', 'Cradio'],
-  'ergo-3x5-3': ['Corne with five columns', 'Chocofi'],
-  'ergo-3x6-3': ['Corne', 'Piantor'],
-  'ergo-3x6-7': ['Kyria'],
-  'ergo-4x6-4': ['Iris'],
-  'ergo-4x6-5': ['Lily58', 'Sofle'],
-  'ortho-4x6': ["Let's Split", 'Levinson'],
-  'glove80': ['Glove80'],
-  'ortho-5x6': ['Nyquist'],
-  'unibody-3x5-3': ['Bad Wings'],
-}
-const knownAs = (id: string) => KNOWN[id] ?? []
+const knownAs = (id: string) => keyboardsOf(id).map((each) => each.name)
 
 // --- Keyboards in one piece, in the usual sizes -------------------------------------
 
@@ -826,4 +807,16 @@ export function fitKeyboard(layout: KeyGeometry[], keys: number[]): Fitted[] {
     })
   }
   return fitted
+}
+
+/** A suggestion's keys as one picture: its halves side by side. */
+export function pictureOf(suggestion: Suggestion): KeyGeometry[] {
+  let x = 0
+  return suggestion.halves.flatMap((half) => {
+    const left = Math.min(...half.layout.map((key) => key.x))
+    const right = Math.max(...half.layout.map((key) => key.x + key.w))
+    const moved = half.layout.map((key) => ({ ...key, x: key.x - left + x }))
+    x += right - left + 150
+    return moved
+  })
 }

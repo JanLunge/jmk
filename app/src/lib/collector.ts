@@ -30,10 +30,62 @@ export class KeyCollector {
   private foundAt = -Infinity
   /** Contacts from `stuck` missing from the last probe pass. */
   private opened = new Set<string>()
-  private readonly startedAt: number
+  private startedAt: number
 
   constructor(private readonly now: () => number = () => performance.now()) {
     this.startedAt = now()
+  }
+
+  /**
+   * Start listening anew: what is connected in the next moments is how the
+   * board is at rest (pins joined on the board, a key leaned on) and no key
+   * press. Called when the screen that asks for the keys comes up, which can
+   * be long after this was made.
+   */
+  rest(later = 0) {
+    // `later`: how long the screen takes to come up, before the moment of rest begins.
+    this.startedAt = this.now() + later
+    this.previous = new Set()
+    this.opened = new Set()
+    this.links = []
+  }
+
+  /** The key connections of the last pass, as they were taken. */
+  private links: Contact[] = []
+  /** Pins that a key connects to another pin: the rows and columns of a matrix. */
+  private linked = new Set<Pin>()
+
+  /**
+   * A held key can be reported as one of its pins being tied to supply:
+   * firmware up to 0.13 tests for that by pulling the pin down against the
+   * other pins' pull-ups, and through the key the two pulls meet halfway,
+   * where the chip reads either. Seen on a Glove80, in about every other
+   * pass, and in such a pass the key itself is not reported. So a pin that
+   * keys connect to other pins is never also a key to supply:
+   *
+   * - "tied to supply" on such a pin is left out, and a key seen on that pin
+   *   a moment ago is taken as still held;
+   * - a key to supply that was taken before its pin showed itself as part
+   *   of a matrix is taken back.
+   */
+  private withoutMisreadSupply(contacts: Contact[], atRest: Set<string>): Contact[] {
+    const touches = (link: Contact, pin: Pin) => 'Link' in link && (link.Link.driven === pin || link.Link.sensed === pin)
+    for (const contact of contacts) if ('Link' in contact) pinsOf(contact).forEach((pin) => this.linked.add(pin))
+    for (let index = this.keys.length - 1; index >= 0; index--) {
+      const key = this.keys[index]
+      if (key.kind !== 'supply' || !this.linked.has(key.pin)) continue
+      this.keys.splice(index, 1)
+      if (this.last !== undefined) this.last = this.last === index ? undefined : this.last > index ? this.last - 1 : this.last
+    }
+    const misread = contacts.filter((contact) => 'Supply' in contact && !atRest.has(contactKey(contact)) && this.linked.has(contact.Supply))
+    if (misread.length) {
+      const pins = misread.map((contact) => ('Supply' in contact ? contact.Supply : -1))
+      const present = new Set(contacts.map(contactKey))
+      const held = this.links.filter((link) => pins.some((pin) => touches(link, pin)) && !present.has(contactKey(link)))
+      contacts = [...contacts.filter((contact) => !misread.includes(contact)), ...held]
+    }
+    this.links = contacts.filter((contact) => 'Link' in contact)
+    return contacts
   }
 
   update(contacts: Contact[]) {
@@ -42,6 +94,7 @@ export class KeyCollector {
       return
     }
     const ignored = new Set(this.stuck.map(contactKey))
+    contacts = this.withoutMisreadSupply(contacts, ignored)
     const current = contacts.filter((contact) => !ignored.has(contactKey(contact)))
     const fresh = current.filter((contact) => !this.previous.has(contactKey(contact)))
     const held = this.previous

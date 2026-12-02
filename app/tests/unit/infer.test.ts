@@ -188,6 +188,41 @@ describe('textToSteps', () => {
 import { KeyCollector, KnobFinder } from '../../src/lib/collector'
 
 describe('KeyCollector', () => {
+  it('takes a held key reported as a pin tied to supply for the same key (Glove80, firmware 0.13)', () => {
+    // As recorded from a Glove80: the key, then a pass that says its pin is tied to supply instead, then nothing.
+    let now = 0
+    const collector = new KeyCollector(() => now)
+    const rest = [{ Supply: 17 }, { Supply: 29 }]
+    collector.update(rest)
+    now = 1000
+    for (const sensed of [40, 36, 38]) {
+      collector.update([...rest, { Link: { driven: 26, sensed } }])
+      now += 300
+      collector.update([{ Supply: 17 }, { Supply: 26 }, { Supply: 29 }])
+      now += 100
+      collector.update(rest)
+      now += 2000
+    }
+    expect(collector.keys).toHaveLength(3)
+    expect(collector.keys.every((key) => key.kind === 'link')).toBe(true)
+    expect(collector.presses).toBe(3)
+    // A key of that row whose press is first reported as "tied to supply" adds nothing; the next pass shows it.
+    collector.update([{ Supply: 17 }, { Supply: 26 }, { Supply: 29 }])
+    expect(collector.keys).toHaveLength(3)
+    collector.update([...rest, { Link: { driven: 26, sensed: 39 } }])
+    expect(collector.keys).toHaveLength(4)
+    collector.update(rest)
+    // The first key of another row is reported that way before its row is known: it is taken, and taken back.
+    now += 2000
+    collector.update([...rest, { Supply: 5 }])
+    expect(collector.keys).toHaveLength(5)
+    collector.update(rest)
+    collector.update([...rest, { Link: { driven: 5, sensed: 40 } }])
+    expect(collector.keys).toHaveLength(5)
+    expect(collector.keys.every((key) => key.kind === 'link')).toBe(true)
+    expect(collector.last).toBe(4)
+  })
+
   it('collects distinct keys, ignores stuck contacts and repeats', () => {
     let now = 0
     const collector = new KeyCollector(() => now)

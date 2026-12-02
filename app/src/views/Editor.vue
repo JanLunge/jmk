@@ -256,13 +256,13 @@ const joined = computed(() => {
     if (partnerOpen.value && cabled(props.session, partner.value!)) return `the ${split.leading ? mine : other.value} half types for both`
     return `${mine} half on USB · ${other.value} half ${across.value}`
   }
-  return partnerOpen.value ? 'halves apart · each types its own keys' : `the ${other.value} half is away`
+  return partnerOpen.value ? 'halves apart · each types its own keys' : `the ${other.value} half is not connected · its keys can still be edited`
 })
 /** The header's word on the halves. */
 const pill = computed(() => {
   const { split } = props.session
   if (conflict.value) return { kind: 'warn', text: 'needs you' }
-  if (!split.connected) return { kind: 'warn', text: partnerOpen.value ? 'halves apart' : `${other.value} half away` }
+  if (!split.connected) return { kind: 'warn', text: partnerOpen.value ? 'halves apart' : `${other.value} half not connected` }
   if (split.sync === 'Behind') return { kind: 'signal', text: `${sideOf(props.session)} catching up…` }
   if (split.sync === 'Ahead') return { kind: 'signal', text: `${other.value} catching up…` }
   return { kind: 'signal', text: split.sync === 'Same' ? 'in sync' : 'connected' }
@@ -273,8 +273,8 @@ const facts = computed(() => {
   const { split, info } = props.session
   const mine = sideOf(props.session)
   const typing = (side: string) => (!split.connected ? ' · types its own keys' : (split.leading ? mine : other.value) === side ? ' · types for both' : '')
-  const where = (side: string) => (side === mine || partnerOpen.value ? 'on USB' : split.connected ? across.value : 'away')
-  const describe = (side: string) => (where(side) === 'away' ? 'away' : where(side) + typing(side))
+  const where = (side: string) => (side === mine || partnerOpen.value ? 'on USB' : split.connected ? across.value : 'not connected')
+  const describe = (side: string) => (where(side) === 'not connected' ? 'not connected · its keys can still be edited' : where(side) + typing(side))
   const keymap =
     `revision ${split.revision}` +
     (conflict.value ? ', changed on both halves' : !split.connected ? '' : split.sync === 'Same' ? ', same on both' : split.sync === 'Unknown' ? '' : ', being brought level')

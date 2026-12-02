@@ -10,7 +10,8 @@ import { findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { legend } from '../lib/keycodes'
 import { percent } from '../lib/indicators'
 import { bounds } from '../lib/layout'
-import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
+import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, lightTemplates, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
+import { modelOf } from '../lib/model'
 import type { Effect, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
 import { LIMITS, PLAIN_LIGHT, UNDERGLOW } from '../lib/protocol'
 import { pinsInUse, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
@@ -60,10 +61,23 @@ const choosePower = (event: Event) => {
 }
 /** A keyboard whose lights are known (a Glove80 half): its pins and the order of its lights. */
 const known = computed(() => knownLights(props.session.info.mcu, props.session.hardware))
-const pinDraft = ref<Pin | null>(lighting.value.pin ?? known.value?.data ?? null)
-const countDraft = ref(lighting.value.leds.length || known.value?.keys.length || 12)
+const pinDraft = ref<Pin | null>(lighting.value.pin ?? null)
+const countDraft = ref(lighting.value.leds.length || 12)
 /** How the lights sit, chosen before they are switched on. */
-const firstMode = ref<'underglow' | 'keys'>(known.value ? 'keys' : 'underglow')
+const firstMode = ref<'underglow' | 'keys'>('underglow')
+/** The catalogue of keyboards whose lights are known; the one this board's wiring fits is suggested. */
+const templates = computed(() => lightTemplates(props.session.info.mcu, props.session.hardware, modelOf(props.session)))
+/** The template the lights are set up from, once one is picked. Nothing is filled in before that. */
+const templateId = ref<string>()
+const template = computed(() => templates.value.find((each) => each.id === templateId.value)?.lights)
+function useTemplate(id: string) {
+  const lights = templates.value.find((each) => each.id === id)?.lights
+  if (!lights) return
+  templateId.value = id
+  pinDraft.value = lights.data
+  countDraft.value = lights.keys.length
+  firstMode.value = 'keys'
+}
 
 /** The lights where the keyboard has them: power switch and every light under its key. */
 async function placeKnown() {
@@ -81,15 +95,20 @@ const knownMisplaced = computed(() => {
   return power || lights.keys.length !== lighting.value.leds.length || lights.keys.some((key, index) => lighting.value.leds[index]?.key !== key)
 })
 
-/** First setup: every light on in one colour, so a working chain is seen at once. */
+/** What the lights start with: 30% brightness and a slow rainbow, each of 255. */
+const FIRST_BRIGHTNESS = 77
+const FIRST_SPEED = 20
+
+/** First setup: every light on, so a working chain is seen at once. */
 async function turnOn() {
   if (pinDraft.value === null) return
   const count = Math.max(1, Math.min(LIMITS.leds, Math.round(countDraft.value)))
-  const zone: LightZone = { effect: 'Rainbow', hue: 0, sat: 255, val: 255, speed: 60 }
+  // Not at full brightness and not fast: enough to see that the chain works, and pleasant to leave on.
+  const zone: LightZone = { effect: 'Rainbow', hue: 0, sat: 255, val: FIRST_BRIGHTNESS, speed: FIRST_SPEED }
   // The other half of a split may have said what the lights show already.
   const { keys, underglow } = lighting.value
   const zones = keys.effect !== 'Off' || underglow.effect !== 'Off' ? {} : { keys: { ...zone }, underglow: { ...zone } }
-  const lights = known.value
+  const lights = template.value
   const leds =
     lights && firstMode.value === 'keys' && count === lights.keys.length
       ? placedLights(props.session.layout, lights.keys)
@@ -289,7 +308,24 @@ const chainSummary = computed(() => {
           <h2>Lights</h2>
           <p class="muted small">For a chain of addressable RGB lights (WS2812, SK6812) on one data wire.</p>
           <p v-if="half && !halves?.length" class="muted small" data-test="light-half">These are the lights of the half that is plugged in. Plug in the other half to set up its own.</p>
-          <p v-if="known" class="note" data-test="light-known">This is a {{ known.name }}: its pins and where each light sits are filled in.</p>
+        </div>
+        <div class="col templates" data-test="light-templates">
+          <span class="muted small">Set up from a keyboard whose lights are known</span>
+          <div class="row wrap">
+            <button
+              v-for="each in templates"
+              :key="each.id"
+              class="chip template"
+              :class="{ on: templateId === each.id, fits: each.lights }"
+              :disabled="!each.lights"
+              :title="each.lights ? 'Fills in the pins and puts every light under its key' : each.said ? 'The setup took this for that keyboard, but its wiring is not the one known for it' : 'The wiring of this board is not that of this keyboard'"
+              :data-test="'light-template-' + each.id"
+              @click="useTemplate(each.id)"
+            >
+              {{ each.name }}<span v-if="each.lights" class="hint">{{ each.said ? 'your keyboard' : 'suggested' }}</span>
+            </button>
+          </div>
+          <p v-if="template" class="note" data-test="light-known">Set up as a {{ template.name }}: its pins and where each light sits are filled in below.</p>
         </div>
         <div class="modes row" data-test="light-first-mode">
           <button class="mode" :class="{ on: firstMode === 'keys' }" title="One light under each key" data-test="first-mode-keys" @click="firstMode = 'keys'">Per key</button>
@@ -331,8 +367,8 @@ const chainSummary = computed(() => {
         </p>
 
         <p v-if="knownMisplaced" class="note" data-test="light-known">
-          This is a {{ known!.name }}: its lights sit under its keys in a known order, powered through {{ pinLabel(board, known!.power) }}.
-          <button class="btn small primary" data-test="place-known" @click="placeKnown">Set them up that way</button>
+          The wiring fits a {{ known!.name }}: its lights sit under its keys in a known order, powered through {{ pinLabel(board, known!.power) }}.
+          <button class="btn small primary" data-test="place-known" @click="placeKnown">Set them up from that template</button>
         </p>
 
         <!-- What they show: the part that is used day to day -->
@@ -739,5 +775,43 @@ input[type='color'] {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   }
+}
+
+.templates {
+  gap: 8px;
+}
+
+.chip.template {
+  padding: 6px 14px;
+  font-size: 0.88rem;
+  gap: 8px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+
+.chip.template:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chip.template.fits {
+  color: var(--text);
+}
+
+.chip.template.fits:hover,
+.chip.template.on {
+  border-color: var(--accent);
+}
+
+.chip.template.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chip.template .hint {
+  font-size: 0.74rem;
+  color: var(--accent);
 }
 </style>

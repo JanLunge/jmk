@@ -4,12 +4,14 @@
 // shape on the stage (KeyStage.vue); this is what is said above them (`head`)
 // and the few choices below (`tail`).
 import { computed } from 'vue'
+import KeyboardView from '../../components/KeyboardView.vue'
+import { controllerOf, partsOf } from '../../lib/catalogue'
 import { ALPHAS } from '../../lib/starter'
 import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { drafted, fitting, suggestion, useSuggestion, forMac, homeRowMods, alphasId, suggestLayer, celebrating } = useWizard()
+const { drafted, suggestion, catalogue, pickedCard, pickKeyboard, forMac, homeRowMods, alphasId, suggestLayer, celebrating } = useWizard()
 
 const filled = computed(() => drafted.value?.suggested)
 const hasLetters = computed(() => !!filled.value?.letterRows.some((row) => row.length))
@@ -29,17 +31,22 @@ const hasLetters = computed(() => !!filled.value?.letterRows.some((row) => row.l
         {{ name }}
       </button>
     </div>
-    <div v-if="fitting.length > 1" class="pills row" data-test="suggestions">
+    <!-- The catalogue: every keyboard known with this many keys, to browse and pick from. -->
+    <div v-if="catalogue.length > 1" class="catalogue" data-test="suggestions">
       <button
-        v-for="each in fitting"
-        :key="each.id"
-        class="pill"
-        :class="{ on: each.id === suggestion.id }"
-        :title="each.about"
-        :data-test="'suggest-' + each.id"
-        @click="useSuggestion(each.id)"
+        v-for="card in catalogue"
+        :key="card.key"
+        class="card-key"
+        :class="{ on: pickedCard?.key === card.key, alike: card.shape.id === suggestion.id }"
+        :title="card.shape.about"
+        :data-test="'keyboard-' + card.key"
+        :data-shape="card.shape.id"
+        @click="pickKeyboard(card.key)"
       >
-        {{ each.name }}
+        <span class="thumb"><KeyboardView :layout="card.picture" :max-unit="9" /></span>
+        <strong>{{ card.name }}</strong>
+        <span class="muted parts">{{ partsOf(card.keyboard).join(' · ') }}</span>
+        <span v-if="controllerOf(card.keyboard)" class="muted parts">{{ controllerOf(card.keyboard) }}</span>
       </button>
     </div>
 
@@ -65,7 +72,11 @@ const hasLetters = computed(() => !!filled.value?.letterRows.some((row) => row.l
         Modifiers on the home row
       </button>
     </div>
-    <p class="muted small about">{{ suggestion.about }}<template v-if="suggestion.known.length"> Built like the {{ suggestion.known.join(', ') }}.</template></p>
+    <p class="muted small about">
+      {{ suggestion.about }}
+      <template v-if="pickedCard?.keyboard">Taken as the {{ pickedCard.keyboard.name }}.</template>
+      <template v-else-if="suggestion.known.length">Built like the {{ suggestion.known.join(', ') }}.</template>
+    </p>
   </section>
 </template>
 
@@ -92,6 +103,74 @@ const hasLetters = computed(() => !!filled.value?.letterRows.some((row) => row.l
 
 .tick {
   font-weight: 700;
+}
+
+/* The catalogue: a row of keyboards to browse sideways. */
+.catalogue {
+  display: flex;
+  gap: 10px;
+  max-width: min(100%, 980px);
+  padding: 4px 4px 8px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+
+.card-key {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 168px;
+  padding: 10px 10px 9px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.86rem;
+  cursor: pointer;
+  scroll-snap-align: center;
+  transition:
+    border-color 0.15s,
+    transform 0.15s var(--ease),
+    background 0.15s;
+}
+
+.card-key:hover {
+  border-color: var(--muted);
+  transform: translateY(-2px);
+}
+
+.card-key strong {
+  color: var(--text);
+  text-align: center;
+}
+
+/* Built like the keyboard on the stage. */
+.card-key.alike {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.card-key.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.thumb {
+  width: 132px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.thumb :deep(svg) {
+  max-height: 46px;
+}
+
+.parts {
+  font-size: 0.72rem;
+  text-align: center;
 }
 
 /* The choices under the suggested keyboard */

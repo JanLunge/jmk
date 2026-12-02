@@ -39,7 +39,7 @@ export const pastTappingTerm = (page: Page) => page.waitForTimeout(320)
  * The page shows no sign of that window ending, so a test waits it out before
  * the first key it presses. After a half comes back it starts over.
  */
-export const probingSettled = (page: Page, ms = 750) => page.waitForTimeout(ms)
+export const probingSettled = (page: Page, ms = 950) => page.waitForTimeout(ms)
 
 /** A person's pace at the computer's keyboard, where the timing itself is recorded. */
 export const pace = (page: Page, ms: number) => page.waitForTimeout(ms)

@@ -330,7 +330,7 @@ textarea {
   text-align: center;
   gap: 14px;
   width: 100%;
-  max-width: 720px;
+  max-width: 1060px;
 }
 
 .setup-stage .words {
@@ -351,7 +351,7 @@ textarea {
 }
 
 .setup-stage .below {
-  min-height: 40px;
+  min-height: 150px;
 }
 
 .setup-bar {
