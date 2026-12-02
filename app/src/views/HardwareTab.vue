@@ -6,7 +6,7 @@ import HalfSwitch from '../components/HalfSwitch.vue'
 import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
-import { attempt, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
+import { app, attempt, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
@@ -272,6 +272,26 @@ async function updateFirmware() {
     }
   })
 }
+
+/**
+ * Leave the keyboard waiting in update mode, as a board without firmware
+ * does: for installing by hand, or another firmware. Both halves of a split
+ * go, the one reached through the cable first, as the other one passes the
+ * request on. Nothing is erased. The first screen then finds them.
+ */
+const confirmBoot = ref(false)
+async function toBootloader() {
+  const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
+  const done = await attempt(async () => {
+    for (const half of halves) await half.client.reboot(true)
+    return true
+  })
+  if (!done) return
+  // They are no keyboards for now: off the list, and on to where boards without firmware show up.
+  await closeSession(props.session)
+  app.currentId = undefined
+  toast(halves.length > 1 ? 'Both halves are in update mode' : 'The keyboard is in update mode')
+}
 </script>
 
 <template>
@@ -480,6 +500,16 @@ async function updateFirmware() {
             {{ outdated || !desktop || isVirtual ? 'Update firmware' : 'Install the firmware again' }}
           </button>
         </Transition>
+        <div v-if="!isVirtual && flashing === 'idle'" class="row wrap">
+          <button v-if="!confirmBoot" class="btn ghost" title="Restart into update mode and stay there, without pressing the BOOT button" data-test="to-bootloader" @click="confirmBoot = true">Put into update mode</button>
+          <template v-else>
+            <span>
+              {{ otherHalf ? 'Both halves stop' : 'The keyboard stops' }} typing and {{ otherHalf ? 'wait' : 'waits' }} as a drive until firmware is installed again. Settings are kept.
+            </span>
+            <button class="btn primary" data-test="to-bootloader-confirm" @click="toBootloader">Put into update mode</button>
+            <button class="btn ghost" @click="confirmBoot = false">Cancel</button>
+          </template>
+        </div>
       </div>
 
       <div class="card col">
