@@ -78,3 +78,11 @@ describe('indicators by light', () => {
     expect(layerSwatch(['#f00', '#00f'])).toBe('linear-gradient(135deg, #f00, #00f)')
   })
 })
+
+it('a keyboard with Bluetooth can show its profile and whether its device is there', () => {
+  const plain = indicatorStates(true, 2).map((state) => state.name)
+  expect(plain.some((name) => name.includes('Bluetooth'))).toBe(false)
+  const radio = indicatorStates(true, 2, true)
+  expect(radio.filter((state) => typeof state.shows === 'object' && 'Profile' in state.shows)).toHaveLength(4)
+  expect(radio.map((state) => state.shows)).toEqual(expect.arrayContaining(['Connected', 'Unpaired', 'Reaching']))
+})

@@ -22,6 +22,7 @@ use jmk_proto::{
     Response,
     SplitConfig,
     SplitSync,
+    WirelessStatus,
     MAX_CONTACTS,
     MAX_KEYS,
     MAX_POINTERS,
@@ -394,8 +395,15 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         let (host, uid) = (self.host, self.board.uid);
         // What the indicator lights go by; on the half that does not type,
         // what the other one says.
-        let shows = (engine.active_layers(&**config) as u8, self.locks);
-        let shown = if *leading { shows } else { split.shows() };
+        // The radio's state travels in the bits above the three lock keys.
+        let radio = pins.wireless().map_or(0, WirelessStatus::to_bits);
+        let shows = (engine.active_layers(&**config) as u8, self.locks & 7 | radio);
+        // A half with a radio of its own knows that part best itself.
+        let shown = match (*leading, split.shows()) {
+            (true, _) => shows,
+            (false, (layers, locks)) if radio != 0 => (layers, locks & 7 | radio),
+            (false, theirs) => theirs,
+        };
         let looks = IndicatorLooks {
             indicators: &config.indicators,
             levels: &config.indicator_levels,

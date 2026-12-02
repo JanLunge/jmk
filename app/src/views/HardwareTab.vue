@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BluetoothCard from '../components/BluetoothCard.vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
@@ -7,14 +7,14 @@ import HalfSwitch from '../components/HalfSwitch.vue'
 import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
-import { app, attempt, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
+import { app, attempt, cabled, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
-import { PAIRING_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
+import { PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
 import { addKey, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
@@ -291,6 +291,65 @@ const radioHalf = computed(() => {
 })
 /** A keyboard with a radio whose main half is not here. */
 const radioElsewhere = computed(() => !radioHalf.value && pairs(props.session))
+
+// What the halves say about their radios (hosts, and the link between them),
+// kept for looking into a pairing that did not work: read it from the
+// developer console as `__pogRadioLog`.
+const radioLog: string[] = []
+;(globalThis as { __pogRadioLog?: string[] }).__pogRadioLog = radioLog
+const logged = new Set<Session>()
+watch(
+  () => [props.session, otherHalf.value].filter((half): half is Session => !!half && hasRadio(half) && !half.closed),
+  (halves) => {
+    for (const half of halves) {
+      if (logged.has(half)) continue
+      logged.add(half)
+      const side = role(half) === 'second' ? 'right' : role(half) === 'first' ? 'left' : 'board'
+      half.client.onLog = (level, text) => {
+        radioLog.push(`${new Date().toLocaleTimeString()} ${side} ${level} ${text}`)
+        if (radioLog.length > 600) radioLog.shift()
+      }
+      half.client.watchLog(true).catch(() => {})
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  for (const half of logged) {
+    half.client.onLog = () => {}
+    if (!half.closed) half.client.watchLog(false).catch(() => {})
+  }
+})
+
+/**
+ * Halves that no longer find each other: one of them lost the other's keys
+ * (it was erased or set up anew alone), and the one that kept them turns it
+ * away. Both forget, and pair anew the moment they meet. Both have to be on
+ * USB: a half that is only reached through the other cannot be told once
+ * the two do not talk.
+ */
+const canRepair = computed(
+  () => !!partner.value && [props.session, partner.value].every((half) => half.transport.kind === 'usb' && !half.closed && half.info.protocol >= RADIO_LIGHTS_PROTOCOL),
+)
+const repairing = ref<'idle' | 'busy' | 'failed'>('idle')
+async function pairHalvesAgain() {
+  const far = partner.value
+  if (!far) return
+  repairing.value = 'busy'
+  const joined = await attempt(async () => {
+    for (const half of [props.session, far]) await half.client.forgetOtherHalf()
+    for (let waited = 0; waited < 25_000; waited += 500) {
+      await new Promise((done) => setTimeout(done, 500))
+      props.session.split = await props.session.client.splitStatus()
+      far.split = await far.client.splitStatus()
+      // Not the old connection on its way out: give the forgetting a moment first.
+      if (waited >= 2000 && cabled(props.session, far) && cabled(far, props.session)) return true
+    }
+    return false
+  })
+  repairing.value = joined ? 'idle' : 'failed'
+  if (joined) toast('The halves found each other again')
+}
 /** A half reached only through the cable cannot be erased and then sent on: erased, it no longer listens on the cable. */
 const eraseNeedsUsb = computed(() => !!otherHalf.value && [props.session, otherHalf.value].some((half) => half.transport.kind === 'cable'))
 /** With `erase`, wiring, layout and keymap go first: after the next install the keyboard is a new one. */
@@ -355,6 +414,24 @@ async function toBootloader(erase = false) {
         <p v-else class="muted small" data-test="swap-needs-both">
           To swap them, both halves have to be on and talking to each other.
         </p>
+        <div v-if="!session.split.connected || repairing !== 'idle'" class="col" data-test="halves-apart">
+          <p v-if="repairing === 'failed'" class="note warn">
+            They did not find each other within half a minute. Check that both are switched on and close together, then try again.
+          </p>
+          <p v-else>
+            <strong>The halves are not talking to each other.</strong> If both are on and near, one of them has
+            forgotten the other, and the other one turns it away.
+          </p>
+          <div v-if="canRepair" class="row wrap">
+            <button class="btn primary" :disabled="repairing === 'busy'" data-test="pair-halves" @click="pairHalvesAgain">
+              {{ repairing === 'busy' ? 'Pairing the halves…' : 'Pair the halves again' }}
+            </button>
+            <span class="muted small">Nothing else changes: keymap, wiring and paired computers stay.</span>
+          </div>
+          <p v-else class="muted small" data-test="pair-halves-needs-usb">
+            To pair them again, plug both halves into this computer{{ partner && partner.info.protocol < RADIO_LIGHTS_PROTOCOL ? ' and update their firmware' : '' }}.
+          </p>
+        </div>
         <p class="muted small">
           Computers pair with the main half only, so after a swap pair them with the new main half. Each half keeps
           its own pairings, for when you swap back.

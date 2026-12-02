@@ -103,7 +103,13 @@ impl Pins for NrfPins {
     }
 
     fn wireless(&self) -> Option<WirelessStatus> {
-        Some(crate::ble::status())
+        // The other half of a split has no hosts of its own.
+        (!crate::ble::is_other_half()).then(crate::ble::status)
+    }
+
+    fn forget_other_half(&mut self) -> bool {
+        crate::ble::forget_other_half();
+        true
     }
 
     fn supports_lights(&self, pin: Pin) -> bool {

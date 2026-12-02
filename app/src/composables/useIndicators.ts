@@ -2,14 +2,14 @@
 // The list is edited grouped by light; see `LightGroup`.
 import { computed, type Ref } from 'vue'
 import { attempt, toast } from '../lib/app'
-import { INDICATOR_LEVELS_PROTOCOL, indicatorLimit } from '../lib/client'
+import { INDICATOR_LEVELS_PROTOCOL, indicatorLimit, RADIO_LIGHTS_PROTOCOL } from '../lib/client'
 import { changedGroup, firstLight, groupsOf, indicatorStates, layerSwatch as swatchOf, lightAdded, lightMoved, listOf, ruleAdded, ruleMoved, ruleRemoved, ruleSet, type LightGroup } from '../lib/indicators'
 import { legend } from '../lib/keycodes'
 import { layerColor } from '../lib/layers'
 import { lightNames, lightUnder } from '../lib/lighting'
 import type { Indicator, Indicators, LightingConfig } from '../lib/protocol'
 import { PLAIN_LIGHT } from '../lib/protocol'
-import { setIndicators, type Session } from '../lib/session'
+import { hasRadio, setIndicators, type Session } from '../lib/session'
 
 export function useIndicators(options: {
   session: () => Session
@@ -46,7 +46,7 @@ export function useIndicators(options: {
 
   /** Firmware with a brightness per indicator and the top layer's colour. */
   const levels = computed(() => session().info.protocol >= INDICATOR_LEVELS_PROTOCOL)
-  const STATES = computed(() => indicatorStates(levels.value, session().layers.length))
+  const STATES = computed(() => indicatorStates(levels.value, session().layers.length, hasRadio(session()) && session().info.protocol >= RADIO_LIGHTS_PROTOCOL))
 
   const groups = computed<LightGroup[]>(() => groupsOf(indicators.value.list))
   const setGroups = (to: LightGroup[]) => indicate({ list: listOf(to) })

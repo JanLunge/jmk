@@ -105,6 +105,13 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Request::SetKeyParts(parts) => self.set_key_parts(parts),
             Request::GetBattery => self.get_battery(),
             Request::GetWireless => self.pins.wireless().map(Response::Wireless).ok_or(Error::Unsupported),
+            Request::ForgetOtherHalf => {
+                if self.pins.forget_other_half() {
+                    Ok(Response::Ok)
+                } else {
+                    Err(Error::Unsupported)
+                }
+            }
             Request::Wireless(command) => {
                 self.pins.wireless().ok_or(Error::Unsupported)?;
                 out.wireless(command);

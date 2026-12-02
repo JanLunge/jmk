@@ -47,27 +47,12 @@ const goesTo = computed(() => {
   return paired(now.profile) ? `${radio}, once its device is in reach` : 'nowhere yet: this profile has no device'
 })
 
-// What the keyboard says about its radio, kept for looking into a pairing
-// that did not work: read it from the developer console as `__pogRadioLog`.
-const radioLog: string[] = []
-;(globalThis as { __pogRadioLog?: string[] }).__pogRadioLog = radioLog
-const logBefore = props.session.client.onLog
-
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   read()
   timer = setInterval(read, 2000)
-  props.session.client.onLog = (level, text) => {
-    radioLog.push(`${new Date().toLocaleTimeString()} ${level} ${text}`)
-    if (radioLog.length > 400) radioLog.shift()
-  }
-  props.session.client.watchLog(true).catch(() => {})
 })
-onBeforeUnmount(() => {
-  clearInterval(timer)
-  props.session.client.onLog = logBefore
-  if (!props.session.closed) props.session.client.watchLog(false).catch(() => {})
-})
+onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <template>

@@ -51,6 +51,11 @@ pub trait Pins {
     fn wireless(&self) -> Option<WirelessStatus> {
         None
     }
+    /// Forget the other half of a split joined by radio; see
+    /// [`jmk_proto::Request::ForgetOtherHalf`]. False on a board without one.
+    fn forget_other_half(&mut self) -> bool {
+        false
+    }
     /// The pins that can carry an I2C bus's data line (SDA) and those that
     /// can carry its clock (SCL), one bit per pin, as the chip's I2C
     /// hardware allows; `None` on a chip without such a rule. Used to look

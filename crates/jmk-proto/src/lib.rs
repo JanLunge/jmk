@@ -39,8 +39,10 @@ use serde::{
 /// [`Request::SetPointers`], which replaced [`Request::GetPointing`] and
 /// [`Request::SetPointing`]; those still work on the first trackball;
 /// 28 [`Request::GetWireless`] and [`Request::Wireless`];
-/// 29 where the keys go, in [`WirelessStatus`].
-pub const PROTOCOL_VERSION: u16 = 29;
+/// 29 where the keys go, in [`WirelessStatus`];
+/// 30 lights that show Bluetooth, [`Shows::Profile`] and after, and
+/// [`Request::ForgetOtherHalf`].
+pub const PROTOCOL_VERSION: u16 = 30;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -49,7 +51,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 2);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 3);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -598,6 +600,44 @@ pub enum Shows {
     /// the light takes the highest such layer's colour from
     /// [`LAYER_HUES`], not the indicator's.
     TopLayer,
+    /// This Bluetooth profile, counted from 0, is the one in use. The four
+    /// below are for keyboards with a radio and never on without one. On a
+    /// split they show on the main half, and on the other half while the
+    /// main one is the half that types.
+    Profile(u8),
+    /// The device of the profile in use is connected over Bluetooth.
+    Connected,
+    /// The profile in use has no device: it waits to be paired.
+    Unpaired,
+    /// The profile in use has a device that is not connected right now.
+    Reaching,
+}
+
+impl WirelessStatus {
+    /// The bit of [`Self::to_bits`] that says there is a radio at all.
+    const RADIO: u8 = 0x80;
+
+    /// As it travels with the lock keys' state to the lights, and to the
+    /// other half: in the five bits above the three lock keys.
+    pub const fn to_bits(self) -> u8 {
+        let paired = self.paired >> self.profile & 1;
+        Self::RADIO | (self.connected as u8) << 6 | paired << 5 | (self.profile & 3) << 3
+    }
+
+    /// Whether a light with `shows` is on for the state in `bits`.
+    pub const fn shows(bits: u8, shows: Shows) -> bool {
+        if bits & Self::RADIO == 0 {
+            return false;
+        }
+        let (connected, paired) = (bits & 0x40 != 0, bits & 0x20 != 0);
+        match shows {
+            Shows::Profile(profile) => bits >> 3 & 3 == profile,
+            Shows::Connected => connected,
+            Shows::Unpaired => !paired,
+            Shows::Reaching => paired && !connected,
+            _ => false,
+        }
+    }
 }
 
 /// Hue and saturation of the layer colours as the keyboard stores them
@@ -1026,6 +1066,11 @@ pub enum Request {
     /// to another profile, or forget the host of the one in use so that
     /// another can pair there.
     Wireless(Wireless),
+    /// On a half of a split joined by Bluetooth: forget the other half, so
+    /// that the two pair anew when they next meet. Both halves have to be
+    /// told: one that still holds the old keys turns the other away.
+    /// Refused with [`Error::Unsupported`] by a board without a radio.
+    ForgetOtherHalf,
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1178,4 +1223,28 @@ pub enum LogLevel {
 pub enum DeviceMessage {
     Response(Response),
     Event(Event),
+}
+
+#[cfg(test)]
+mod wireless_tests {
+    use super::*;
+
+    #[test]
+    fn the_radio_state_fits_above_the_lock_keys_and_reads_back() {
+        let status =
+            WirelessStatus { profile: 2, paired: 0b0100, connected: false, usb: true, prefer_bluetooth: false };
+        let bits = status.to_bits();
+        assert_eq!(bits & 7, 0, "the lock keys' bits stay free");
+        assert!(WirelessStatus::shows(bits, Shows::Profile(2)));
+        assert!(!WirelessStatus::shows(bits, Shows::Profile(0)));
+        assert!(WirelessStatus::shows(bits, Shows::Reaching));
+        assert!(!WirelessStatus::shows(bits, Shows::Unpaired));
+        assert!(!WirelessStatus::shows(bits, Shows::Connected));
+        let empty =
+            WirelessStatus { profile: 1, paired: 0b0100, connected: false, usb: false, prefer_bluetooth: false };
+        assert!(WirelessStatus::shows(empty.to_bits(), Shows::Unpaired));
+        // A board without a radio sends no such bits: none of its lights is on.
+        assert!(!WirelessStatus::shows(0, Shows::Profile(0)));
+        assert!(!WirelessStatus::shows(0, Shows::Unpaired));
+    }
 }

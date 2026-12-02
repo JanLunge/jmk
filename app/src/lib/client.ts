@@ -67,6 +67,8 @@ export const RADIO_PROTOCOL = 22
 export const WIRELESS_PROTOCOL = 23
 /** Firmware that tells which hosts it is paired with, and takes the Bluetooth keys' commands from the configurator. */
 export const PAIRING_PROTOCOL = 29
+/** Firmware with lights that show Bluetooth, and halves that can be told to pair anew. */
+export const RADIO_LIGHTS_PROTOCOL = 30
 /** Firmware with the ripple effect and a pin that switches the lights' power. */
 export const LIGHT_POWER_PROTOCOL = 24
 /** Firmware with 16 indicators, a brightness for each, and ones that show the top layer's colour. */
@@ -330,6 +332,7 @@ export class KeyboardClient {
   watchLog = (on: boolean) => this.ok({ WatchLog: on })
   wireless = (): Promise<WirelessStatus> => this.expect('GetWireless', 'Wireless')
   sendWireless = (command: Wireless) => this.ok({ Wireless: command })
+  forgetOtherHalf = () => this.ok('ForgetOtherHalf')
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

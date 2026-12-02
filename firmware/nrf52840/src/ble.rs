@@ -186,8 +186,31 @@ pub fn command(command: Wireless) {
 /// that connects to the other half.
 static LINK: Watch<CriticalSectionRawMutex, Link, 2> = Watch::new();
 
+/// Asked to forget the other half; see [`jmk_proto::Request::ForgetOtherHalf`].
+static FORGET_PARTNER: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+pub fn forget_other_half() {
+    FORGET_PARTNER.signal(());
+}
+
+static OTHER_HALF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// This board is the other half of a split: it serves the main half and no host.
+pub fn is_other_half() -> bool {
+    OTHER_HALF.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Take up this part in the link from now on.
 pub fn set_link(link: Link) {
+    OTHER_HALF.store(link == Link::Other, core::sync::atomic::Ordering::Relaxed);
+    log::info!(
+        "link: this half is {}",
+        match link {
+            Link::None => "no half of a wireless split",
+            Link::Main => "the main half",
+            Link::Other => "the other half",
+        }
+    );
     LINK.sender().send(link);
 }
 
@@ -305,6 +328,37 @@ impl EventHandler for Found {
     }
 }
 
+/// What happened on the link between the halves, for the log. Each is
+/// written once and again only after something else: a half that is away
+/// would otherwise fill the log with the same line twice a second.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkNote {
+    NotThere,
+    NoKeys,
+    BondLost,
+    NotSecured,
+    Joined,
+}
+
+static LAST_LINK_NOTE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(u8::MAX);
+
+fn link_note(note: LinkNote) {
+    if LAST_LINK_NOTE.swap(note as u8, core::sync::atomic::Ordering::Relaxed) == note as u8 {
+        return;
+    }
+    match note {
+        LinkNote::NotThere => log::warn!("link: the other half does not answer"),
+        LinkNote::NoKeys => {
+            log::warn!("link: a board answers at the other half's address, but this half has no keys for it")
+        }
+        LinkNote::BondLost => {
+            log::warn!("link: the other board no longer has this half's keys: the halves have to be paired again")
+        }
+        LinkNote::NotSecured => log::warn!("link: connected, but the halves could not agree on their keys in time"),
+        LinkNote::Joined => log::info!("link: the halves are joined"),
+    }
+}
+
 /// Whether advertising data lists the link service.
 fn advertises_link(mut data: &[u8]) -> bool {
     while let [len, rest @ ..] = data {
@@ -372,12 +426,14 @@ pub async fn run(
     let near = async {
         loop {
             let part = near_link.try_get();
-            if part == Some(Link::None) {
-                // The split was switched off: forget the other half.
+            // The split was switched off, or the halves are to pair anew:
+            // forget the other half.
+            if part == Some(Link::None) || FORGET_PARTNER.try_take().is_some() {
                 let partner = bonds.borrow().partner().cloned();
                 if let Some(partner) = partner {
                     let _ = stack.remove_bond_information(partner.identity);
                     let _ = bonds.borrow_mut().set_partner(None);
+                    log::info!("link: the other half is forgotten");
                 }
             }
             let serve = async {
@@ -396,7 +452,13 @@ pub async fn run(
                     }
                 }
             };
-            select(serve, near_link.changed()).await;
+            // Either ends what is served now; the loop then starts over with what holds.
+            select3(serve, near_link.changed(), async {
+                FORGET_PARTNER.wait().await;
+                // Left for the top of the loop to act on.
+                FORGET_PARTNER.signal(());
+            })
+            .await;
         }
     };
     // The main half's connection to the other.
@@ -705,6 +767,7 @@ async fn serve_main_half<'values>(
                 GattConnectionEvent::BondLost => {
                     #[cfg(feature = "bringup")]
                     crate::bringup::note(format_args!("other: bond lost"));
+                    link_note(LinkNote::BondLost);
                     Trust::Refused
                 }
                 GattConnectionEvent::Gatt { event } => {
@@ -819,6 +882,7 @@ async fn reach_other_half<'d>(
             Err(_error) => {
                 attempts += 1;
                 if attempts == 10 {
+                    link_note(LinkNote::NotThere);
                     #[cfg(feature = "bringup")]
                     crate::bringup::note(format_args!("connect to {:?}: {:?}", other, _error));
                     return Err(());
@@ -835,6 +899,7 @@ async fn reach_other_half<'d>(
         // and says "bond lost" before it would pair anew. Without them it
         // would pair with whoever is there: make sure of them first.
         if partner.is_some() && !connection.is_bonded_peer() {
+            link_note(LinkNote::NoKeys);
             return Err(());
         }
         connection.request_security().map_err(|_| ())?;
@@ -855,6 +920,7 @@ async fn reach_other_half<'d>(
                 ConnectionEvent::BondLost => {
                     #[cfg(feature = "bringup")]
                     crate::bringup::note(format_args!("main: bond lost"));
+                    link_note(LinkNote::BondLost);
                     Trust::Refused
                 }
                 ConnectionEvent::PairingComplete { bond, .. } => judge_pairing(bonds, bond),
@@ -872,11 +938,13 @@ async fn reach_other_half<'d>(
     };
     if !matches!(embassy_time::with_timeout(LINK_SECURITY_TIMEOUT, secure).await, Ok(Ok(()))) {
         mark(31);
+        link_note(LinkNote::NotSecured);
         connection.disconnect();
         restore_partner(stack, bonds);
         return Err(());
     }
     mark(15);
+    link_note(LinkNote::Joined);
     let client = GattClient::<_, DefaultPacketPool, 4>::new(stack, &connection).await.map_err(|_| mark(29))?;
     mark(24);
     let exchange = async {
