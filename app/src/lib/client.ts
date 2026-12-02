@@ -37,6 +37,8 @@ type ResponseKey = Response extends infer R ? (R extends object ? keyof R : neve
 type ResponseOf<K extends ResponseKey> = Extract<Response, Record<K, unknown>>[K]
 
 const REPLY_TIMEOUT_MS = 3000
+/** See `KeyboardClient.silence`. */
+const SILENT_MEANS_GONE = 2
 /** Protocol version from which a board can mix wiring styles and scan a duplex matrix. */
 export const MORE_WIRING_PROTOCOL = 9
 /** Protocol version from which a combo can be a sequence, be limited to layers and have more than four keys. */
@@ -121,6 +123,9 @@ export class KeyboardClient {
     else if ('Scroll' in event) this.onScroll(event.Scroll.x, event.Scroll.y)
   }
 
+  /** Requests in a row that got no answer. */
+  private unanswered = 0
+
   /** Send a request and wait for its reply. Requests run one after another. */
   request(request: Request): Promise<Response> {
     const run = async () => {
@@ -128,19 +133,40 @@ export class KeyboardClient {
       const reply = new Promise<Response>((resolve, reject) => {
         const timer = setTimeout(() => {
           this.waiting = undefined
+          this.silence()
           reject(new KeyboardError('The keyboard did not answer.'))
         }, REPLY_TIMEOUT_MS)
         this.waiting = (response) => {
           clearTimeout(timer)
+          this.unanswered = 0
           resolve(response)
         }
       })
-      for (const report of reports) await this.transport.send(report)
+      // A keyboard that is gone without the computer having said so never
+      // takes what is sent to it: the wait for its reply must end all the same.
+      const sent = (async () => {
+        for (const report of reports) await this.transport.send(report)
+      })()
+      await Promise.race([sent, reply])
       return reply
     }
     const result = this.queue.then(run, run)
     this.queue = result.catch(() => {})
     return result
+  }
+
+  /**
+   * No answer. Once can be a keyboard busy writing its flash. Twice in a
+   * row, on a keyboard plugged into this computer, it is gone: its cable
+   * was pulled and the computer never said so. It is closed then, so that
+   * nothing else waits for it.
+   */
+  private silence() {
+    this.unanswered++
+    if (this.unanswered < SILENT_MEANS_GONE || (this.transport.kind !== 'usb' && this.transport.kind !== 'bluetooth')) return
+    this.unanswered = 0
+    this.transport.close().catch(() => {})
+    this.transport.onClose()
   }
 
   private async expect<K extends ResponseKey>(request: Request, key: K): Promise<ResponseOf<K>> {
