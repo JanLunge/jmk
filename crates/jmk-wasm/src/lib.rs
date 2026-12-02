@@ -101,8 +101,7 @@ enum Command {
     Flash {
         id: u32,
     },
-    /// The firmware version this app was built with, and so carries, and
-    /// the version of the protocol that firmware speaks.
+    /// The firmware version this app was built with, and so carries.
     Version,
 }
 
@@ -215,7 +214,7 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
         }
         Command::Version => {
             let (major, minor, patch) = jmk_proto::FIRMWARE_VERSION;
-            Ok(json!({ "firmware": [major, minor, patch], "protocol": jmk_proto::PROTOCOL_VERSION }))
+            Ok(json!({ "firmware": [major, minor, patch] }))
         }
         Command::Flash { id } => {
             keyboard(state, id)?.reboot();

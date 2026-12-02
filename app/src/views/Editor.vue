@@ -4,7 +4,7 @@ import KeyboardView from '../components/KeyboardView.vue'
 import TryBox from '../components/TryBox.vue'
 import { attempt, cabled, halfChoices, openFarHalf, pairByCable, partnerOf, reconcile, resolveConflict, saveAll, sideOf, toast } from '../lib/app'
 import { hearVirtual, newTryout, setExpanded } from '../lib/tryout'
-import { carriedText, updateDue, updateFirmware, updating } from '../lib/firmware'
+import { carriedVersion, updateDue, updateFirmware, updating } from '../lib/firmware'
 import { historyOf, redo, startHistory, undo } from '../lib/history'
 import { legend } from '../lib/keycodes'
 import { hasKey } from '../lib/layout'
@@ -128,7 +128,7 @@ const saveText = computed(() => ({ failed: 'Not saved · retry', saving: 'Saving
 const restartNeeded = computed(() => [props.session, partner.value].some((half) => half && !half.closed && needsRestart(half)))
 /** A half runs older firmware than the app carries. */
 const outdated = computed(() => [props.session, partner.value].find((half) => half && updateDue(half)))
-const updateHint = computed(() => `Version ${outdated.value?.info.firmware.join('.')} to ${outdated.value ? carriedText(outdated.value.info) : ''}. The keyboard is away for a few seconds and comes back by itself; your settings are kept.`)
+const updateHint = computed(() => `Version ${outdated.value?.info.firmware.join('.')} to ${carriedVersion().join('.')}. The keyboard is away for a few seconds and comes back by itself; your settings are kept.`)
 const restartingNow = ref(false)
 async function restartNow() {
   restartingNow.value = true

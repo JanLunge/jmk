@@ -76,19 +76,6 @@ export const carriedVersion = (): Version => bridge<{ firmware: Version }>({ op:
 
 export const isOlder = (a: Version, b: Version) => a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2]
 
-/** The protocol the carried firmware speaks. It goes up with every addition, also between two releases. */
-export const carriedProtocol = (): number => bridge<{ protocol: number }>({ op: 'version' }).protocol
-
-/**
- * The app carries newer firmware than a board runs: a higher version, or
- * the same version built later, which shows in the protocol it speaks.
- */
-export const isBehind = (info: { firmware: Version; protocol: number }) => isOlder(info.firmware, carriedVersion()) || info.protocol < carriedProtocol()
-
-/** What the carried firmware is to a board that is behind it, in words. */
-export const carriedText = (info: { firmware: Version }) =>
-  isOlder(info.firmware, carriedVersion()) ? carriedVersion().join('.') : `a newer build of ${carriedVersion().join('.')}`
-
 /** The chips this app has a firmware file for. */
 const carriedChips = ref<string[]>([])
 desktop?.bundled().then((chips) => (carriedChips.value = chips), () => {})
@@ -98,11 +85,11 @@ const carried = (session: Session) => carriedChips.value.includes(chipName(sessi
 const canUpdate = (session: Session) => session.transport.kind === 'usb' && carried(session)
 
 /** The app carries newer firmware than this board runs, and can put it on by itself. */
-export const updateDue = (session: Session) => canUpdate(session) && !session.closed && isBehind(session.info)
+export const updateDue = (session: Session) => canUpdate(session) && !session.closed && isOlder(session.info.firmware, carriedVersion())
 
 /** A half reached over the cable runs older firmware; plugged in by USB it could be updated. */
 export const updateNeedsUsb = (session: Session) =>
-  session.transport.kind === 'cable' && carried(session) && !session.closed && isBehind(session.info)
+  session.transport.kind === 'cable' && carried(session) && !session.closed && isOlder(session.info.firmware, carriedVersion())
 
 /** What an update in progress is doing, for the screen that shows while the keyboard is away. */
 export const updating = ref<string>()

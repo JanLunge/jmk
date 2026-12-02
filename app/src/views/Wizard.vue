@@ -8,7 +8,7 @@ import SetupGuide from '../components/SetupGuide.vue'
 import MatrixExplainer from '../components/MatrixExplainer.vue'
 import { desktop } from '../lib/desktop'
 import { positionCount as definitionPositions } from '../lib/definition'
-import { carriedText } from '../lib/firmware'
+import { carriedVersion } from '../lib/firmware'
 import { muted } from '../lib/sound'
 import { LIMITS } from '../lib/protocol'
 import type { Session } from '../lib/session'
@@ -81,7 +81,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
     <!-- The two-halves page offers this per half; everywhere else, here. -->
     <div v-if="desktop && isUsb && behind.length && view !== 'shape'" class="note row wrap firmware-due" data-test="wizard-firmware-due">
       <span>
-        This app carries newer firmware ({{ carriedText(behind[0].info) }}, the {{ behind.length > 1 ? 'halves run' : 'board runs' }}
+        This app carries newer firmware ({{ carriedVersion().join('.') }}, the {{ behind.length > 1 ? 'halves run' : 'board runs' }}
         {{ [...new Set(behind.map((half) => half.info.firmware.join('.')))].join(' and ') }}).
       </span>
       <button class="btn small primary" :disabled="flashing !== 'idle'" @click="updateBehind">
