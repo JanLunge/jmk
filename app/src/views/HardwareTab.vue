@@ -13,7 +13,7 @@ import { moreWiringLimit } from '../lib/client'
 import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
-import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
+import { carriedText, isBehind, updateFirmware as updateByItself } from '../lib/firmware'
 import { PAIRING_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
@@ -253,7 +253,7 @@ const version = info.firmware.join('.')
 const flashing = ref<'idle' | 'bootloader'>('idle')
 const isVirtual = props.session.transport.kind === 'virtual'
 
-const outdated = !isVirtual && isOlder(info.firmware, carriedVersion())
+const outdated = !isVirtual && isBehind(info)
 
 async function updateFirmware() {
   await attempt(async () => {
@@ -504,7 +504,7 @@ async function toBootloader(erase = false) {
         <h2>Firmware</h2>
         <p>
           Version <strong>{{ version }}</strong> on {{ info.mcu }}.
-          <span v-if="outdated" class="muted" data-test="firmware-outdated">This app carries {{ carriedVersion().join('.') }}.</span>
+          <span v-if="outdated" class="muted" data-test="firmware-outdated">This app carries {{ carriedText(info) }}.</span>
         </p>
         <p v-if="overCable" class="note" data-test="firmware-over-cable">
           This half is reached through the cable. Plug it in by USB to update its firmware.
