@@ -280,10 +280,16 @@ async function updateFirmware() {
  * request on. Nothing is erased. The first screen then finds them.
  */
 const confirmBoot = ref(false)
-async function toBootloader() {
+/** A half reached only through the cable cannot be erased and then sent on: erased, it no longer listens on the cable. */
+const eraseNeedsUsb = computed(() => !!otherHalf.value && [props.session, otherHalf.value].some((half) => half.transport.kind === 'cable'))
+/** With `erase`, wiring, layout and keymap go first: after the next install the keyboard is a new one. */
+async function toBootloader(erase = false) {
   const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
   const done = await attempt(async () => {
-    for (const half of halves) await half.client.reboot(true)
+    for (const half of halves) {
+      if (erase) await half.client.factoryReset()
+      await half.client.reboot(true)
+    }
     return true
   })
   if (!done) return
@@ -506,7 +512,16 @@ async function toBootloader() {
             <span>
               {{ otherHalf ? 'Both halves stop' : 'The keyboard stops' }} typing and {{ otherHalf ? 'wait' : 'waits' }} as a drive until firmware is installed again. Settings are kept.
             </span>
-            <button class="btn primary" data-test="to-bootloader-confirm" @click="toBootloader">Put into update mode</button>
+            <button class="btn primary" data-test="to-bootloader-confirm" @click="toBootloader()">Put into update mode</button>
+            <button
+              class="btn danger"
+              :disabled="eraseNeedsUsb"
+              :title="eraseNeedsUsb ? 'Plug the other half into the computer too: erased, it can no longer be reached through the cable between the halves' : 'Wiring, layout and keymap are erased first, so the keyboard is a new one after the next install'"
+              data-test="to-bootloader-erase"
+              @click="toBootloader(true)"
+            >
+              Erase everything, then update mode
+            </button>
             <button class="btn ghost" @click="confirmBoot = false">Cancel</button>
           </template>
         </div>
