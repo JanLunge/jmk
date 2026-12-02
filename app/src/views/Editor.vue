@@ -50,16 +50,33 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // Every change is written to the keyboard's flash by itself, a moment after
 // the last one, so a burst of changes is one write.
-const SAVE_AFTER_MS = 700
+// Writing to flash stops the keyboard for a moment (longest on a board with a radio), so it is not done
+// after every change but once the changes have stopped, and not while the keyboard is being typed on.
+// What is changed counts on the keyboard at once either way: saving only makes it last.
+const SAVE_AFTER_MS = 1500
+/** Keys were pressed this recently: someone is typing or trying the change out. */
+const TYPING_MS = 900
+/** However busy the keyboard is, a change waits no longer than this to be saved. */
+const SAVE_AT_LATEST_MS = 10_000
 let saveTimer: ReturnType<typeof setTimeout> | undefined
+let unsavedSince: number | undefined
 const saveFailed = ref(false)
-function saveSoon() {
+function saveSoon(after = SAVE_AFTER_MS) {
+  unsavedSince ??= performance.now()
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(saveNow, SAVE_AFTER_MS)
+  saveTimer = setTimeout(() => {
+    const halves = [props.session, partner.value].filter((half): half is Session => !!half && !half.closed)
+    const typing = halves.some((half) => half.pressed.size > 0 || performance.now() - half.lastKeyAt < TYPING_MS)
+    if (typing && performance.now() - (unsavedSince ?? 0) < SAVE_AT_LATEST_MS) return saveSoon(TYPING_MS / 2)
+    saveNow()
+  }, after)
 }
+/** Turning to another window is a good moment: nobody is watching the keyboard for a hiccup, and a cable may be pulled next. */
+const saveWaiting = () => saveTimer && saveNow()
 async function saveNow() {
   clearTimeout(saveTimer)
   saveTimer = undefined
+  unsavedSince = undefined
   const { session } = props
   if (session.closed || session.setup) return
   // One save at a time; the one running looks again when it is done.
@@ -90,9 +107,9 @@ async function saveNow() {
     saveSoon()
   }
 }
-watch(() => props.session.edits, saveSoon)
+watch(() => props.session.edits, () => saveSoon())
 // The other half's lights are set up from here too.
-watch(() => partner.value?.edits, saveSoon)
+watch(() => partner.value?.edits, () => saveSoon())
 
 /** After a save this half's keymap is the one this editor shows. */
 async function noteSaved() {
@@ -343,6 +360,7 @@ onMounted(async () => {
   // A virtual keyboard types into nothing of this computer's: its keys are read from what it sends.
   if (virtualKeys) stopHearing = hearVirtual(tryout, () => [props.session.id, partner.value?.id])
   window.addEventListener('keydown', onShortcut)
+  window.addEventListener('blur', saveWaiting)
   if (props.session.unsaved) saveSoon()
   checkSplit()
   timer = setInterval(checkSplit, 1000)
@@ -354,6 +372,7 @@ onBeforeUnmount(() => {
   stopHearing?.()
   clearInterval(batteryTimer)
   window.removeEventListener('keydown', onShortcut)
+  window.removeEventListener('blur', saveWaiting)
   // Leaving with a change still waiting: write it now.
   if (saveTimer) saveNow()
 })

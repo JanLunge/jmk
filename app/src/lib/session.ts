@@ -582,9 +582,31 @@ export async function addFoundTrackpads(session: Session): Promise<number | null
   return pointers.length - now.length
 }
 
-export async function setAction(session: Session, layer: number, pos: number, action: Action): Promise<void> {
-  await session.client.setActions(layer, pos, [action])
-  session.layers[layer][pos] = action
+export const setAction = (session: Session, layer: number, pos: number, action: Action): Promise<void> => setActions(session, layer, [[pos, action]])
+
+/**
+ * Change several keys of a layer as one edit: they show at once, travel in
+ * as few messages as their places allow (keys next to each other go
+ * together), and are one step to undo and one save.
+ */
+export async function setActions(session: Session, layer: number, changes: [pos: number, action: Action][]): Promise<void> {
+  const fresh = [...new Map(changes).entries()].filter(([pos, action]) => JSON.stringify(session.layers[layer]?.[pos]) !== JSON.stringify(action)).sort((a, b) => a[0] - b[0])
+  if (!fresh.length) return
+  for (const [pos, action] of fresh) session.layers[layer][pos] = action
+  session.unsaved = true
+  const runs: { pos: number; actions: Action[] }[] = []
+  for (const [pos, action] of fresh) {
+    const last = runs[runs.length - 1]
+    if (last && last.pos + last.actions.length === pos) last.actions.push(action)
+    else runs.push({ pos, actions: [action] })
+  }
+  try {
+    for (const run of runs) await session.client.setActions(layer, run.pos, run.actions)
+  } catch (error) {
+    // The keyboard refused or went away: show what it really has.
+    await refresh(session).catch(() => {})
+    throw error
+  }
   touch(session)
 }
 

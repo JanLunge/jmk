@@ -29,7 +29,15 @@ const props = defineProps<{
   minimized?: boolean
 }>()
 
-const emit = defineEmits<{ change: [action: Action]; minimize: [on: boolean] }>()
+/**
+ * `change` says what the key shown here becomes. With several keys selected
+ * a change that only touches part of a key (what it does when held, how a
+ * hold-tap feels) comes with `each`: what any one of them becomes, given
+ * what it does now. The rest of each key is then left as it is.
+ */
+const emit = defineEmits<{ change: [action: Action, each?: (before: Action) => Action]; minimize: [on: boolean] }>()
+const holdTapOf = (action: Action) => (typeof action === 'object' && 'HoldTap' in action ? action.HoldTap : undefined)
+const basicOf = (action: Action): Basic => (typeof action === 'object' && 'Basic' in action ? action.Basic : (holdTapOf(action)?.tap ?? 'None'))
 
 const search = ref('')
 // Looking for a key means wanting to see what is found.
@@ -45,19 +53,46 @@ watch(holdTap, (now) => !now && (slot.value = 'tap'))
 /** Put `basic` where the user is pointing: the whole key, or one half of a hold-tap. */
 function choose(basic: Basic) {
   if (props.action === undefined) return
-  if (holdTap.value) emit('change', { HoldTap: { ...holdTap.value, [slot.value]: basic } })
-  else emit('change', { Basic: basic })
+  if (!holdTap.value) return emit('change', { Basic: basic })
+  // Only the half pointed at changes, on every selected key that has two halves; the others get the key whole.
+  const part = slot.value
+  emit('change', { HoldTap: { ...holdTap.value, [part]: basic } }, (before) => {
+    const two = holdTapOf(before)
+    return two ? { HoldTap: { ...two, [part]: basic } } : { Basic: basic }
+  })
+}
+
+function setFeel(profile: number) {
+  if (!holdTap.value) return
+  emit('change', { HoldTap: { ...holdTap.value, profile } }, (before) => (holdTapOf(before) ? { HoldTap: { ...holdTapOf(before)!, profile } } : before))
+}
+
+// A click on something that can also be dragged turns into a drag when the
+// pointer moves a hair between press and release, and the browser then
+// sends no click. A drag that ends where it began, dropped on nothing, was
+// meant as that click.
+const NUDGE = 10
+let nudged: { target: HTMLElement; x: number; y: number } | undefined
+function onDragStart(event: DragEvent) {
+  nudged = event.target instanceof HTMLElement ? { target: event.target, x: event.clientX, y: event.clientY } : undefined
+}
+function onDragEnd(event: DragEvent) {
+  const start = nudged
+  nudged = undefined
+  if (!start || event.dataTransfer?.dropEffect !== 'none') return
+  if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= NUDGE) start.target.click()
 }
 
 const keyBasic = (usage: number): Basic => (withMods.value ? { ModKey: { mods: withMods.value, key: usage } } : { Key: usage })
 
 function toggleHoldTap() {
+  // Each selected key keeps what it does when tapped: only "when held" is switched on or off.
   if (holdTap.value) {
-    emit('change', { Basic: holdTap.value.tap })
+    emit('change', { Basic: holdTap.value.tap }, (before) => (holdTapOf(before) ? { Basic: basicOf(before) } : before))
     return
   }
-  const tap: Basic = typeof props.action === 'object' && 'Basic' in props.action ? props.action.Basic : 'None'
-  emit('change', { HoldTap: { tap, hold: { Mods: 0x02 }, profile: 0 } })
+  const wrap = (before: Action): Action => (holdTapOf(before) || before === 'Transparent' ? before : { HoldTap: { tap: basicOf(before), hold: { Mods: 0x02 }, profile: 0 } })
+  emit('change', { HoldTap: { tap: basicOf(props.action ?? 'Transparent'), hold: { Mods: 0x02 }, profile: 0 } }, wrap)
   slot.value = 'hold'
 }
 
@@ -165,7 +200,7 @@ const summary = computed(() => {
 </script>
 
 <template>
-  <div class="picker" :class="{ minimized }">
+  <div class="picker" :class="{ minimized }" @dragstart="onDragStart" @dragend="onDragEnd">
     <div class="bar row">
       <div class="now">
         <span class="muted small" data-test="picker-target">{{ action === undefined ? 'No key selected' : (count ?? 1) > 1 ? `${count} keys` : 'This key' }}</span>
@@ -191,7 +226,7 @@ const summary = computed(() => {
             <span class="muted small">held</span>{{ describeBasic(holdTap.hold) }}
           </button>
           <label class="row feel muted small" title="Which of the four hold-tap feels under Behaviours this key uses">feel
-            <select class="input" :value="holdTap.profile" @change="emit('change', { HoldTap: { ...holdTap, profile: Number(($event.target as HTMLSelectElement).value) } })">
+            <select class="input" :value="holdTap.profile" @change="setFeel(Number(($event.target as HTMLSelectElement).value))">
               <option v-for="n in 4" :key="n" :value="n - 1">{{ n }}</option>
             </select>
           </label>

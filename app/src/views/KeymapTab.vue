@@ -19,7 +19,7 @@ import { heldOn, LAYER_COLORS, layerColor, layerColorNumber, layerLegend } from 
 import { hasKey } from '../lib/layout'
 import type { Action } from '../lib/protocol'
 import { ALPHAS } from '../lib/starter'
-import { canColorLayers, canJoinLayers, canKeepLetterRows, knobPositions, setAction, setLayerCount, type Session } from '../lib/session'
+import { canColorLayers, canJoinLayers, canKeepLetterRows, knobPositions, setActions, setLayerCount, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
 
@@ -73,11 +73,11 @@ const knobs = computed(() => knobsAt(localPositions(props.session.hardware), pro
 /** Knobs without a place in the picture get buttons under it. */
 const looseKnobs = computed(() => knobs.value.filter((knob) => !hasKey(props.session.layout[knob.ccw])))
 
-async function change(action: Action) {
+/** The picker's change, on every selected key: as one edit, and for a change to part of a key, each key keeps the rest of what it does. */
+async function change(action: Action, each?: (before: Action) => Action) {
   const keys = [...selection.value]
-  await attempt(async () => {
-    for (const pos of keys) await setAction(props.session, layer.value, pos, action)
-  })
+  const changes = keys.map((pos): [number, Action] => [pos, each && keys.length > 1 ? each(actions.value[pos]) : action])
+  await attempt(() => setActions(props.session, layer.value, changes))
 }
 
 // --- Layer colours -------------------------------------------------------------
@@ -98,9 +98,7 @@ async function onDrop(pos: number, event: DragEvent) {
   // Dropped on one of several selected keys, it goes on all of them.
   if (!selection.value.includes(pos) || selection.value.length < 2) selected.value = pos
   const keys = [...selection.value]
-  await attempt(async () => {
-    for (const key of keys) await setAction(props.session, layer.value, key, landOn(actions.value[key], dragged))
-  })
+  await attempt(() => setActions(props.session, layer.value, keys.map((key): [number, Action] => [key, landOn(actions.value[key], dragged)])))
 }
 
 /** A key being dragged onto another to swap the two. */
@@ -141,8 +139,7 @@ async function onUp(pos: number) {
   if (a === undefined || b === undefined) return
   selected.value = pos
   const done = await attempt(async () => {
-    await setAction(props.session, layer.value, drag.from, b)
-    await setAction(props.session, layer.value, pos, a)
+    await setActions(props.session, layer.value, [[drag.from, b], [pos, a]])
     return true
   })
   if (done) toast('Swapped the two keys')

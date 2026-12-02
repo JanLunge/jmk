@@ -327,3 +327,41 @@ test('the language of the computer names the keys: Ö on a Swedish one', async (
   await page.reload()
   expect(await page.evaluate(() => localStorage.getItem('jmk.language'))).toBe('sv')
 })
+
+test('several keys: "different when held" is switched on and off for each, and every key keeps what it types', async ({ page }) => {
+  await openDemo(page, 'macropad')
+  await runWizard(page)
+  const key = (pos: number) => page.locator(`[data-test=keymap-board] [data-pos="${pos}"]`)
+  const select = async (...keys: number[]) => {
+    await key(keys[0]).dispatchEvent('pointerdown')
+    await page.dispatchEvent('body', 'pointerup')
+    for (const pos of keys.slice(1)) await key(pos).dispatchEvent('pointerdown', { shiftKey: true })
+  }
+  const says = async (pos: number, text: string) => {
+    await select(pos)
+    await expect(page.locator('[data-test=action-description]')).toContainText(text)
+  }
+  // The pad's keys are A, B, C… Three of them get Shift when held, in one go.
+  await select(0, 1, 2)
+  await expect(page.locator('[data-test=picker-target]')).toHaveText('3 keys')
+  await page.check('[data-test=hold-tap]')
+  await says(0, 'A when tapped, Shift when held')
+  await says(1, 'B when tapped, Shift when held')
+  await says(2, 'C when tapped, Shift when held')
+
+  // The held half changes on all three, and their letters stay.
+  await select(0, 1, 2)
+  await page.click('[data-test=slot-hold]')
+  await page.click('.picker [data-usage="224"]') // Left Ctrl
+  await says(0, 'A when tapped')
+  await says(1, 'B when tapped')
+  await expect(page.locator('[data-test=action-description]')).toContainText('B when tapped, Left Control when held')
+
+  // Off again: back to the plain letters.
+  await select(0, 1, 2)
+  await page.uncheck('[data-test=hold-tap]')
+  await says(0, 'A')
+  await says(1, 'B')
+  await expect(page.locator('[data-test=action-description]')).not.toContainText('held')
+  await saved(page)
+})
