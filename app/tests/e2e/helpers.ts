@@ -152,14 +152,35 @@ export async function runWizard(page: Page, options: SetupOptions = {}) {
   if (!options.empty) await giveLetters(page)
 }
 
-/** After the keys: the row ends and, on a keyboard large enough, the letter rows, both left out. Saves the keyboard and opens the editor. */
+/**
+ * After the keys: the rows, as the app guesses them or none, then the keyboard it suggests for
+ * them, declined, and on a keyboard large enough the letter rows, left out. Saves the keyboard
+ * with empty keys and opens the editor.
+ */
 export async function skipArranging(page: Page) {
-  await expect(page.locator('[data-test=next]')).toHaveText('Skip')
+  await expect(page.locator('[data-test=rows-1]')).toBeVisible()
   await page.click('[data-test=next]')
-  // A keyboard too small for the alphabet is not asked where the letters go.
+  const offer = page.locator('[data-test=suggestion]')
   const letters = page.locator('[data-test=letters-board]')
-  await expect(letters.or(page.locator('[data-test=rename]')).first()).toBeVisible()
+  const editor = page.locator('[data-test=rename]')
+  await expect(offer.or(letters).or(editor).first()).toBeVisible()
+  if (await offer.isVisible()) {
+    await transitionsDone(page.locator('.wizard'))
+    await page.click('[data-test=by-hand]')
+    await expect(letters.or(editor).first()).toBeVisible()
+  }
+  // A keyboard too small for the alphabet is not asked where the letters go.
   if (await letters.isVisible()) await page.click('[data-test=next]')
+}
+
+/** The split demo's keys step: the cable is found, then every key of both halves is pressed. */
+export async function runSplitKeys(page: Page) {
+  await expect(page.locator('[data-test=found-other]')).toBeVisible({ timeout: 20_000 })
+  await probingSettled(page)
+  // Both halves lie on the bench; the left one's keys come first.
+  const count = await virtualKeys(page).count()
+  for (let key = 0; key < count; key++) await tap(page, key)
+  await expect(page.locator('[data-test=count]')).toContainText(`${count} keys`)
 }
 
 /**
@@ -167,12 +188,7 @@ export async function skipArranging(page: Page) {
  * itself, then the keys of both halves are pressed on one page.
  */
 export async function runSplitWizard(page: Page, options: SetupOptions = {}) {
-  await expect(page.locator('[data-test=found-other]')).toBeVisible({ timeout: 20_000 })
-  await probingSettled(page)
-  // Both halves lie on the bench; the left one's keys come first.
-  const count = await virtualKeys(page).count()
-  for (let key = 0; key < count; key++) await tap(page, key)
-  await expect(page.locator('[data-test=count]')).toContainText(`${count} keys`)
+  await runSplitKeys(page)
   await page.click('[data-test=next]')
   await skipArranging(page)
   await expect(page.locator('[data-test=split-status]')).toHaveAttribute('title', /types for both/, { timeout: 10_000 })
@@ -182,6 +198,7 @@ export async function runSplitWizard(page: Page, options: SetupOptions = {}) {
 /** In the keymap tab: select a key and give it a plain key from the picker. */
 export async function assign(page: Page, pos: number, usage: number) {
   await page.locator(`[data-test=keymap-board] [data-pos="${pos}"]`).dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click(`.picker [data-usage="${usage}"]`)
 }
 

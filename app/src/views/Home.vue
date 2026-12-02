@@ -206,8 +206,10 @@ const previews = computed(() =>
                 <p class="muted lead">
                   <template v-if="desktop">It shows up here by itself.</template>
                   <template v-else>Then connect it below.</template>
-                  One board or two: for a split, give each half its own USB cable, just for the setup, and join
-                  the halves with their cable first. Plugging that cable in under power shorts its contacts.
+                </p>
+                <p class="split-first small" data-test="split-first">
+                  <strong>Two halves?</strong> Join them with their cable first, while nothing has power. Then give each half its
+                  own USB cable, just for the setup.
                 </p>
               </template>
             </div>
@@ -307,6 +309,21 @@ const previews = computed(() =>
 </template>
 
 <style scoped>
+/* The one thing to do before plugging in a split: said apart, so it is not read over. */
+.split-first {
+  max-width: 460px;
+  margin: 4px auto 0;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--muted);
+}
+
+.split-first strong {
+  color: var(--text);
+}
+
 .side {
   flex: 1;
   min-height: 0;

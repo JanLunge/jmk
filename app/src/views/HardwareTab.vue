@@ -220,11 +220,26 @@ onBeforeUnmount(stopAdding)
 const confirmSetup = ref(false)
 const confirmReset = ref(false)
 
+/** The other half of a split, while the app can reach it. */
+const otherHalf = computed(() => {
+  const partner = partnerOf(props.session)
+  return partner && !partner.closed ? partner : undefined
+})
+/** A half whose other half is not here: erasing it alone leaves the other one waiting for it. */
+const erasesOneHalf = computed(() => role(props.session) !== 'single' && !otherHalf.value)
+
 async function factoryReset() {
   const done = await attempt(async () => {
-    await props.session.client.factoryReset()
-    await refresh(props.session)
-    props.session.unsaved = false
+    // Both halves of a split, or the one left over would still wait for the other. The half reached
+    // through the cable goes first: once this one forgets the cable, the other cannot be told any more.
+    const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
+    for (const half of halves) await half.client.factoryReset()
+    for (const half of halves) {
+      // A half behind the cable is out of reach now, until it gets a USB cable of its own for the setup.
+      if (half.transport.kind === 'cable') continue
+      await refresh(half)
+      half.unsaved = false
+    }
     return true
   })
   if (done) props.session.setup = true
@@ -481,7 +496,11 @@ async function updateFirmware() {
         <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmReset" class="btn danger" data-test="factory-reset" @click="confirmReset = true">Erase everything</button>
           <template v-else>
-            <span>Wiring, layout and keymap are erased from the keyboard.</span>
+            <span v-if="erasesOneHalf" data-test="factory-reset-one-half">
+              Only this half is here, so only it is erased. The other half keeps waiting for it until it is erased too: plug it in
+              first to erase both.
+            </span>
+            <span v-else>Wiring, layout and keymap are erased from {{ otherHalf ? 'both halves' : 'the keyboard' }}.</span>
             <button class="btn danger" data-test="factory-reset-confirm" @click="factoryReset">Erase</button>
             <button class="btn ghost" @click="confirmReset = false">Cancel</button>
           </template>

@@ -109,3 +109,9 @@
     opacity: 0.45;
   }
 }
+
+/* A step's words above the stage, or its controls below it. */
+.part {
+  flex: none;
+  align-self: stretch;
+}

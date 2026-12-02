@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import ActionPicker from '../components/ActionPicker.vue'
 import BottomSheet from '../components/BottomSheet.vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import KeymapOverview from '../components/KeymapOverview.vue'
 import LayoutEditor from '../components/LayoutEditor.vue'
 import LetterRows from '../components/LetterRows.vue'
+import StarterKeymaps from '../components/StarterKeymaps.vue'
 import { useLayerOptions } from '../composables/useLayerOptions'
 import { useLetters } from '../composables/useLetters'
 import { useMarquee } from '../composables/useMarquee'
@@ -33,7 +34,8 @@ const VIEWS = [
   { id: 'all', name: 'All layers', test: 'all-layers', title: 'See every layer side by side', icon: 'm12 4 9 4.5-9 4.5-9-4.5ZM3 13l9 4.5 9-4.5M3 17l9 4.5' },
 ] as const
 /** The keys being edited. What is picked goes on all of them; the last one is the one shown. */
-const selection = ref<number[]>([props.session.layout.findIndex(hasKey)].filter((pos) => pos >= 0))
+// Nothing is selected at first: the keyboard has the page, and the sheet comes up with the first key picked.
+const selection = ref<number[]>([])
 const selected = computed<number | undefined>({
   get: () => selection.value[selection.value.length - 1],
   set: (pos) => (selection.value = pos === undefined ? [] : [pos]),
@@ -149,10 +151,44 @@ async function onUp(pos: number) {
 }
 
 // --- Typing on the computer's own keyboard fills in the keymap ---------------
-const PICKER_KEY = 'jmk.keymap.picker'
-/** The sheet under the keyboard folded down to one bar; kept, as it is a way of working and not a passing state. */
-const minimized = ref(localStorage.getItem(PICKER_KEY) === 'min')
-watch(minimized, (on) => localStorage.setItem(PICKER_KEY, on ? 'min' : 'open'))
+/**
+ * The sheet under the keyboard, folded down to one bar. By itself it is
+ * folded while no key is selected, so the keyboard has the room, and comes up
+ * with a key. Folded or opened by hand, it stays that way until keys are
+ * selected again or let go of.
+ */
+// --- Selecting several keys by dragging across them -----------------------------
+const board = ref<HTMLElement>()
+const { marquee, bandDown } = useMarquee({ board, selection })
+
+const foldedByHand = ref<boolean>()
+const wantsFolded = computed(() => foldedByHand.value ?? (view.value === 'edit' && selection.value.length === 0))
+/** As it is drawn now: it follows `wantsFolded` in one movement, the keyboard growing or shrinking with it. */
+const folded = ref(wantsFolded.value)
+/**
+ * Not while a key is dragged or keys are dragged across: the keyboard would
+ * change its size under the pointer, and other keys would be under it than
+ * the ones meant. The sheet follows when the pointer lets go.
+ */
+const dragging = computed(() => moving.value !== undefined || marquee.value !== undefined)
+watch([wantsFolded, dragging], ([now, busy]) => {
+  if (busy || now === folded.value) return
+  const change = async () => {
+    folded.value = now
+    await nextTick()
+  }
+  const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!document.startViewTransition || still) void change()
+  else document.startViewTransition(change)
+})
+const minimized = computed({
+  get: () => folded.value,
+  set: (to: boolean) => (foldedByHand.value = to),
+})
+watch(
+  () => selection.value.length > 0,
+  () => (foldedByHand.value = undefined),
+)
 // The letters are placed in a dialog; typing waits while it is open.
 const { lettersOpen, letterRowsDraft, alphasDraft, openLetters, applyLetters, wantsLetters } = useLetters({ session: () => props.session, layer })
 const { typing } = useTypeToAssign({ session: () => props.session, layer, selection, selected, view, lettersOpen, knobs })
@@ -168,15 +204,14 @@ async function changeLayers(by: number) {
   if (by > 0) layer.value = props.session.layers.length - 1
   view.value = 'edit'
 }
+/** The dialog of whole keymaps usual for this keyboard's shape. */
+const starterOpen = ref(false)
 const addLayer = () => changeLayers(1)
 const removeLayer = () => changeLayers(-1)
 const layerElsewhere = computed(() => held.value.elsewhere.size > 0 && topLayer.value !== undefined && topLayer.value !== layer.value)
 const selectedAction = computed(() => (selected.value === undefined ? undefined : actions.value[selected.value]))
 const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify(actions.value[pos]))).size > 1)
 
-// --- Selecting several keys by dragging across them -----------------------------
-const board = ref<HTMLElement>()
-const { marquee, bandDown } = useMarquee({ board, selection })
 const missingRemote = computed(() => props.session.layout.length > positionCount(props.session))
 </script>
 
@@ -212,6 +247,10 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
           <button class="tool" title="Put QWERTY, Colemak or Dvorak on this layer in one go" data-test="letters-open" @click="openLetters">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="3" /><path d="M7.5 10h.01M12 10h.01M16.5 10h.01M8 14h8" /></svg>
             Place letters
+          </button>
+          <button class="tool" title="Whole keymaps that are usual for a keyboard shaped like this one" data-test="starter-open" @click="starterOpen = true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2" /><rect x="3" y="14" width="18" height="6" rx="2" /><path d="M7 7h.01M11 7h.01M7 17h6" /></svg>
+            Ready-made keymaps
           </button>
           <!-- Let go of the switch once flipped: the next key press is meant for the keymap, not for the switch. -->
           <button
@@ -297,10 +336,11 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
             :pressed-elsewhere="held.elsewhere"
             :selected="arranger?.selected ?? selection"
             :knobs="knobPositions(session)"
-            :max-unit="minimized ? 84 : 62"
+            :max-unit="minimized ? 120 : 80"
             interactive
             :droppable="!arranger"
             data-test="keymap-board"
+            data-morph-board
             @down="onDown"
             @up="onUp"
             @drop="onDrop"
@@ -317,10 +357,9 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
             </div>
           </div>
         </div>
-        <!-- The room for these is always kept: a line that comes and goes would make the keyboard jump. -->
+        <!-- These lie over the bottom edge of the picture's room and take none of it: the keyboard has it all. -->
         <div class="small hints">
-          <span v-if="view === 'layout'" class="muted" data-test="layout-hint">Drag keys to where they sit on your keyboard. Drag across the grid to select several; arrow keys nudge, R turns.</span>
-          <span v-else-if="wantsLetters" class="nudge" data-test="letters-nudge">
+          <span v-if="view !== 'layout' && wantsLetters" class="nudge" data-test="letters-nudge">
             No letters on this keyboard yet.
             <button class="btn small primary" data-test="letters-nudge-open" @click="openLetters">Place the letters</button>
             <span class="muted">QWERTY, Colemak or Dvorak in one go</span>
@@ -354,6 +393,11 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
       {{ keyLegend(moving.from)?.main || '·' }}
     </div>
     <Transition name="fade">
+      <div v-if="starterOpen" class="overlay" @click.self="starterOpen = false">
+        <StarterKeymaps :session="session" @close="starterOpen = false" />
+      </div>
+    </Transition>
+    <Transition name="fade">
       <div v-if="lettersOpen" class="overlay" @click.self="lettersOpen = false">
         <div class="card col letters-dialog" data-test="letters-dialog">
           <div>
@@ -382,7 +426,7 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
   display: grid;
   /* As wide as the page, however much the sheet holds. */
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(150px, 1fr) minmax(230px, min(54%, 440px));
+  grid-template-rows: minmax(150px, 1fr) minmax(230px, min(48%, 400px));
   gap: 14px;
   height: 100%;
   min-height: 0;
@@ -398,6 +442,7 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
 }
 
 .stage {
+  position: relative;
   min-height: 0;
   gap: 10px;
 }
@@ -716,9 +761,18 @@ const missingRemote = computed(() => props.session.layout.length > positionCount
 }
 
 .hints {
-  flex: none;
-  height: 30px;
-  overflow: hidden;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.hints > * {
+  pointer-events: auto;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg, var(--panel)) 82%, transparent);
 }
 
 .hints,

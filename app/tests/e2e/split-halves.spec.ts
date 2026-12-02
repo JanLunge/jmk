@@ -35,6 +35,8 @@ test('split keyboard: set up together, either half types, the keymap follows thr
   await expect(typed(page)).toHaveText('arar')
 
   // A change saved there reaches the left half through the cable.
+  // What was changed before is on the keyboard first, so the revision counted from is the one this change adds to.
+  await saved(page)
   const before = Number(await splitStatus(page).getAttribute('data-revision'))
   await assign(page, 1, 29) // Z
   await saved(page)
@@ -160,6 +162,7 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   // A board with a radio offers keys for Bluetooth profiles.
   await page.click('[data-test=nav-keymap]')
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-bluetooth]')
   await page.click('[data-test=bt-profile-1]')
   await expect(page.locator('[data-test=action-description]')).toContainText('Bluetooth profile 2')

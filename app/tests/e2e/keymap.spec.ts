@@ -11,6 +11,7 @@ test('layers and hold-tap', async ({ page }) => {
   await assign(page, 1, 0x1e) // layer 1: second key is "1"
   await page.click('[data-test=layer-0]')
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-layers]')
   await page.click('[data-test=layer-hold-1]')
   // No radio, no Bluetooth keys.
@@ -36,6 +37,7 @@ test('layers and hold-tap', async ({ page }) => {
 
   // Third key: C when tapped, Shift when held.
   await page.locator('[data-test=keymap-board] [data-pos="2"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.check('[data-test=hold-tap]')
   await expect(page.locator('[data-test=action-description]')).toContainText('C when tapped, Shift when held')
   await tap(page, 2, 60)
@@ -54,6 +56,7 @@ test('keymap: several keys are selected and changed together', async ({ page }) 
 
   // Shift-click adds keys; what is picked goes on all of them.
   await key(0).dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await key(2).dispatchEvent('pointerdown', { shiftKey: true })
   await key(4).dispatchEvent('pointerdown', { shiftKey: true })
   await expect(page.locator('[data-test=picker-target]')).toHaveText('3 keys')
@@ -63,6 +66,7 @@ test('keymap: several keys are selected and changed together', async ({ page }) 
 
   // A plain click is one key again.
   await key(1).dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await expect(page.locator('[data-test=picker-target]')).toHaveText('This key')
 
   // Dragging across the board selects what the rectangle touches: here every key.
@@ -90,6 +94,44 @@ test('changes save themselves and can be undone; an empty keyboard offers its le
   const undo = page.locator('[data-test=undo]')
   const redo = page.locator('[data-test=redo]')
   await expect(undo).toBeDisabled()
+
+  // With no key selected the sheet is folded by itself, and the keyboard has the room; it comes up with a key.
+  await expect(page.locator('[data-test=tab-keys]')).toBeHidden()
+  // Not while keys are dragged across: the keyboard would shrink under the pointer, and other keys be under it.
+  const corner = (await first.boundingBox())!
+  await page.mouse.move(corner.x - 20, corner.y - 20)
+  await page.mouse.down()
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2, { steps: 4 })
+  await expect(page.locator('[data-test=keymap-marquee]')).toBeVisible()
+  await expect(page.locator('[data-test=keymap-board] .key.selected')).toHaveCount(1)
+  await expect(page.locator('[data-test=tab-keys]')).toBeHidden()
+  expect((await first.boundingBox())!.x).toBe(corner.x)
+  await page.mouse.up()
+  await expect(page.locator('[data-test=tab-keys]')).toBeVisible()
+  // A click beside the keys lets go of them again.
+  // Once the sheet has come up: on its way nothing takes a click, the keys not being where they are drawn.
+  await page.waitForTimeout(600)
+  const now = (await first.boundingBox())!
+  expect(now.width).toBeLessThan(corner.width)
+  await page.mouse.click(now.x - 12, now.y - 12)
+  await expect(page.locator('[data-test=tab-keys]')).toBeHidden()
+  // Nor while a key is held down to be dragged onto another.
+  await first.dispatchEvent('pointerdown')
+  await expect(first).toHaveClass(/selected/)
+  await expect(page.locator('[data-test=tab-keys]')).toBeHidden()
+  await page.dispatchEvent('body', 'pointerup')
+  await expect(page.locator('[data-test=tab-keys]')).toBeVisible()
+  // Nothing and see-through are always at hand, beside what the key does.
+  await expect(page.locator('[data-test=quick-none]')).toHaveClass(/on/)
+  await page.click('[data-test=quick-transparent]')
+  await expect(page.locator('[data-test=quick-transparent]')).toHaveClass(/on/)
+  await page.click('[data-test=quick-none]')
+  await saved(page)
+  // Taken back again, so what follows starts from a keyboard nothing was done to.
+  while (await undo.isEnabled()) {
+    await undo.click()
+    await saved(page)
+  }
 
   // The sheet under the keyboard folds down to one bar. Searching for a key opens it again, and so does a click anywhere on the bar.
   await page.click('[data-test=sheet-fold]')
@@ -153,6 +195,7 @@ test('typing on the computer keyboard fills the keymap key by key', async ({ pag
   await openDemo(page, 'macropad')
   await runWizard(page)
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   // Off until asked for: a stray key press does not change the keymap.
   await expect(page.locator('[data-test=typing]')).not.toBeChecked()
   await page.keyboard.press('z')
@@ -169,6 +212,7 @@ test('typing on the computer keyboard fills the keymap key by key', async ({ pag
   await tap(page, 1)
   await expect(typed(page)).toHaveText('q!')
   await page.locator('[data-test=keymap-board] [data-pos="2"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await expect(page.locator('[data-test=action-description]')).toContainText('Esc')
 
   // Switched off, typing changes nothing.
@@ -261,6 +305,7 @@ test('the language of the computer names the keys: Ö on a Swedish one', async (
   await openDemo(page, 'macropad')
   await runWizard(page)
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await expect(page.locator('.picker [data-usage="51"]').first()).toHaveText(';')
   await page.selectOption('[data-test=language]', 'sv')
   // An ISO keyboard: Å Ä Ö where they sit, and the key next to the left Shift.
@@ -273,6 +318,7 @@ test('the language of the computer names the keys: Ö on a Swedish one', async (
   await expect(typed(page)).toHaveText('ö')
   // @ needs AltGr on a Swedish computer; the Symbols page knows that.
   await page.locator('[data-test=keymap-board] [data-pos="1"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-symbols]')
   await page.locator('.picker [data-symbol="@"]').click()
   await expect(page.locator('[data-test=keymap-board] [data-pos="1"]')).toContainText('@')

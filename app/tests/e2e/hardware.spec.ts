@@ -45,11 +45,13 @@ test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
   await page.locator('[data-test=keymap-board]').locator('..').click({ position: { x: 20, y: 20 } })
   await expect(page.locator('[data-test=keymap-board] .selected')).toHaveCount(0)
   await transitionsDone(page.locator('[data-test=keymap-board]')) // the tabs shrink over a moment
-  const small = (await part(5).boundingBox())!
+  // Measured against a plain key: the whole picture is drawn larger while nothing is selected.
+  const share = async () => (await part(5).boundingBox())!.width / (await page.locator('[data-test=keymap-board] .key[data-pos="0"]').boundingBox())!.width
+  const small = await share()
   await pause()
   await assign(page, 3, 4) // pressing the knob: A
   await expect(part(3)).toContainText('A')
-  await expect.poll(async () => (await part(5).boundingBox())!.width).toBeGreaterThan(small.width * 1.8)
+  await expect.poll(share).toBeGreaterThan(small * 1.8)
   await pause()
   await part(5).dispatchEvent('pointerdown')
   await part(5).dispatchEvent('pointerup')
@@ -60,7 +62,7 @@ test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
   // A click beside the keys lets go of the selection, and the tabs shrink again.
   await page.locator('[data-test=keymap-board]').locator('..').click({ position: { x: 20, y: 20 } })
   await expect(page.locator('[data-test=keymap-board] .selected')).toHaveCount(0)
-  await expect.poll(async () => (await part(5).boundingBox())!.width).toBeCloseTo(small.width, 0)
+  await expect.poll(share).toBeCloseTo(small, 1)
   await pause()
 })
 

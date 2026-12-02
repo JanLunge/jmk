@@ -89,6 +89,14 @@ export class KeyCollector {
     }
   }
 
+  /** Put the key at `from` where the one at `to` is; the keys between move up by one. */
+  move(from: number, to: number) {
+    if (from === to || !this.keys[from] || !this.keys[to]) return
+    const [key] = this.keys.splice(from, 1)
+    this.keys.splice(to, 0, key)
+    this.last = to
+  }
+
   remove(index: number) {
     this.keys.splice(index, 1)
     this.last = undefined

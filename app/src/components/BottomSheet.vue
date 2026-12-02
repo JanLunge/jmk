@@ -24,6 +24,8 @@ function open(event: MouseEvent) {
   /* What is in the first line keeps this much room free on the right, for the fold button. */
   --fold-room: 34px;
   position: relative;
+  /* Folding and opening is one movement, together with the keyboard above (see KeymapTab). */
+  view-transition-name: sheet;
   min-height: 0;
   width: min(100%, 1180px);
   justify-self: center;

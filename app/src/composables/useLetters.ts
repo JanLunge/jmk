@@ -23,7 +23,8 @@ export function useLetters(options: { session: () => Session; layer: Ref<number>
     const onLayer = layer.value
     lettersOpen.value = false
     const done = await attempt(async () => {
-      await setLetterRows(session(), rows)
+      // The keyboard remembers the three letter rows; the number row is only filled in.
+      await setLetterRows(session(), rows.slice(0, 3))
       for (const [pos, action] of letterActions(rows, alphas)) {
         const before = session().layers[onLayer]?.[pos]
         if (before === undefined) continue

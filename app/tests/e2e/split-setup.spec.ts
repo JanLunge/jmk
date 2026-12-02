@@ -1,6 +1,6 @@
 // Setting up a split keyboard: the two halves found and flashed, the cable between them, their rows and letters, a keyboard file.
 import { expect, test } from '@playwright/test'
-import { assign, openDemo, openShape, pickDemo, probingSettled, runSplitWizard, splitStatus, tap, typed, virtualKeys } from './helpers'
+import { assign, openDemo, openShape, pickDemo, probingSettled, runSplitWizard, splitStatus, transitionsDone, tap, typed, virtualKeys, runSplitKeys } from './helpers'
 
 test('split setup: rows on both halves, letters across them', async ({ page }) => {
   await openDemo(page, 'split')
@@ -9,11 +9,13 @@ test('split setup: rows on both halves, letters across them', async ({ page }) =
   const count = await virtualKeys(page).count()
   for (let key = 0; key < count; key++) await tap(page, key)
   await page.click('[data-test=next]')
-  // Five keys a row and two thumb keys, on either half.
-  for (const key of [4, 9, 14, 21, 26, 31]) await tap(page, key)
-  await expect(page.locator('[data-test=rows-1] .line')).toHaveCount(4)
-  await expect(page.locator('[data-test=rows-2] .line')).toHaveCount(4)
+  // Five keys a row and two thumb keys, on either half: guessed from the seventeen keys of each.
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '4')
+  await expect(page.locator('[data-test=rows-2]')).toHaveAttribute('data-rows', '4')
   await page.click('[data-test=next]')
+  // The keyboard suggested for these rows is declined: the letters are placed by hand.
+  await transitionsDone(page.locator('.wizard'))
+  await page.click('[data-test=by-hand]')
 
   // QWERTY: each row runs on from the left half into the right one.
   for (const first of [0, 5, 10]) {
@@ -29,6 +31,7 @@ test('split setup: rows on both halves, letters across them', async ({ page }) =
 
   // The keyboard remembers the rows: another arrangement is picked, not painted again.
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.check('[data-test=hold-tap]') // Q, held: Shift
   await page.click('[data-test=letters-open]')
   await expect(page.locator('[data-test=letters-dialog] [data-test=alphas-qwerty]')).toHaveClass(/on/)
@@ -48,6 +51,7 @@ test('split keyboard: a keyboard file restores both halves', async ({ page }) =>
   await assign(page, 0, 0x14) // left half, first key: Q
   // The right half's first key, "r" until now: Z.
   await page.locator('[data-test=keymap-board] [data-pos]', { hasText: /^R$/ }).dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('.picker [data-usage="29"]')
   await page.click('[data-test=nav-share]')
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-test=export]')])
@@ -160,4 +164,23 @@ test('split keyboard: finding the keys again covers both halves', async ({ page 
 test('split keyboards are marked experimental in the setup', async ({ page }) => {
   await openDemo(page, 'split')
   await expect(page.locator('[data-test=experimental]')).toBeVisible({ timeout: 20_000 })
+})
+
+test('split keyboard: erasing everything erases both halves, and the setup starts over for both', async ({ page }) => {
+  await openDemo(page, 'split')
+  await runSplitWizard(page, { empty: true })
+  await page.click('[data-test=nav-hardware]')
+  await page.click('[data-test=factory-reset]')
+  await expect(page.locator('[data-test=factory-reset-confirm]').locator('..')).toContainText('both halves')
+  await page.click('[data-test=factory-reset-confirm]')
+
+  // Both halves are new again: the setup finds their cable and asks for the keys of both.
+  await expect(page.locator('.wizard [data-test=setup-guide]')).toContainText('Find the cable')
+  await expect(page.locator('[data-test=found-other]')).toBeVisible({ timeout: 20_000 })
+  await runSplitKeys(page)
+  await page.click('[data-test=next]')
+  await page.click('[data-test=next]')
+  await expect(page.locator('[data-test=suggestion]')).toBeVisible()
+  await page.click('[data-test=next]')
+  await expect(page.locator('[data-test=split-status]')).toHaveAttribute('title', /types for both/, { timeout: 10_000 })
 })

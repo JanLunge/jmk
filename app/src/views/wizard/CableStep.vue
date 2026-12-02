@@ -22,7 +22,7 @@ const { session, board, cableOf, cable } = useWizard()
                 It is on {{ pinLabel(board, cableOf(session)!.tx) }} and {{ pinLabel(board, cableOf(session)!.rx) }}. You never need to know that.
               </template>
             </template>
-            <template v-else>Looking for the serial pins it is wired to. Nothing to do.</template>
+            <template v-else>Working out how the halves talk to each other. Nothing to do.</template>
           </p>
         </div>
       </Transition>

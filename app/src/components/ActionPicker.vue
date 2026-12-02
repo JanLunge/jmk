@@ -172,6 +172,12 @@ const summary = computed(() => {
         <strong data-test="action-description" :title="summary">{{ summary }}</strong>
       </div>
 
+      <!-- The two a keymap needs most, always at hand. -->
+      <div v-if="action !== undefined" class="quick row">
+        <button class="quick-btn" :class="{ on: same('None') }" title="The key does nothing" data-test="quick-none" @click.stop="choose('None')">Nothing</button>
+        <button class="quick-btn" :class="{ on: action === 'Transparent' }" title="See-through: uses whatever this key does on the layer below" data-test="quick-transparent" @click.stop="emit('change', 'Transparent')">See-through</button>
+      </div>
+
       <template v-if="action !== undefined && !minimized">
         <label class="row toggle" title="For example a letter when tapped and Shift when held">
           <input type="checkbox" :checked="!!holdTap" data-test="hold-tap" @change="toggleHoldTap" />
@@ -791,4 +797,34 @@ const summary = computed(() => {
   border-color: color-mix(in srgb, var(--tint, var(--line)) 50%, var(--line));
 }
 
+
+/* Nothing and see-through, beside what the key does now. */
+.quick {
+  gap: 6px;
+}
+
+.quick-btn {
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+
+.quick-btn:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.quick-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 </style>

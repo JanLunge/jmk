@@ -141,6 +141,7 @@ test('a freeform run shows the speed, and the layout follows the keyboard unless
   await assign(page, 1, 0x1e) // layer 1: second key is "1"
   await page.click('[data-test=layer-0]')
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-layers]')
   await page.click('[data-test=layer-hold-1]')
   await saved(page)
@@ -177,6 +178,7 @@ test('a freeform run shows the speed, and the layout follows the keyboard unless
   await expect(second).toContainText('B')
   // Nothing here changes the keymap.
   await second.dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await expect(page.locator('[data-test=picker]')).toHaveCount(0)
   await expect(page.locator('[data-test=save]')).toHaveText('Saved')
 })

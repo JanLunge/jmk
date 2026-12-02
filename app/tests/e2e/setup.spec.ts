@@ -1,6 +1,6 @@
 // The setup wizard: finding the keys of a keyboard in one piece, its rows and letters, and a keyboard file.
 import { expect, test } from '@playwright/test'
-import { assign, openDemo, pickDemo, plugInNew, probingSettled, runSplitWizard, runWizard, saved, tap, typed } from './helpers'
+import { assign, openDemo, pickDemo, plugInNew, probingSettled, runSplitWizard, runWizard, saved, tap, typed, transitionsDone } from './helpers'
 
 test('macro pad: setup finds the matrix, keys type, edits are live and survive a restart', async ({ page }) => {
   await openDemo(page, 'macropad')
@@ -60,18 +60,28 @@ test('setup: row ends give the picture; a macro pad is not asked for letter rows
   await page.click('[data-test=next]')
 
   // The last key of the first row, pressed on the keyboard; a key not pressed before does not count.
-  await expect(page.locator('[data-test=rows-1] .line')).toHaveCount(1)
+  // Six keys are guessed as two rows of three; a guess is marked as one.
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '2')
+  await expect(page.locator('[data-test=row-key-1-2]')).toHaveClass(/guessed/)
+  // Pressed on the keyboard, the guessed end is the user's own: it stays, and is a guess no more.
   await tap(page, 5)
-  await expect(page.locator('[data-test=rows-1] .line')).toHaveCount(2)
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '2')
   await expect(page.locator('[data-test=row-key-1-2]')).toHaveClass(/end/)
+  await expect(page.locator('[data-test=row-key-1-2]')).not.toHaveClass(/guessed/)
+  // Another key pressed ends its row too; pressed again, it does not.
+  await tap(page, 3)
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '3')
+  await tap(page, 3)
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '2')
   // Taken back and set again with a click.
   await page.click('[data-test=row-key-1-2]')
-  await expect(page.locator('[data-test=rows-1] .line')).toHaveCount(1)
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '1')
   await page.click('[data-test=row-key-1-2]')
 
-  // Six keys cannot hold the alphabet: the rows are the last step.
-  await expect(page.locator('[data-test=next]')).toHaveText('Finish')
+  // The pad suggested for these rows is declined. Six keys cannot hold the alphabet, so that is the end.
   await page.click('[data-test=next]')
+  await transitionsDone(page.locator('.wizard'))
+  await page.click('[data-test=by-hand]')
   await expect(page.locator('[data-test=rename]')).toBeVisible()
   await expect(page.locator('[data-test=letters-board]')).toHaveCount(0)
 
@@ -90,12 +100,15 @@ test('setup: painted rows give the letters on a keyboard that can hold them', as
   await expect(page.locator('[data-test=found]')).toBeVisible()
   await probingSettled(page)
   for (let key = 0; key < 40; key++) await tap(page, key)
-  await expect(page.locator('[data-test=setup-guide]')).toContainText('Letters')
   await page.click('[data-test=next]')
-  for (const end of [9, 19, 29]) await tap(page, end)
-  await expect(page.locator('[data-test=rows-1] .line')).toHaveCount(4)
+  // Four rows of ten, guessed from the forty keys.
+  await expect(page.locator('[data-test=rows-1]')).toHaveAttribute('data-rows', '4')
   await expect(page.locator('[data-test=next]')).toHaveText('Continue')
   await page.click('[data-test=next]')
+  // The keyboard suggested for these rows is declined: the letters are placed by hand.
+  await transitionsDone(page.locator('.wizard'))
+  await page.click('[data-test=by-hand]')
+  await expect(page.locator('[data-test=setup-guide]')).toContainText('Letters')
 
   // Colemak-DH: a click on the first key of a row takes the keys to its right too.
   const board = (pos: number) => page.locator(`[data-test=letters-board] [data-pos="${pos}"]`)
