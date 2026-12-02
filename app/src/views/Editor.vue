@@ -66,11 +66,23 @@ async function saveNow() {
   if (saving.value) return
   saving.value = true
   const upTo = session.edits
-  const done = await attempt(async () => {
+  const write = async () => {
     await saveAll(session)
     await noteSaved()
     return true
-  })
+  }
+  // A keyboard that is unplugged or restarting (a firmware update does both) cannot be saved to, and that is
+  // no failure to report: what is unsaved is saved when it is back. Anything else gets a second, quiet try.
+  const away = () => session.closed || session.restarting
+  let done = await write().catch(() => false)
+  if (!done && !away()) {
+    await new Promise((wait) => setTimeout(wait, 600))
+    done = away() ? false : ((await attempt(write)) ?? false)
+  }
+  if (!done && away()) {
+    saving.value = false
+    return
+  }
   saveFailed.value = !done
   saving.value = false
   if (done && session.edits !== upTo) {

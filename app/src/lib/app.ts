@@ -483,10 +483,42 @@ export async function connectUsb(): Promise<void> {
   })
 }
 
-/** Open keyboards the user allowed before, without asking again. */
+let reconnecting = false
+let reconnectAgain = false
+/** How often a keyboard that did not open is tried again, and how long between tries. */
+const OPEN_TRIES = 3
+const OPEN_RETRY_MS = 400
+
+/**
+ * Open keyboards the user allowed before, without asking again. This runs
+ * by itself whenever a keyboard appears, so it is one run at a time (a
+ * device must not be opened twice at once), and a keyboard that is not ready
+ * the moment it shows up is tried again quietly: nobody asked for anything,
+ * so there is nothing to report a failure of.
+ */
 export async function reconnectUsb(): Promise<void> {
-  for (const device of await knownUsbDevices()) {
-    if (!device.opened) await attempt(() => openUsb(device))
+  if (reconnecting) {
+    reconnectAgain = true
+    return
+  }
+  reconnecting = true
+  try {
+    do {
+      reconnectAgain = false
+      for (const device of await knownUsbDevices()) {
+        for (let tried = 0; tried < OPEN_TRIES && !device.opened; tried++) {
+          try {
+            await openUsb(device)
+          } catch (error) {
+            console.warn('keyboard not opened yet', error)
+            await device.close().catch(() => {})
+            await new Promise((done) => setTimeout(done, OPEN_RETRY_MS))
+          }
+        }
+      }
+    } while (reconnectAgain)
+  } finally {
+    reconnecting = false
   }
 }
 
