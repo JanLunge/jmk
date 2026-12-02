@@ -38,7 +38,7 @@ enum Knows {
     ComboOptions,
 }
 
-const SAVES: [(&str, &[u8], Knows, bool); 6] = [
+const SAVES: [(&str, &[u8], Knows, bool); 7] = [
     ("the first firmware", include_bytes!("saves/protocol-1.bin"), Knows::Basics, false),
     ("0.2.0", include_bytes!("saves/0.2.0.bin"), Knows::Basics, false),
     ("0.3.0 (POG 2.0.0)", include_bytes!("saves/0.3.0.bin"), Knows::Names, false),
@@ -47,6 +47,9 @@ const SAVES: [(&str, &[u8], Knows, bool); 6] = [
     ("0.5.0", include_bytes!("saves/0.5.0.bin"), Knows::Names, true),
     // Also only there; the scan settings came right after the doubles.
     ("0.5.2", include_bytes!("saves/0.5.2.bin"), Knows::ComboOptions, true),
+    // The second save format, "JMK2" (protocol 27); name it after the
+    // version it is released with.
+    ("the first JMK2 firmware", include_bytes!("saves/jmk2.bin"), Knows::ComboOptions, true),
 ];
 
 fn board() -> VirtualKeyboard {

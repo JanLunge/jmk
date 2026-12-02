@@ -98,7 +98,7 @@ keyboard-layout-editor, and turned with the key around the first rectangle's
 centre. The parts are a list of their own (`Request::SetKeyParts`, at most
 16, by ascending key) rather than a field of `KeyGeometry`, so that saves and
 messages of older firmware read as before and plain keys cost nothing. They
-come last in a save, after the trackball, and in the halves' digest only
+are in the halves' digest only
 when there are any, so a keymap without them has the digest it had on older
 firmware. `SetLayout` drops the parts of the keys it replaces: an app that
 knows nothing of them cannot leave a stray rectangle behind, and the app
@@ -157,11 +157,22 @@ RP2354A), and the image the app carries is that one. `--no-default-features
 cable with a single data wire is limited to GPIO 0 to 31, and the app does
 not know that yet, nor does it carry that image.
 
-## Trackballs
+## Trackballs and trackpads
 
-A board's trackball is a PixArt PMW3360 or PMW3389 on four pins of its own,
-set with `Request::SetPointing` and saved after the scan settings (older saves
-end before it and have none). The RP2040 port drives the sensor's SPI by hand
+A board (each half of a split) keeps a list of up to four pointers,
+`Request::SetPointers`: trackballs and Cirque trackpads, each with its own
+settings (direction, pointing or scrolling, sensitivity). Firmware before
+protocol 27 kept one trackball (`Request::SetPointing`, retired then); a
+save from it becomes the first entry of the list. Each kind has a
+driver of its own behind one trait, `PointingDevice`
+(`crates/jmk-embassy/src/pointers.rs`), which runs every pointer of the list
+and shares an I2C bus between the devices on the same two pins. The app finds
+trackpads with `Request::FindSensors` (the setup does that by itself) and
+shows a card per kind in the Hardware tab; what every kind can be set to is
+one component, `PointerSettings.vue`.
+
+A trackball is a PixArt PMW3360 or PMW3389 on four pins of its own. The
+RP2040 port drives the sensor's SPI by hand
 (`firmware/rp2040/src/sensor.rs`), as the SPI blocks only reach fixed pins;
 the driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
 Embassy port. It wakes the sensor, tells the models apart by their product
@@ -224,6 +235,10 @@ get. Without that the app has no way to tell and offers nothing.
 An update keeps the settings: every firmware reads what every earlier one
 saved. New settings are written after the ones already there, and a save
 that ends before them gets the defaults (`crates/jmk-device/src/storage.rs`).
+A save starts with the name of its format: "JMK1" up to protocol 27 (read by
+`storage/jmk1.rs`, frozen), "JMK2" since, which this firmware writes. Going
+back to firmware that only knows JMK1 finds no save it can read and starts
+from defaults; the JMK2 save stays in flash until that firmware saves.
 `crates/jmk-sim/tests/upgrade.rs` loads a save made by each earlier version's
 own code, kept in `crates/jmk-sim/tests/saves/`. A change to what is saved
 adds its version's file there before it is released; the test's header says

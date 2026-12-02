@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
+import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
+import TouchpadCard from '../components/TouchpadCard.vue'
 import { attempt, halvesOf, partnerOf, toast } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
@@ -13,7 +15,7 @@ import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../li
 import { SCAN_PROTOCOL } from '../lib/client'
 import { switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, hasWirelessKeys, linkPins, radioLink, refresh, role, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canSetPointers, hasWirelessKeys, linkPins, radioLink, refresh, role, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -81,8 +83,10 @@ const roles = computed(() => {
   encoders.forEach((e) => [e.a, e.b].forEach((pin) => map.set(pin, 'encoder')))
   const link = linkPins(hardware.value)
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
+  props.session.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
   return map
 })
+const hasPointers = computed(() => props.session.pointers.length > 0)
 
 /** One group of switches in a sentence. */
 function describe(part: MatrixConfig): string {
@@ -375,7 +379,11 @@ async function updateFirmware() {
         </p>
       </div>
 
-      <TrackballCard :session="session" />
+      <div v-if="canSetPointers(session)" class="card col pointers" data-test="pointers">
+        <h2>Trackballs and trackpads</h2>
+        <TrackballCard :session="session" />
+        <TouchpadCard :session="session" />
+      </div>
       <SmoothScrollCard v-if="smoothScrollHere" />
 
       <div v-if="hardware.matrix !== 'None'" class="card col">
@@ -470,12 +478,24 @@ async function updateFirmware() {
         <span class="chip"><i style="background: #c58bff" />knob</span>
         <span class="chip"><i style="background: #ff8fb1" />cable</span>
         <span class="chip"><i style="background: var(--danger)" />protected</span>
+        <span v-if="hasPointers" class="chip"><i style="background: #3cc8b4" />trackball / trackpad</span>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* Trackballs and trackpads: one card, a section per kind. */
+/* A child component's root takes this component's scope, so these reach the sections. */
+.pointers > section {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.pointers > section :is(h3) {
+  margin: 0;
+}
+
 .hardware {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(280px, 420px);

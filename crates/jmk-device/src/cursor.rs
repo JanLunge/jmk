@@ -94,6 +94,9 @@ pub(crate) struct Cursor {
     /// The computer takes the wheel, and the horizontal one, in steps of
     /// 1/120 of a notch.
     fine: (bool, bool),
+    /// Mouse buttons a sensor holds, such as a trackpad's tap; added to
+    /// those of the mouse keys.
+    sensor_buttons: u8,
 }
 
 impl Cursor {
@@ -104,6 +107,12 @@ impl Cursor {
     /// Whether the computer reads the wheels in fine steps; see `FINE`.
     pub fn set_fine(&mut self, fine: (bool, bool)) {
         self.fine = fine;
+    }
+
+    /// The mouse buttons a sensor holds now, one bit each as in a mouse
+    /// report.
+    pub fn set_sensor_buttons(&mut self, buttons: u8) {
+        self.sensor_buttons = buttons;
     }
 
     /// Keep scrolling to one axis at a time, or let it go both ways.
@@ -160,7 +169,7 @@ impl Cursor {
 
     /// Call every millisecond with what the engine holds.
     pub fn tick(&mut self, keys: MouseKeys, now: Millis, out: &mut impl Output) {
-        let mut report = MouseReport { buttons: keys.buttons, ..MouseReport::default() };
+        let mut report = MouseReport { buttons: keys.buttons | self.sensor_buttons, ..MouseReport::default() };
         if core::mem::take(&mut self.scrolled) {
             self.scrolled_at = now;
         } else if now.saturating_sub(self.scrolled_at) >= UNLOCK_MS && (self.axis.is_some() || self.undecided != (0, 0))

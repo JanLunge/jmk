@@ -782,10 +782,12 @@ dependencies = [
 name = "jmk-embassy"
 version = "0.1.0"
 dependencies = [
+ "embassy-embedded-hal",
  "embassy-futures",
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "embedded-hal-async",
  "embedded-io-async 0.7.0",
  "embedded-storage",
  "heapless 0.9.3",
@@ -818,6 +820,7 @@ dependencies = [
  "embassy-rp",
  "embassy-sync",
  "embassy-time",
+ "embedded-hal-async",
  "embedded-storage",
  "fixed",
  "jmk-device",

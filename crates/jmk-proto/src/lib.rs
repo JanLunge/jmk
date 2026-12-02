@@ -34,8 +34,10 @@ use serde::{
 /// with a main half; 23 [`jmk_core::Basic::Wireless`], [`Request::SetPower`] and
 /// [`Request::GetBattery`]; 24 [`Effect::Ripple`] and [`Request::SetLightPower`];
 /// 25 [`Shows::TopLayer`], [`Request::SetIndicatorLevels`] and 16 indicators;
-/// 26 [`Request::FindSensors`].
-pub const PROTOCOL_VERSION: u16 = 26;
+/// 26 [`Request::FindSensors`]; 27 a list of pointers,
+/// [`Request::SetPointers`], which retired [`Request::GetPointing`] and
+/// [`Request::SetPointing`].
+pub const PROTOCOL_VERSION: u16 = 27;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -306,9 +308,9 @@ pub struct FoundSensor {
 /// Devices a [`Response::Sensors`] lists at most.
 pub const MAX_FOUND_SENSORS: usize = 16;
 
-/// A trackball (or another motion sensor) on this board. Each half of a
-/// split has its own; kept apart from [`HardwareConfig`] like [`MoreWiring`],
-/// so that older firmware and saves still read.
+/// The one trackball of a board, as firmware before the list of pointers
+/// kept it. Still read from old saves (each becomes a [`Pointer`]) and
+/// still in the retired [`Request::SetPointing`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointingConfig {
     /// `None` for a board without one.
@@ -354,6 +356,104 @@ pub struct PointingStatus {
     pub config: PointingConfig,
     /// `None` while no sensor answers on the configured pins.
     pub found: Option<SensorModel>,
+}
+
+impl PointingConfig {
+    /// The trackball as the first entry of a list of pointers, if there is one.
+    pub fn pointer(&self) -> Option<Pointer> {
+        let Self { sensor, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = self.clone();
+        Some(Pointer {
+            wiring: PointerWiring::Pmw33xx(sensor?),
+            cpi,
+            swap_xy,
+            invert_x,
+            invert_y,
+            scroll,
+            scroll_counts,
+        })
+    }
+}
+
+/// Pointing devices a board (each half of a split) holds at most.
+pub const MAX_POINTERS: usize = 4;
+
+/// What a pointing device is, and how it is wired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerWiring {
+    /// A PixArt PMW3360 or PMW3389 trackball sensor, on four pins of its own.
+    Pmw33xx(SensorWiring),
+    /// A Cirque Pinnacle trackpad on I2C, at its address 0x2A. Other I2C
+    /// devices may share its two pins.
+    Cirque { sda: Pin, scl: Pin },
+}
+
+impl PointerWiring {
+    /// The I2C bus it sits on, as (SDA, SCL), if it is an I2C device.
+    pub fn i2c(&self) -> Option<(Pin, Pin)> {
+        match *self {
+            PointerWiring::Pmw33xx(_) => None,
+            PointerWiring::Cirque { sda, scl } => Some((sda, scl)),
+        }
+    }
+
+    /// Its I2C address, if it is an I2C device. Two devices on one bus need
+    /// different ones.
+    pub fn address(&self) -> Option<u8> {
+        match *self {
+            PointerWiring::Pmw33xx(_) => None,
+            PointerWiring::Cirque { .. } => Some(0x2A),
+        }
+    }
+
+    pub fn pins(&self) -> Vec<Pin, 4> {
+        match *self {
+            PointerWiring::Pmw33xx(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
+            PointerWiring::Cirque { sda, scl } => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+        }
+    }
+}
+
+/// A pointing device of this board: a trackball, a trackpad. Each half of a
+/// split has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pointer {
+    pub wiring: PointerWiring,
+    /// Counts per inch a trackball's sensor reports; rounded to what it can
+    /// do. A trackpad has its own fixed resolution.
+    pub cpi: u16,
+    /// How it sits: its axes are swapped first, then turned round. Right and
+    /// down are positive afterwards.
+    pub swap_xy: bool,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    /// It turns the wheel instead of moving the pointer. A key can swap the
+    /// roles; see [`jmk_core::PointingKey::SwapRoles`].
+    pub scroll: bool,
+    /// Counts per step of the wheel while scrolling.
+    pub scroll_counts: u8,
+}
+
+impl Pointer {
+    /// A pointer with the usual settings.
+    pub const fn new(wiring: PointerWiring) -> Self {
+        Pointer {
+            wiring,
+            cpi: PointingConfig::DEFAULT_CPI,
+            swap_xy: false,
+            invert_x: false,
+            invert_y: false,
+            scroll: false,
+            scroll_counts: PointingConfig::DEFAULT_SCROLL_COUNTS,
+        }
+    }
+}
+
+/// A pointing device as [`Response::Pointers`] lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerStatus {
+    pub pointer: Pointer,
+    /// It answers on its pins.
+    pub found: bool,
 }
 
 impl HardwareConfig {
@@ -840,9 +940,12 @@ pub enum Request {
     /// both would stop it talking over the cable, and a restart into its
     /// bootloader, which only a USB cable reaches.
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
+    /// Retired with protocol 27, which refuses it with
+    /// [`Error::Unsupported`]; see [`Request::GetPointers`]. Its number
+    /// stays taken.
     GetPointing,
-    /// The trackball of this board. Takes effect at once; the sensor is set
-    /// up again on its pins. Its pins must be free like those of the wiring.
+    /// One trackball for the board. Retired like [`Request::GetPointing`];
+    /// see [`Request::SetPointers`].
     SetPointing(PointingConfig),
     /// The configurator scrolls for the trackball (`true`), or leaves it to
     /// the wheel again. While on, a ball that would turn the wheel is sent
@@ -894,6 +997,12 @@ pub enum Request {
     /// Refused with [`Error::Unsupported`] by a chip without a rule for its
     /// I2C pins, and while wiring detection or [`Request::HoldLow`] is on.
     FindSensors,
+    GetPointers,
+    /// The pointing devices of this board, trackballs and trackpads. Takes
+    /// effect at once: each is set up again on its pins. Their pins must be
+    /// free like those of the wiring; I2C devices may share two pins, at
+    /// different addresses.
+    SetPointers(Vec<Pointer, MAX_POINTERS>),
 }
 
 /// How long one [`Request::HostScroll`] lasts.
@@ -943,6 +1052,7 @@ pub enum Response {
     LightPower(Option<Pin>),
     IndicatorLevels(Vec<u8, MAX_INDICATORS>),
     Sensors(Vec<FoundSensor, MAX_FOUND_SENSORS>),
+    Pointers(Vec<PointerStatus, MAX_POINTERS>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

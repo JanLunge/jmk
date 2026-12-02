@@ -1,5 +1,5 @@
 //! JMK on the RP2040 and the RP2350: USB keyboard and mouse, the
-//! configurator channel and a trackball.
+//! configurator channel, trackballs and trackpads.
 //!
 //! All keyboard behaviour lives in `jmk-device`, and what Embassy ports have
 //! in common in `jmk-embassy`. This file only connects them to the chip:
@@ -14,6 +14,7 @@
 // expect.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod i2c;
 mod lights;
 mod link;
 mod pins;
@@ -57,6 +58,8 @@ use static_cell::ConstStaticCell;
 
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => InterruptHandler<USB>;
+    I2C0_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::I2C0>;
+    I2C1_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::I2C1>;
 });
 
 /// The part of the flash this firmware uses, on both chips; a larger flash
@@ -117,8 +120,9 @@ async fn main(_spawner: Spawner) {
     let usb = Usb::new(Driver::new(p.USB, Irqs), uid);
     let cable = link::run(&wiring, &link_queues, p.PIO1);
     let lights = lights::run(p.PIO0, p.DMA_CH0, &wiring);
-    let trackball = jmk_embassy::pmw33xx::run(&wiring, sensor::Bus::new);
-    join(join4(run, usb.run(&hid_queues, &config_queues), cable, lights), trackball).await;
+    let mut port = i2c::Pointers;
+    let pointers = jmk_embassy::pointers::run(&wiring, &mut port);
+    join(join4(run, usb.run(&hid_queues, &config_queues), cable, lights), pointers).await;
 }
 
 fn reboot(bootloader: bool) -> ! {

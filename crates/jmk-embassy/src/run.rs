@@ -30,12 +30,17 @@ use jmk_proto::{
     DeviceMessage,
     Error,
     Event,
+    Pointer,
     Request,
     Response,
+    MAX_POINTERS,
 };
 
 use crate::queue::ConfigQueues;
-use crate::wiring::Wiring;
+use crate::wiring::{
+    Pointers,
+    Wiring,
+};
 
 /// When a port may switch the chip off to save its battery.
 pub struct Sleep {
@@ -88,12 +93,13 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut assembler = Assembler::new();
     let mut reboot_at: Option<(Instant, bool)> = None;
-    let sensor = |device: &Device<'_, P, F>| device.pointing().sensor.map(|pins| (pins, device.pointing().cpi));
+    let pointers = |device: &Device<'_, P, F>| -> Pointers { device.pointers().iter().copied().collect() };
     wiring.set_link(device.hardware().split.link());
     wiring.set_light(device.lighting().pin);
-    wiring.set_sensor(sensor(device));
+    wiring.set_pointers(pointers(device));
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
-    let mut sensed = sensor(device);
+    // The pointers as the drivers were last set up with them.
+    let mut running = pointers(device);
     wiring.set_battery(device.power().battery);
     let mut battery = device.power().battery;
     // The number of the next log message to send, while someone listens.
@@ -114,9 +120,12 @@ pub async fn run<P: Pins, F: NorFlash>(
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
-                let (x, y) = wiring.take_motion();
-                device.add_motion(x, y);
-                device.set_sensor(wiring.found());
+                for index in 0..MAX_POINTERS {
+                    let (x, y) = wiring.take_motion(index);
+                    device.add_motion(index, x, y);
+                }
+                device.set_sensor_buttons(wiring.buttons());
+                device.set_found(wiring.found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
@@ -185,13 +194,25 @@ pub async fn run<P: Pins, F: NorFlash>(
             yield_now().await;
             device.claim_pins();
         }
-        if sensor(device) != sensed {
-            sensed = sensor(device);
-            wiring.set_sensor(sensed);
+        let current = pointers(device);
+        if drivers_need_restart(&running, &current) {
+            wiring.set_pointers(current.clone());
+            running = current;
         }
         if let Some(bootloader) = device.take_reboot() {
             // Give the reply time to reach the host, or the other half, first.
             reboot_at = Some((Instant::now() + Duration::from_millis(100), bootloader));
         }
     }
+}
+
+/// Whether changing the pointers from `before` to `after` needs their
+/// drivers set up again. The drivers only use how each pointer is wired and
+/// a trackball's sensitivity; the other settings (direction, scrolling) are
+/// applied by the keyboard logic, so changing them leaves the drivers
+/// running. A restart sets a trackball's sensor up again and recalibrates a
+/// trackpad.
+fn drivers_need_restart(before: &[Pointer], after: &[Pointer]) -> bool {
+    let differs = |(old, new): (&Pointer, &Pointer)| old.wiring != new.wiring || old.cpi != new.cpi;
+    before.len() != after.len() || before.iter().zip(after).any(differs)
 }

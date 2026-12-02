@@ -235,10 +235,23 @@ impl VirtualKeyboard {
         self.encoder_phase[encoder] = phase;
     }
 
-    /// Roll this board's trackball by this many sensor counts, in the
-    /// sensor's own axes. It counts on the next millisecond.
+    /// Roll this board's trackball (its first pointing device) by this many
+    /// sensor counts, in the sensor's own axes. It counts on the next
+    /// millisecond.
     pub fn move_ball(&mut self, x: i32, y: i32) {
-        self.device.add_motion(x, y);
+        self.move_pointer(0, x, y);
+    }
+
+    /// Move the pointing device at `index` of its list by this many counts,
+    /// in its own axes. It counts on the next millisecond.
+    pub fn move_pointer(&mut self, index: usize, x: i32, y: i32) {
+        self.device.add_motion(index, x, y);
+    }
+
+    /// The mouse buttons this board's sensor holds, such as a trackpad's
+    /// tap, one bit each as in a mouse report.
+    pub fn set_sensor_buttons(&mut self, buttons: u8) {
+        self.device.set_sensor_buttons(buttons);
     }
 
     /// The computer says which lock keys are on (bit 0 num, 1 caps, 2 scroll).

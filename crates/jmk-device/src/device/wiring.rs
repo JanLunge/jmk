@@ -12,14 +12,15 @@ use jmk_proto::{
     MatrixConfig,
     MoreWiring,
     Pin,
-    PointingConfig,
+    Pointer,
     PowerConfig,
     Response,
     ScanConfig,
-    SensorWiring,
     SplitConfig,
     SplitSync,
+    Vec,
     MAX_KEYS,
+    MAX_POINTERS,
 };
 
 use super::Device;
@@ -37,7 +38,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &self.config.lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
-            self.config.pointing.sensor,
+            &self.config.pointers,
             &self.pins,
         )?;
         self.stop_probe();
@@ -58,7 +59,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &more,
             &self.config.lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
-            self.config.pointing.sensor,
+            &self.config.pointers,
             &self.pins,
         )?;
         self.stop_probe();
@@ -94,16 +95,35 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &self.config.lighting,
             board,
-            self.config.pointing.sensor,
+            &self.config.pointers,
             &self.pins,
         )?;
         self.config.power = power;
         Ok(Response::Ok)
     }
 
-    pub(super) fn set_pointing(&mut self, pointing: PointingConfig) -> Result<Response, Error> {
-        if !crate::storage::pointing_fits(&pointing) {
+    pub(super) fn set_pointers(&mut self, pointers: Vec<Pointer, MAX_POINTERS>) -> Result<Response, Error> {
+        if !crate::storage::pointers_fit(&pointers) {
             return Err(Error::OutOfRange);
+        }
+        self.check_pointers(&pointers)?;
+        self.config.pointers = pointers;
+        Ok(Response::Ok)
+    }
+
+    /// Check new pointing devices' pins against the rest of the
+    /// configuration. Those that change are found again once the port has
+    /// set them up.
+    fn check_pointers(&mut self, pointers: &[Pointer]) -> Result<(), Error> {
+        // Two devices at one address on one bus would both answer as one.
+        for (index, pointer) in pointers.iter().enumerate() {
+            let (Some((sda, scl)), Some(address)) = (pointer.wiring.i2c(), pointer.wiring.address()) else { continue };
+            if pointers[..index]
+                .iter()
+                .any(|before| before.wiring.i2c() == Some((sda, scl)) && before.wiring.address() == Some(address))
+            {
+                return Err(Error::DuplicatePin(sda));
+            }
         }
         let config = &self.config;
         validate(
@@ -111,15 +131,17 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &config.more_wiring,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
-            pointing.sensor,
+            pointers,
             &self.pins,
         )?;
-        if pointing.sensor != self.config.pointing.sensor {
-            // Found again once the port has set the sensor up.
-            self.sensor = None;
+        for (index, found) in self.found.iter_mut().enumerate() {
+            if pointers.get(index).map(|pointer| pointer.wiring)
+                != config.pointers.get(index).map(|pointer| pointer.wiring)
+            {
+                *found = false;
+            }
         }
-        self.config.pointing = pointing;
-        Ok(Response::Ok)
+        Ok(())
     }
 
     pub(super) fn set_scan(&mut self, scan: ScanConfig, out: &mut impl Output) -> Result<Response, Error> {
@@ -149,15 +171,15 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             .chain(config.hardware.reserved_pins.iter().copied())
             .chain(config.lighting.pin)
             .chain(board_pins(&config.indicators, &config.power, config.light_power))
-            .chain(config.pointing.sensor.into_iter().flat_map(|wiring| wiring.pins()));
+            .chain(pointer_pins(&config.pointers));
         used.fold(self.pins.usable(), |free, pin| free & !1u64.checked_shl(pin as u32).unwrap_or(0))
     }
 
     /// Pins the user wants to probe must be free: not reserved, not a
-    /// light's and not the trackball's.
+    /// light's and not a pointing device's.
     pub(super) fn check_free(&self, wanted: impl Iterator<Item = Pin> + Clone) -> Result<(), Error> {
         let lights = [self.config.lighting.pin, self.config.indicators.pin].into_iter().flatten();
-        let sensor = self.config.pointing.sensor.into_iter().flat_map(|wiring| wiring.pins());
+        let sensor = pointer_pins(&self.config.pointers);
         if let Some(pin) = lights.chain(sensor).find(|pin| wanted.clone().any(|w| w == *pin)) {
             return Err(Error::ReservedPin(pin));
         }
@@ -192,17 +214,17 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
 }
 
 /// `board` are the pins of the board's own parts: the plain light and the
-/// battery measurement; they may be reserved pins. `sensor` is the
-/// trackball's wiring.
+/// battery measurement; they may be reserved pins. `pointers` are the
+/// pointing devices.
 pub(super) fn validate(
     hardware: &HardwareConfig,
     more: &[MatrixConfig],
     lighting: &LightingConfig,
     board: impl Iterator<Item = Pin> + Clone,
-    sensor: Option<SensorWiring>,
+    pointers: &[Pointer],
     pins: &impl Pins,
 ) -> Result<(), Error> {
-    let sensor = sensor.into_iter().flat_map(|wiring| wiring.pins());
+    let sensor = pointer_pins(pointers);
     if hardware.split.offset() + hardware.local_positions(more) > MAX_KEYS {
         return Err(Error::TooManyKeys);
     }
@@ -225,6 +247,18 @@ pub(super) fn validate(
         seen |= 1 << pin;
     }
     check_pins(hardware.used_pins(more).chain(lighting.pin).chain(sensor), &hardware.reserved_pins, pins)
+}
+
+/// The pins of the pointing devices, each once: I2C devices on the same two
+/// pins share them. Two buses that share only one pin list it twice, and
+/// [`validate`] refuses that.
+fn pointer_pins(pointers: &[Pointer]) -> impl Iterator<Item = Pin> + Clone + '_ {
+    pointers.iter().enumerate().flat_map(move |(index, pointer)| {
+        let bus = pointer.wiring.i2c();
+        let shared = bus.is_some() && pointers[..index].iter().any(|before| before.wiring.i2c() == bus);
+        let pins = if shared { Vec::new() } else { pointer.wiring.pins() };
+        pins.into_iter()
+    })
 }
 
 /// The pins of the board's own parts, for [`validate`].

@@ -4,11 +4,12 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { HOST_SCROLL_PROTOCOL } from '../../src/lib/client'
 import { DEMOS } from '../../src/lib/demos'
-import { HOST_SCROLL_MS, type PointingConfig } from '../../src/lib/protocol'
+import { HOST_SCROLL_MS, type Pointer } from '../../src/lib/protocol'
 import { openSession, type Session } from '../../src/lib/session'
 import { GESTURE_END_MS, hasTrackball, PixelScroller, pixelsFor, acceleration, ACCEL_FROM, ACCEL_MAX } from '../../src/lib/smoothscroll'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
+import { newPointer } from '../../src/lib/pointers'
 
 beforeAll(async () => {
   await loadBridge(readFileSync(new URL('../../src/wasm/jmk.wasm', import.meta.url)))
@@ -19,15 +20,15 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** A ball that turns the wheel, one step per 10 counts, with no sensor (the simulation needs none). */
-const scrollingBall: PointingConfig = { sensor: null, cpi: 800, swap_xy: false, invert_x: false, invert_y: false, scroll: true, scroll_counts: 10 }
+/** A ball that turns the wheel, one step per 10 counts, on pins the macro pad leaves free. */
+const scrollingBall: Pointer = { ...newPointer({ Pmw33xx: { sck: 2, mosi: 3, miso: 4, cs: 5 } }), scroll: true, scroll_counts: 10 }
 
 let uid = 200
 async function open(): Promise<{ session: Session; transport: VirtualTransport }> {
   const demo = DEMOS.find((d) => d.id === 'macropad')!
   const transport = new VirtualTransport(demo.name, demo.halves[0].wiring, uid++)
   const session = await during(openSession(transport, demo.halves[0]))
-  await during(session.client.request({ SetPointing: scrollingBall }))
+  await during(session.client.request({ SetPointers: [scrollingBall] }))
   return { session, transport }
 }
 
@@ -73,10 +74,10 @@ describe('the keyboard scrolling through the app', () => {
   it('reads whether a board has a trackball', async () => {
     const { session } = await open()
     // Read when the session opened, before the test set the ball up.
-    expect(session.pointing?.config.sensor).toBeNull()
-    expect((await during(session.client.pointing())).config.scroll).toBe(true)
+    expect(session.pointers).toEqual([])
+    expect((await during(session.client.pointers()))[0].pointer.scroll).toBe(true)
     expect(hasTrackball([session])).toBe(false)
-    session.pointing = { config: { ...scrollingBall, sensor: { sck: 2, mosi: 3, miso: 4, cs: 5 } }, found: 'Pmw3360' }
+    session.pointers = [{ pointer: newPointer({ Pmw33xx: { sck: 2, mosi: 3, miso: 4, cs: 5 } }), found: true }]
     expect(hasTrackball([session])).toBe(true)
   })
 })
@@ -161,7 +162,7 @@ describe('the loop that keeps the keyboard scrolling through the app', () => {
     const pump = setInterval(() => transportModule.advanceVirtualTime(5), 1)
     try {
       const session = await sessionModule.openSession(transport, demo.halves[0])
-      await session.client.request({ SetPointing: scrollingBall })
+      await session.client.request({ SetPointers: [scrollingBall] })
       expect(smooth.canSmoothScroll(session)).toBe(true)
 
       smooth.smoothScroll.on = true

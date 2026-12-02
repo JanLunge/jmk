@@ -21,8 +21,8 @@ import type {
   MatrixConfig,
   Meta,
   Pin,
-  PointingConfig,
-  PointingStatus,
+  Pointer,
+  PointerStatus,
   Request,
   Response,
   SplitStatus,
@@ -305,10 +305,10 @@ export class KeyboardClient {
   reboot = (bootloader: boolean) => this.ok({ Reboot: { bootloader } })
   /** Pass a whole request on to the other half; its answer comes through `onPeer`. */
   peer = (bytes: number[]) => this.ok({ Peer: bytes })
-  /** The trackball of this board, and the sensor found on its pins. */
-  pointing = (): Promise<PointingStatus> => this.expect('GetPointing', 'Pointing')
-  /** Set up this board's trackball; takes effect at once, kept by `save`. */
-  setPointing = (pointing: PointingConfig) => this.ok({ SetPointing: pointing })
+  /** This board's trackballs and trackpads, and whether each answers (see pointers.ts). */
+  pointers = (): Promise<PointerStatus[]> => this.expect('GetPointers', 'Pointers')
+  /** Set up this board's trackballs and trackpads; takes effect at once, kept by `save`. */
+  setPointers = (pointers: Pointer[]) => this.ok({ SetPointers: pointers })
   /**
    * Scroll for the trackball (`true`): its scrolling arrives through
    * `onScroll` instead of turning the wheel, until this is not asked again

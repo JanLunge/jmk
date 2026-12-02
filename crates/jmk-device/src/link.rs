@@ -61,6 +61,10 @@ const TIMEOUT_MS: Millis = 300;
 const SETTLE_MS: Millis = 200;
 
 const TYPE_STATE: u8 = 1;
+/// The mouse buttons a sensor can hold (left, right, middle), as sent in
+/// bits 1 to 3 of the state message's first byte (bit 0 says whether a
+/// computer listens).
+const SENSOR_BUTTONS: u8 = 0b111;
 const TYPE_TAP: u8 = 2;
 const TYPE_ABOUT: u8 = 4;
 const TYPE_FETCH: u8 = 5;
@@ -93,10 +97,12 @@ pub(crate) struct Chunk {
 }
 
 pub(crate) enum Message {
-    /// Whether a computer listens to the sender, its number of positions and
-    /// one bit per position, set if pressed.
+    /// Whether a computer listens to the sender, the mouse buttons its
+    /// sensor holds, its number of positions and one bit per position, set
+    /// if pressed.
     State {
         host: bool,
+        buttons: u8,
         positions: u8,
         pressed: [u8; BITMAP],
     },
@@ -191,7 +197,8 @@ impl Parser {
             (TYPE_STATE, [flags, positions, bits @ ..]) if bits.len() <= BITMAP => {
                 let mut pressed = [0; BITMAP];
                 pressed[..bits.len()].copy_from_slice(bits);
-                Some(Message::State { host: flags & 1 != 0, positions: *positions, pressed })
+                let buttons = (flags >> 1) & SENSOR_BUTTONS;
+                Some(Message::State { host: flags & 1 != 0, buttons, positions: *positions, pressed })
             }
             (TYPE_TAP, [pos]) => Some(Message::Tap(*pos)),
             (TYPE_ABOUT, about) if about.len() == 21 => {
@@ -294,6 +301,10 @@ pub(crate) struct Split {
     parser: Parser,
     /// This half's keys, as last sent or about to be.
     local: [u8; BITMAP],
+    /// The mouse buttons this half's sensor holds, as last sent or about to
+    /// be, and those the other half's holds.
+    buttons: u8,
+    peer_buttons: u8,
     /// The other half's keys as far as they were passed on to the keymap.
     remote: [u8; BITMAP],
     remote_positions: u8,
@@ -315,8 +326,10 @@ pub(crate) struct Split {
     /// The typing half's layers and lock keys, as heard and as last sent.
     peer_shows: (u8, u8),
     sent_shows: (u8, u8),
-    /// This half's trackball movement not sent yet, and when it was last sent.
-    motion: Motion,
+    /// This half's movement not sent yet, one total for the pointing
+    /// devices that point and one for those that scroll, and when it was
+    /// last sent.
+    motion: [Motion; 2],
     motion_sent: Option<Millis>,
     /// The other half's battery as it last said.
     peer_battery: Option<BatteryLevel>,
@@ -327,6 +340,8 @@ impl Split {
         Self {
             parser: Parser::new(),
             local: [0; BITMAP],
+            buttons: 0,
+            peer_buttons: 0,
             remote: [0; BITMAP],
             remote_positions: 0,
             peer_host: false,
@@ -343,7 +358,7 @@ impl Split {
             ahead: 0,
             peer_shows: (1, 0),
             sent_shows: (1, 0),
-            motion: Motion { x: 0, y: 0, scroll: false, counts: 1 },
+            motion: [Motion { x: 0, y: 0, scroll: false, counts: 1 }, Motion { x: 0, y: 0, scroll: true, counts: 1 }],
             motion_sent: None,
             peer_battery: None,
         }
@@ -436,10 +451,31 @@ impl Split {
         self.dirty = true;
     }
 
+    /// The mouse buttons this half's sensor holds now, to send on the next
+    /// tick if they changed.
+    pub fn set_buttons(&mut self, buttons: u8) {
+        if buttons != self.buttons {
+            self.buttons = buttons;
+            self.dirty = true;
+        }
+    }
+
+    /// The mouse buttons this half's sensor holds.
+    pub fn buttons(&self) -> u8 {
+        self.buttons
+    }
+
+    /// The mouse buttons the other half's sensor holds, while it is
+    /// connected.
+    pub fn peer_buttons(&self) -> u8 {
+        self.peer_buttons
+    }
+
     /// Add trackball movement to send to the typing half.
     pub fn add_motion(&mut self, x: i32, y: i32, scroll: bool, counts: u8) {
         let add = |sum: i16, more: i32| (sum as i32 + more).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        self.motion = Motion { x: add(self.motion.x, x), y: add(self.motion.y, y), scroll, counts };
+        let sum = &mut self.motion[scroll as usize];
+        *sum = Motion { x: add(sum.x, x), y: add(sum.y, y), scroll, counts };
     }
 
     /// Send an encoder click.
@@ -466,7 +502,7 @@ impl Split {
         let mut post = Post::default();
         let mut moved: heapless::Vec<Motion, 8> = heapless::Vec::new();
         self.listen(now, link, |message| match message {
-            Message::State { host, positions, pressed } => state = Some((host, positions, pressed)),
+            Message::State { host, buttons, positions, pressed } => state = Some((host, buttons, positions, pressed)),
             Message::Tap(pos) => {
                 let _ = taps.push(pos);
             }
@@ -493,8 +529,9 @@ impl Split {
             self.peer_uid = uid;
             self.peer = Some(side);
         }
-        if let Some((host, positions, _)) = state {
+        if let Some((host, buttons, positions, _)) = state {
             self.peer_host = host;
+            self.peer_buttons = buttons;
             self.heard_state = true;
             self.remote_positions = positions;
         }
@@ -505,9 +542,10 @@ impl Split {
             self.heard_state = false;
             self.peer = None;
             self.peer_battery = None;
+            self.peer_buttons = 0;
             self.apply([0; BITMAP], &mut on_remote);
         } else {
-            if let Some((_, _, pressed)) = state {
+            if let Some((_, _, _, pressed)) = state {
                 self.apply(pressed, &mut on_remote);
             }
             for pos in taps {
@@ -517,19 +555,23 @@ impl Split {
                 on_remote(Remote::Motion(motion));
             }
         }
-        let motion = self.motion;
         let every = if own.two_wires { 1 } else { MOTION_MS_ONE_WIRE };
-        if (motion.x, motion.y) != (0, 0) && self.motion_sent.is_none_or(|at| now - at >= every) {
-            let [x0, x1] = motion.x.to_le_bytes();
-            let [y0, y1] = motion.y.to_le_bytes();
-            send(link, TYPE_MOTION, &[motion.scroll as u8, motion.counts, x0, x1, y0, y1]);
-            self.motion = Motion { x: 0, y: 0, ..motion };
+        let moved = self.motion.iter().any(|motion| (motion.x, motion.y) != (0, 0));
+        if moved && self.motion_sent.is_none_or(|at| now - at >= every) {
+            for motion in &mut self.motion {
+                if (motion.x, motion.y) != (0, 0) {
+                    let [x0, x1] = motion.x.to_le_bytes();
+                    let [y0, y1] = motion.y.to_le_bytes();
+                    send(link, TYPE_MOTION, &[motion.scroll as u8, motion.counts, x0, x1, y0, y1]);
+                    *motion = Motion { x: 0, y: 0, ..*motion };
+                }
+            }
             self.motion_sent = Some(now);
         }
         if self.dirty || own.host != self.sent_host || self.last_sent.is_none_or(|at| now - at >= RESEND_MS) {
             let bytes = own.positions.div_ceil(8).min(BITMAP);
             let mut payload = [0u8; 2 + BITMAP];
-            payload[0] = own.host as u8;
+            payload[0] = own.host as u8 | (self.buttons & SENSOR_BUTTONS) << 1;
             payload[1] = own.positions as u8;
             payload[2..2 + bytes].copy_from_slice(&self.local[..bytes]);
             send(link, TYPE_STATE, &payload[..2 + bytes]);
