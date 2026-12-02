@@ -1,19 +1,16 @@
-//! Talks to a JMK keyboard over its configuration channel.
-//! Linux only for now: it uses the kernel's hidraw device files directly.
+//! Talks to a JMK keyboard over its configuration channel, through the
+//! system's HID support (async-hid, in Rust) on Linux, macOS and Windows.
+//! `flash` puts the image on the bootloader's drive: on macOS and Windows as
+//! a file, on Linux straight onto the disk, which needs no one to mount it.
+//!
+//! async-hid's calls are async; the CLI runs each to its end where it is
+//! made, with `block_on`. A thread reads what the keyboard sends.
 
-use std::fs::{
-    self,
-    File,
-    OpenOptions,
-};
-use std::io::{
-    Read,
-    Write,
-};
-use std::path::{
-    Path,
-    PathBuf,
-};
+#[cfg(target_os = "linux")]
+use std::fs::OpenOptions;
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{
     self,
@@ -26,9 +23,21 @@ use std::time::{
 };
 use std::{
     env,
+    fs,
     thread,
 };
 
+#[cfg(target_os = "linux")]
+use async_hid::DeviceId;
+use async_hid::{
+    AsyncHidRead,
+    AsyncHidWrite,
+    Device,
+    DeviceWriter,
+    HidBackend,
+};
+use futures_lite::future::block_on;
+use futures_lite::StreamExt;
 use jmk_core::Action;
 use jmk_proto::frame::{
     self,
@@ -96,7 +105,7 @@ fn main() -> ExitCode {
 }
 
 fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
-    let open = || Keyboard::open(&select(device)?.hidraw);
+    let open = || Keyboard::open(&select(device)?.device);
     match args {
         ["devices"] => {
             devices();
@@ -243,20 +252,20 @@ fn seconds(rest: &[&str]) -> Result<Duration> {
 }
 
 struct Keyboard {
-    device: File,
+    writer: DeviceWriter,
     messages: Receiver<DeviceMessage>,
 }
 
 impl Keyboard {
-    fn open(path: &Path) -> Result<Self> {
-        let device =
-            OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut reader = device.try_clone().map_err(|e| e.to_string())?;
+    /// Open a configuration channel that [`keyboards`] found. Its reading
+    /// half goes to a thread that waits for whatever the keyboard sends.
+    fn open(device: &Device) -> Result<Self> {
+        let (mut reader, writer) = block_on(device.open()).map_err(|e| format!("{}: {e}", device.name))?;
         let (sender, messages) = mpsc::channel();
         thread::spawn(move || {
             let mut assembler = Assembler::new();
             let mut report = [0u8; REPORT_SIZE];
-            while let Ok(len) = reader.read(&mut report) {
+            while let Ok(len) = block_on(reader.read_input_report(&mut report)) {
                 if let Some(Ok(message)) = assembler.push::<DeviceMessage>(&report[..len]) {
                     if sender.send(message).is_err() {
                         break;
@@ -264,16 +273,16 @@ impl Keyboard {
                 }
             }
         });
-        Ok(Self { device, messages })
+        Ok(Self { writer, messages })
     }
 
     fn request(&mut self, request: Request) -> Result<Response> {
         let mut failed = None;
         frame::encode(&request, |report| {
-            // hidraw wants the report number first; this interface has none.
+            // The report number goes first; this interface has none.
             let mut packet = [0u8; REPORT_SIZE + 1];
             packet[1..].copy_from_slice(report);
-            failed = failed.take().or(self.device.write_all(&packet).err());
+            failed = failed.take().or(block_on(self.writer.write_output_report(&packet)).err());
         })
         .map_err(|e| e.to_string())?;
         if let Some(error) = failed {
@@ -377,31 +386,50 @@ fn chip_id(info: &Info) -> String {
     info.uid.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The vendor usage page of the configuration channel (`usb.rs` in
+/// jmk-embassy); the app's WebHID filter asks for the same.
+const VENDOR_PAGE: u16 = 0xFF4A;
+
 /// A keyboard's configuration channel.
 struct Found {
-    /// The USB port it is plugged into, such as `1-5.2`: unlike the hidraw
-    /// device, it stays the same when the keyboard restarts.
-    port: String,
-    hidraw: PathBuf,
+    /// The channel as the system lists it, to open it by.
+    device: Device,
+    /// The chip id, which newer firmware gives as its USB serial number;
+    /// none from older firmware.
+    serial: Option<String>,
+    /// The USB port it is plugged into, such as `1-5.2`: unlike `path`, it
+    /// stays the same when the keyboard restarts. Linux only.
+    #[cfg(target_os = "linux")]
+    port: Option<String>,
 }
 
-/// Every connected keyboard, by its configuration channel: the hidraw
-/// device whose report descriptor starts with our vendor usage page.
+/// Every connected keyboard, by its configuration channel: the HID
+/// interface with our vendor usage page.
 fn keyboards() -> Vec<Found> {
-    const VENDOR_PAGE: [u8; 3] = [0x06, 0x4A, 0xFF];
-    let Ok(entries) = fs::read_dir("/sys/class/hidraw") else { return Vec::new() };
-    let mut found: Vec<Found> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let descriptor = fs::read(entry.path().join("device/report_descriptor")).ok()?;
-            if !descriptor.starts_with(&VENDOR_PAGE) {
-                return None;
-            }
-            let port = usb_port(&fs::canonicalize(entry.path()).ok()?)?;
-            Some(Found { port, hidraw: PathBuf::from("/dev").join(entry.file_name()) })
+    let listed = block_on(async {
+        let backend = HidBackend::default();
+        let devices = backend.enumerate().await?;
+        Ok::<_, async_hid::HidError>(
+            devices.filter(|device| device.usage_page == VENDOR_PAGE).collect::<Vec<_>>().await,
+        )
+    });
+    let Ok(listed) = listed else { return Vec::new() };
+    let mut found: Vec<Found> = listed
+        .into_iter()
+        .map(|device| Found {
+            serial: device.serial_number.clone().filter(|serial| !serial.is_empty()),
+            #[cfg(target_os = "linux")]
+            port: linux_port(&device.id),
+            device,
         })
         .collect();
-    found.sort_by(|a, b| a.port.cmp(&b.port));
+    // In the order they are plugged in where the port is known, else by
+    // chip id, so the list stays put from one run to the next.
+    #[cfg(target_os = "linux")]
+    found.sort_by(|a, b| (&a.port, &a.serial).cmp(&(&b.port, &b.serial)));
+    #[cfg(not(target_os = "linux"))]
+    found.sort_by(|a, b| a.serial.cmp(&b.serial));
+    found.dedup_by(|a, b| a.device.id == b.device.id);
     found
 }
 
@@ -410,21 +438,31 @@ fn keyboards() -> Vec<Found> {
 fn select(device: Option<&str>) -> Result<Found> {
     let mut found = keyboards();
     match device {
+        // The serial number says it without asking; older firmware has to
+        // be asked.
         Some(id) => found
             .into_iter()
-            .find(|keyboard| {
-                Keyboard::open(&keyboard.hidraw).and_then(|mut k| k.info()).is_ok_and(|info| chip_id(&info) == id)
+            .find(|keyboard| match &keyboard.serial {
+                Some(serial) => serial == id,
+                None => {
+                    Keyboard::open(&keyboard.device).and_then(|mut k| k.info()).is_ok_and(|info| chip_id(&info) == id)
+                }
             })
             .ok_or_else(|| format!("no keyboard with chip id {id} (see `jmk devices`)")),
         None if found.len() == 1 => Ok(found.remove(0)),
-        None if found.is_empty() => Err("no JMK keyboard found (or no permission for its hidraw device)".into()),
+        None if found.is_empty() => Err(NOT_FOUND.into()),
         None => Err("more than one keyboard is connected; choose one with --device (see `jmk devices`)".into()),
     }
 }
 
+#[cfg(target_os = "linux")]
+const NOT_FOUND: &str = "no JMK keyboard found (or no permission for it: see app/linux/70-jmk-keyboard.rules)";
+#[cfg(not(target_os = "linux"))]
+const NOT_FOUND: &str = "no JMK keyboard found";
+
 fn devices() {
     for keyboard in keyboards() {
-        let found = Keyboard::open(&keyboard.hidraw).and_then(|mut k| Ok((k.info()?, k.name())));
+        let found = Keyboard::open(&keyboard.device).and_then(|mut k| Ok((k.info()?, k.name())));
         match found {
             Ok((info, name)) => {
                 let (major, minor, patch) = info.firmware;
@@ -432,14 +470,23 @@ fn devices() {
                 let name = name.map(|name| format!(", {name:?}")).unwrap_or_default();
                 println!("{}  {:?}, firmware {major}.{minor}.{patch}{name}", chip_id(&info), info.mcu);
             }
-            Err(error) => println!("{}: {error}", keyboard.hidraw.display()),
+            Err(error) => println!("{}: {error}", keyboard.device.name),
         }
     }
+}
+
+/// The USB port of a hidraw device, such as `/dev/hidraw58`, from sysfs.
+#[cfg(target_os = "linux")]
+fn linux_port(id: &DeviceId) -> Option<String> {
+    let DeviceId::DevPath(path) = id else { return None };
+    let name = path.file_name()?;
+    usb_port(&fs::canonicalize(Path::new("/sys/class/hidraw").join(name)).ok()?)
 }
 
 /// The USB port in a device's sysfs path: the name of the USB device that
 /// the interface it hangs off belongs to, such as `1-5.2` in
 /// `.../usb1/1-5/1-5.2/1-5.2:1.2/...`.
+#[cfg(target_os = "linux")]
 fn usb_port(sys: &Path) -> Option<String> {
     let parts: Vec<&str> = sys.iter().filter_map(|part| part.to_str()).collect();
     let bus = parts.iter().position(|part| part.starts_with("usb"))?;
@@ -449,6 +496,7 @@ fn usb_port(sys: &Path) -> Option<String> {
 
 /// USB disks with their port. Where a disk has partitions, its first one,
 /// which is where a bootloader keeps its filesystem.
+#[cfg(target_os = "linux")]
 fn usb_disks() -> Vec<(String, PathBuf)> {
     let Ok(entries) = fs::read_dir("/sys/block") else { return Vec::new() };
     entries
@@ -472,6 +520,7 @@ fn usb_disks() -> Vec<(String, PathBuf)> {
 /// The port of a board that waits in its bootloader with no firmware to
 /// ask: a new one, or one whose BOOTSEL was held. Only when there is
 /// exactly one such drive, so the image cannot go to the wrong board.
+#[cfg(target_os = "linux")]
 fn waiting_bootloader() -> Option<String> {
     // What the boot ROMs of the RP2040 and the RP2350 call their drive.
     const DRIVES: [&str; 2] = ["/dev/disk/by-label/RPI-RP2", "/dev/disk/by-label/RP2350"];
@@ -483,16 +532,107 @@ fn waiting_bootloader() -> Option<String> {
     usb_disks().into_iter().find(|(_, disk)| *disk == drive).map(|(port, _)| port)
 }
 
-fn flash(device: Option<&str>, image: &str) -> Result<()> {
+/// The contents of a .uf2 file, checked to be one.
+fn read_image(image: &str) -> Result<Vec<u8>> {
     let image = fs::read(image).map_err(|e| format!("{image}: {e}"))?;
     if image.len() % 512 != 0 || !image.starts_with(b"UF2\n") {
         return Err("not a UF2 file".into());
     }
+    Ok(image)
+}
+
+/// What every UF2 bootloader puts on its drive, naming the board.
+#[cfg(any(test, not(target_os = "linux")))]
+const UF2_INFO: &str = "INFO_UF2.TXT";
+
+/// The UF2 bootloader drives among these folders: those with [`UF2_INFO`].
+#[cfg(any(test, not(target_os = "linux")))]
+fn uf2_drives_in(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut drives: Vec<PathBuf> = roots.into_iter().filter(|root| root.join(UF2_INFO).is_file()).collect();
+    drives.sort();
+    drives
+}
+
+/// The UF2 bootloader drives the system has mounted.
+#[cfg(target_os = "macos")]
+fn uf2_drives() -> Vec<PathBuf> {
+    uf2_drives_in(fs::read_dir("/Volumes").into_iter().flatten().flatten().map(|entry| entry.path()))
+}
+
+/// The UF2 bootloader drives the system has mounted. A, B and C are not
+/// the drive letters of a new USB drive.
+#[cfg(windows)]
+fn uf2_drives() -> Vec<PathBuf> {
+    uf2_drives_in((b'D'..=b'Z').map(|letter| PathBuf::from(format!("{}:\\", letter as char))))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn uf2_drives() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The one drive in `now` that is not in `before`, once one appears. Two
+/// at once could be anyone's: the image must not go to the wrong board.
+#[cfg(any(test, not(target_os = "linux")))]
+fn new_drive(before: &[PathBuf], now: Vec<PathBuf>) -> Result<Option<PathBuf>> {
+    let mut new = now.into_iter().filter(|drive| !before.contains(drive));
+    match (new.next(), new.next()) {
+        (None, _) => Ok(None),
+        (Some(drive), None) => Ok(Some(drive)),
+        _ => Err("more than one bootloader drive appeared; flash one board at a time".into()),
+    }
+}
+
+/// Put the image on the bootloader's drive as a file. The drive is the one
+/// that appears after the keyboard restarts into its bootloader.
+#[cfg(not(target_os = "linux"))]
+fn flash(device: Option<&str>, image: &str) -> Result<()> {
+    let image = read_image(image)?;
+    let before = uf2_drives();
+    // The chip id of the board being flashed, to know it when it is back.
+    let (drive, id) = match before.as_slice() {
+        // A board that waits in its bootloader with no firmware to ask: a
+        // new one, or one whose BOOTSEL was held. Only when it is the one.
+        [drive] if device.is_none() && keyboards().is_empty() => (drive.clone(), None),
+        _ => {
+            let keyboard = select(device)?;
+            let mut opened = Keyboard::open(&keyboard.device)?;
+            let id = chip_id(&opened.info()?);
+            opened.ok(Request::Reboot { bootloader: true })?;
+            drop(opened);
+            let drive = wait_for("the bootloader drive", || new_drive(&before, uf2_drives()).transpose())??;
+            (drive, Some(id))
+        }
+    };
+    println!("copying to {}", drive.display());
+    // The board restarts as soon as the last block arrives, and its drive
+    // goes with it: an error then is no failure.
+    if let Err(error) = fs::write(drive.join("jmk.uf2"), &image) {
+        if drive.join(UF2_INFO).is_file() {
+            return Err(format!("write failed: {error}"));
+        }
+    }
+    wait_for("the keyboard", || {
+        let keyboard = keyboards()
+            .into_iter()
+            .find(|keyboard| id.as_ref().is_none_or(|id| keyboard.serial.as_ref() == Some(id)))?;
+        Keyboard::open(&keyboard.device).ok()
+    })?;
+    println!("flashed");
+    Ok(())
+}
+
+/// Write the image straight onto the bootloader's disk, which is found by
+/// the USB port the keyboard was on.
+#[cfg(target_os = "linux")]
+fn flash(device: Option<&str>, image: &str) -> Result<()> {
+    let image = read_image(image)?;
     let port = match waiting_bootloader() {
         Some(port) if device.is_none() && keyboards().is_empty() => port,
         _ => {
-            let Found { port, hidraw } = select(device)?;
-            Keyboard::open(&hidraw)?.ok(Request::Reboot { bootloader: true })?;
+            let keyboard = select(device)?;
+            let port = keyboard.port.ok_or("cannot tell which USB port the keyboard is on")?;
+            Keyboard::open(&keyboard.device)?.ok(Request::Reboot { bootloader: true })?;
             port
         }
     };
@@ -513,8 +653,8 @@ fn flash(device: Option<&str>, image: &str) -> Result<()> {
     let _ = file.sync_all();
     drop(file);
     wait_for("the keyboard", || {
-        let keyboard = keyboards().into_iter().find(|keyboard| keyboard.port == port)?;
-        OpenOptions::new().read(true).write(true).open(keyboard.hidraw).ok()
+        let keyboard = keyboards().into_iter().find(|keyboard| keyboard.port.as_ref() == Some(&port))?;
+        Keyboard::open(&keyboard.device).ok()
     })?;
     println!("flashed");
     Ok(())
@@ -537,7 +677,41 @@ fn wait_for<T>(what: &str, mut attempt: impl FnMut() -> Option<T>) -> Result<T> 
 mod tests {
     use super::*;
 
+    /// A folder of its own for one test, empty.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jmk-cli-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
+    fn a_uf2_drive_is_a_folder_with_its_info_file() {
+        let root = scratch("drives");
+        for (name, info) in [("RPI-RP2", true), ("USB-STICK", false), ("RP2350", true)] {
+            let drive = root.join(name);
+            fs::create_dir(&drive).unwrap();
+            if info {
+                fs::write(drive.join(UF2_INFO), "Board-ID: RPI-RP2\n").unwrap();
+            }
+        }
+        let found = uf2_drives_in(fs::read_dir(&root).unwrap().flatten().map(|entry| entry.path()));
+        assert_eq!(found, [root.join("RP2350"), root.join("RPI-RP2")]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_drive_to_flash_is_the_one_that_appeared() {
+        let (old, new, other) = (PathBuf::from("E:\\"), PathBuf::from("F:\\"), PathBuf::from("G:\\"));
+        let before = [old.clone()];
+        assert_eq!(new_drive(&before, vec![old.clone()]), Ok(None));
+        assert_eq!(new_drive(&before, vec![old.clone(), new.clone()]), Ok(Some(new.clone())));
+        // Two new ones could be anyone's.
+        assert!(new_drive(&before, vec![old, new, other]).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn the_port_is_the_usb_device_of_the_interface() {
         let hidraw = "/sys/devices/pci0000:00/0000:00:02.1/0000:10:00.0/usb1/1-5/1-5.2/1-5.2:1.2/0003:1209:0001.036B/hidraw/hidraw58";
         assert_eq!(usb_port(Path::new(hidraw)).as_deref(), Some("1-5.2"));
@@ -546,6 +720,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_device_not_on_usb_has_no_port() {
         assert_eq!(usb_port(Path::new("/sys/devices/pci0000:00/0000:00:01.2/0000:01:00.0/nvme/nvme0/nvme0n1")), None);
     }

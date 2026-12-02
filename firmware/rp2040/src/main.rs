@@ -114,7 +114,7 @@ async fn main(_spawner: Spawner) {
             sleep: None,
         },
     );
-    let usb = Usb::new(Driver::new(p.USB, Irqs));
+    let usb = Usb::new(Driver::new(p.USB, Irqs), uid);
     let cable = link::run(&wiring, &link_queues, p.PIO1);
     let lights = lights::run(p.PIO0, p.DMA_CH0, &wiring);
     let trackball = jmk_embassy::pmw33xx::run(&wiring, sensor::Bus::new);

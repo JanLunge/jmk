@@ -12,5 +12,7 @@ name = "jmk"
 path = "src/main.rs"
 
 [dependencies]
+async-hid = "0.5"
+futures-lite = "2"
 jmk-core = { path = "../../crates/jmk-core" }
 jmk-proto = { path = "../../crates/jmk-proto" }
