@@ -91,6 +91,18 @@ export const BOARDS: Board[] = [
     internal: [{ pin: 17, use: 'on-board LED' }],
   },
   {
+    id: 'rp2040-zero',
+    name: 'RP2040 controller, tiny',
+    alsoKnownAs: '23 pads, like the Waveshare RP2040-Zero and its copies',
+    mcu: 'Rp2040',
+    width: 7,
+    unverified: true,
+    left: [pwr('5V'), gnd, pwr('3V3'), gp(29), gp(28), gp(27), gp(26), gp(15), gp(14)],
+    right: [gp(0), gp(1), gp(2), gp(3), gp(4), gp(5), gp(6), gp(7), gp(8)],
+    bottom: [gp(13), gp(12), gp(11), gp(10), gp(9)],
+    internal: [{ pin: 16, use: 'on-board RGB LED' }],
+  },
+  {
     id: 'nice-nano',
     name: 'nice!nano v2',
     alsoKnownAs: 'most Pro Micro style nRF52840 boards',
@@ -126,23 +138,19 @@ export function genericBoard(mcu: Mcu, usablePins: number): Board {
 }
 
 /**
- * Every RP2040 board reports the same thing, so which of the two usual
- * shapes this one has cannot be read from it. It shows in use: each shape
- * brings out pins the other does not. Returns the board's id once a pin in
- * use settles it.
+ * Every RP2040 board reports the same thing, so which shape this one has
+ * cannot be read from it. It shows in use: each shape brings out pins the
+ * others do not. Returns the board's id once only one shape has every pin in
+ * use, and nothing while more than one could still be it.
  */
 export function shapeFromPins(used: Pin[]): string | undefined {
-  const only = (id: string, otherId: string) => {
-    const [mine, theirs] = [id, otherId].map((each) => {
-      const board = BOARDS.find((candidate) => candidate.id === each)!
-      const internal = new Set(board.internal.map((i) => i.pin))
-      return new Set(boardPads(board).flatMap((pad) => (pad.pin !== undefined && !internal.has(pad.pin) ? [pad.pin] : [])))
-    })
-    return used.some((pin) => mine.has(pin) && !theirs.has(pin))
+  const fits = (board: Board) => {
+    const internal = new Set(board.internal.map((i) => i.pin))
+    const pins = new Set(boardPads(board).flatMap((pad) => (pad.pin !== undefined && !internal.has(pad.pin) ? [pad.pin] : [])))
+    return used.every((pin) => pins.has(pin))
   }
-  if (only('pico', 'promicro-rp2040')) return 'pico'
-  if (only('promicro-rp2040', 'pico')) return 'promicro-rp2040'
-  return undefined
+  const candidates = boardsFor('Rp2040').filter(fits)
+  return candidates.length === 1 ? candidates[0].id : undefined
 }
 
 /**

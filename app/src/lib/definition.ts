@@ -1,6 +1,7 @@
 // A keyboard written down as a file: what "Save as file" produces. Applying one to a keyboard configures it completely.
 
-import type { Action, Combo, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, PointingConfig } from './protocol'
+import { fromPointing } from './pointers'
+import type { Action, Combo, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, Pointer, PointingConfig } from './protocol'
 
 export const DEFINITION_SCHEMA = 1
 
@@ -24,9 +25,10 @@ export interface Definition {
   mcu: Mcu
   /**
    * One entry for a keyboard in one piece; central half first for a split.
-   * `pointing` is that half's trackball, if it has one.
+   * `pointers` are that half's trackballs and trackpads. Files from before
+   * them have `pointing` instead: one trackball (see `pointersOf`).
    */
-  halves: { hardware: HardwareConfig; pointing?: PointingConfig }[]
+  halves: Half[]
   /** One shape per key position, across both halves. */
   layout: KeyGeometry[]
   keymap: Keymap
@@ -35,6 +37,15 @@ export interface Definition {
   /** RGB lights, if the keyboard has them. */
   lighting?: LightingConfig
 }
+
+export interface Half {
+  hardware: HardwareConfig
+  pointers?: Pointer[]
+  pointing?: PointingConfig
+}
+
+/** A half's trackballs and trackpads, from a file of either age. */
+export const pointersOf = (half?: Half): Pointer[] => half?.pointers ?? (half?.pointing ? fromPointing(half.pointing) : [])
 
 export function parseDefinition(text: string): Definition {
   let data: unknown

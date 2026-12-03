@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // RGB lights: where the chain is wired, where each light sits, what it shows.
 import { computed, ref } from 'vue'
+import HalfSwitch from '../components/HalfSwitch.vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import { useIndicators } from '../composables/useIndicators'
 import { useLightPlacing } from '../composables/useLightPlacing'
-import { partPins, wiringParts } from '../lib/definition'
-import { attempt, toast } from '../lib/app'
+import { attempt, toast, type HalfChoice } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { legend } from '../lib/keycodes'
 import { percent } from '../lib/indicators'
@@ -13,11 +13,11 @@ import { bounds } from '../lib/layout'
 import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
 import type { Effect, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
 import { LIMITS, PLAIN_LIGHT, UNDERGLOW } from '../lib/protocol'
-import { linkPins, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
+import { pinsInUse, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
 
 // `session` is the half whose lights are shown. For a split with both halves
 // open, `halves` offers the choice and `main` is the half this editor is for.
-const props = defineProps<{ session: Session; main?: Session; halves?: { id: string; side: string }[] }>()
+const props = defineProps<{ session: Session; main?: Session; halves?: HalfChoice[] }>()
 const emit = defineEmits<{ half: [id: string] }>()
 /** What the lights show is the same on both halves: it is written to both, so neither overrules the other at the next save. */
 const sharing = computed(() => (props.main && props.main !== props.session ? [props.session, props.main] : [props.session]))
@@ -47,14 +47,9 @@ const board = computed(() => findBoard(props.session.meta.controller, props.sess
 const half = computed(() => role(props.session) !== 'single' && sharesLights(props.session))
 
 // --- The chain ---------------------------------------------------------------
-/** Pins nothing else uses. */
+/** Pins nothing else uses, and the chain's own. */
 const freePins = computed(() => {
-  const { reserved_pins, encoders } = props.session.hardware
-  const taken = new Set<Pin>([...reserved_pins, ...encoders.flatMap((e) => [e.a, e.b]), ...wiringParts(props.session.hardware).flatMap(partPins)])
-  const link = linkPins(props.session.hardware)
-  if (link) [link.tx, link.rx].forEach((pin) => taken.add(pin))
-  if (indicators.value.pin !== null) taken.add(indicators.value.pin)
-  if (props.session.lightPower !== null) taken.add(props.session.lightPower)
+  const taken = pinsInUse(props.session, [props.session.lighting.pin])
   return wirablePins(board.value, props.session.info.usable_pins).filter((pin) => !taken.has(pin))
 })
 /** Pins free for the switch of the chain's power: not the data pin. */
@@ -284,11 +279,7 @@ const chainSummary = computed(() => {
     </div>
 
     <aside class="side card col scroll">
-      <div v-if="halves?.length" class="modes row" data-test="light-halves" title="Each half has its own lights. The half without a USB cable is set up through the cable between them.">
-        <button v-for="each in halves" :key="each.id" class="mode" :class="{ on: each.id === session.id }" :data-test="'light-half-' + each.side" @click="emit('half', each.id)">
-          {{ each.side === 'left' ? 'Left half' : 'Right half' }}
-        </button>
-      </div>
+      <HalfSwitch v-if="halves?.length" :halves="halves" :current="session.id" test="light-half" @pick="emit('half', $event)" />
       <div v-if="!canLight(session)" class="note warn" data-test="light-old">
         This keyboard's firmware is from before JMK could run lights. Update it under Hardware first.
       </div>

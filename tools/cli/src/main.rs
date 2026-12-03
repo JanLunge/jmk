@@ -54,6 +54,9 @@ use jmk_proto::{
     Info,
     MatrixConfig,
     Pin,
+    Pointer,
+    PointerStatus,
+    PointerWiring,
     Request,
     Response,
 };
@@ -73,6 +76,10 @@ usage: jmk [--device <chip id>] <command>
   watch [seconds]               report key positions as they change (default 10 s)
   log [seconds]                 the firmware's log, kept messages first (until Ctrl-C)
   find-sensors                  I2C devices, such as touchpads, on pins not in use or reserved
+  pointers                      trackballs and trackpads, and whether each answers
+  add-trackpad <sda> <scl> [scroll]
+                                add a Cirque trackpad; with scroll it turns the wheel
+  remove-pointer <number>       take out a trackball or trackpad, by its number in pointers
   save                          write the configuration to flash
   factory-reset                 erase the saved configuration
   reboot                        restart the firmware
@@ -210,6 +217,48 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             }
             Ok(())
         }
+        ["pointers"] => {
+            let list = open()?.pointers()?;
+            if list.is_empty() {
+                println!("no trackball or trackpad");
+            }
+            for (number, PointerStatus { pointer, found }) in list.iter().enumerate() {
+                let what = match pointer.wiring {
+                    PointerWiring::Pmw33xx(pins) => format!(
+                        "trackball  SCK {}, MOSI {}, MISO {}, CS {}, {} cpi",
+                        pins.sck, pins.mosi, pins.miso, pins.cs, pointer.cpi
+                    ),
+                    PointerWiring::Cirque { sda, scl } => format!("trackpad   SDA {sda}, SCL {scl}"),
+                };
+                let role = if pointer.scroll { "scrolls" } else { "points" };
+                let found = if *found { "answers" } else { "does not answer" };
+                println!("{number}: {what}; {role}, {found}");
+            }
+            Ok(())
+        }
+        ["add-trackpad", sda, scl, rest @ ..] => {
+            let scroll = match rest {
+                [] => false,
+                ["scroll"] => true,
+                _ => return Err(USAGE.into()),
+            };
+            let pin = |text: &str| text.parse::<Pin>().map_err(|_| format!("bad pin {text}"));
+            let pad = Pointer { scroll, ..Pointer::new(PointerWiring::Cirque { sda: pin(sda)?, scl: pin(scl)? }) };
+            let mut keyboard = open()?;
+            let mut pointers = keyboard.pointer_list()?;
+            pointers.push(pad).map_err(|_| "the keyboard holds no more trackballs and trackpads")?;
+            keyboard.ok(Request::SetPointers(pointers))
+        }
+        ["remove-pointer", number] => {
+            let number: usize = number.parse().map_err(|_| format!("bad number {number}"))?;
+            let mut keyboard = open()?;
+            let mut pointers = keyboard.pointer_list()?;
+            if number >= pointers.len() {
+                return Err(format!("there is no pointer {number}; see `jmk pointers`"));
+            }
+            pointers.remove(number);
+            keyboard.ok(Request::SetPointers(pointers))
+        }
         ["save"] => open()?.ok(Request::Save),
         ["factory-reset"] => open()?.ok(Request::FactoryReset),
         ["reboot"] => open()?.ok(Request::Reboot { bootloader: false }),
@@ -223,8 +272,14 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
 /// and other parts often found on keyboards.
 fn known_device(address: u8) -> Option<&'static str> {
     match address {
+        0x0A | 0x0B => Some("Pimoroni trackball, not supported yet"),
+        0x20..=0x27 => Some("pin expander (MCP23017, MCP23018, PCA9555, PCF8574), not supported yet"),
         0x2A => Some("Cirque Pinnacle trackpad"),
+        0x36 => Some("MAX17048 battery gauge, not supported yet"),
         0x3C | 0x3D => Some("OLED display (SSD1306 / SH1106), not supported yet"),
+        0x38..=0x3F => Some("PCF8574A pin expander, not supported yet"),
+        0x50..=0x57 => Some("EEPROM, not supported yet"),
+        0x5A => Some("DRV2605L haptic driver, not supported yet"),
         0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65), not supported yet"),
         _ => None,
     }
@@ -329,6 +384,19 @@ impl Keyboard {
             Response::Hardware(hardware) => Ok(hardware),
             _ => unexpected(),
         }
+    }
+
+    fn pointers(&mut self) -> Result<jmk_proto::Vec<PointerStatus, { jmk_proto::MAX_POINTERS }>> {
+        match self.request(Request::GetPointers)? {
+            Response::Pointers(list) => Ok(list),
+            Response::Error(error) => Err(format!("the keyboard refused: {error:?} (firmware from before trackpads?)")),
+            _ => unexpected(),
+        }
+    }
+
+    /// The pointing devices as `SetPointers` takes them.
+    fn pointer_list(&mut self) -> Result<jmk_proto::Vec<Pointer, { jmk_proto::MAX_POINTERS }>> {
+        Ok(self.pointers()?.iter().map(|status| status.pointer).collect())
     }
 
     fn set_matrix(&mut self, matrix: MatrixConfig) -> Result<()> {

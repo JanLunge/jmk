@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import type { Board, Pad } from '../lib/boards'
 import type { Pin } from '../lib/protocol'
 
-export type PinRole = 'row' | 'col' | 'direct' | 'encoder' | 'link' | 'reserved' | 'candidate'
+export type PinRole = 'row' | 'col' | 'direct' | 'encoder' | 'link' | 'reserved' | 'pointer' | 'candidate'
 
 const props = defineProps<{
   board: Board
@@ -134,10 +134,11 @@ text {
   transition: fill 0.2s;
 }
 
+/* A free pad is a bare ring, so it cannot be taken for one in use: those are solid. */
 .hole {
-  fill: #d4a017;
-  stroke: #8a6a10;
-  stroke-width: 1.5;
+  fill: transparent;
+  stroke: #d4a017;
+  stroke-width: 2;
   transition:
     fill 0.2s,
     stroke 0.2s;
@@ -205,12 +206,18 @@ text {
   stroke: var(--danger);
 }
 
+.role-pointer .hole {
+  fill: #3cc8b4;
+  stroke: #3cc8b4;
+}
+
 .role-row text,
 .role-col text,
 .role-direct text,
 .role-encoder text,
 .role-link text,
-.role-reserved text {
+.role-reserved text,
+.role-pointer text {
   fill: var(--text);
 }
 

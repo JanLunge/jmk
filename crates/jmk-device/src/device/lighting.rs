@@ -30,7 +30,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &self.config.lighting,
             board,
-            self.config.pointing.sensor,
+            &self.config.pointers,
             &self.pins,
         )?;
         if let Some(old) = self.config.light_power.filter(|old| Some(*old) != pin) {
@@ -48,7 +48,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
-            self.config.pointing.sensor,
+            &self.config.pointers,
             &self.pins,
         )?;
         self.config.lighting = lighting;
@@ -70,7 +70,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &self.config.lighting,
             board_pins(&indicators, &self.config.power, self.config.light_power),
-            self.config.pointing.sensor,
+            &self.config.pointers,
             &self.pins,
         )?;
         self.release_plain_light();

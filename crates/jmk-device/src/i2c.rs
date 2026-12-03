@@ -1,12 +1,14 @@
 //! Finding I2C devices, such as touchpads, without knowing their pins.
 //!
 //! I2C has no "who is there?": a device speaks only when it hears its own
-//! address, so every address is asked in turn. But all buses can be asked
-//! at once. Every pin that could carry a data line (SDA) is driven as one,
-//! every pin that could carry a clock (SCL) as one, and at the acknowledge
-//! each data pin is read on its own: a device on any data pin and any clock
-//! pin sees an ordinary transfer, and the data pin that is pulled low says
-//! where it sits. Its clock pin is then found by asking again with only
+//! address, so each address of a part found on keyboards is asked in turn
+//! (asking all of them would take three times as long, for parts nobody
+//! puts on a keyboard).
+//! But all buses can be asked at once. Every pin that could carry a data
+//! line (SDA) is driven as one, every pin that could carry a clock (SCL) as
+//! one, and at the acknowledge each data pin is read on its own: a device on
+//! any data pin and any clock pin sees an ordinary transfer, and the data
+//! pin that is pulled low says where it sits. Its clock pin is then found by asking again with only
 //! half of the clock pins, and halving that until one is left.
 //!
 //! Done by hand, so it needs no I2C hardware: like everything else here it
@@ -14,8 +16,8 @@
 //! a line that is let go. Each half of a clock period is one
 //! [`Pins::settle`], the time a released line needs to rise against the
 //! weak pull-up. That makes the clock a few tens of kilohertz, which every
-//! device accepts (I2C has no lowest speed), and one address about 1 ms on
-//! an RP2040: all of them in about a tenth of a second.
+//! device accepts (I2C has no lowest speed), and one address about 2.5 ms
+//! on an RP2040, a few more for each device found.
 
 use jmk_proto::{
     FoundSensor,
@@ -29,8 +31,18 @@ use crate::pins::{
     Pull,
 };
 
-/// The addresses outside this range are reserved by the I2C specification.
-const ADDRESSES: core::ops::RangeInclusive<u8> = 0x08..=0x77;
+/// The addresses of parts found on keyboards. Some parts share one, so an
+/// answer says where to look, not for certain what it is.
+const ADDRESSES: [core::ops::RangeInclusive<u8>; 8] = [
+    0x0A..=0x0B, // Pimoroni trackball
+    0x20..=0x27, // pin expanders (MCP23017, MCP23018, PCA9555, PCF8574)
+    0x2A..=0x2A, // Cirque Pinnacle trackpad
+    0x36..=0x36, // MAX17048 battery gauge
+    0x38..=0x3F, // OLED displays (0x3C, 0x3D), PCF8574A pin expanders
+    0x50..=0x57, // EEPROMs
+    0x5A..=0x5A, // DRV2605L haptic driver
+    0x74..=0x74, // Azoteq IQS5xx trackpad, or an IS31FL3731 LED driver
+];
 /// How long a device may hold the clock low (clock stretching) before its
 /// pin is given up.
 const STRETCH_LIMIT_US: u16 = 1000;
@@ -49,7 +61,7 @@ pub(crate) fn find(pins: &mut impl Pins, free: u64, (sda, scl): (u64, u64)) -> V
     let idle = each(free).filter(|pin| pins.read(*pin)).fold(0, |idle, pin| idle | 1 << pin);
     let mut bus = Buses { pins: &mut *pins, sda: idle & sda, scl: idle & scl & !sda };
     let mut found = Vec::new();
-    'addresses: for address in ADDRESSES {
+    'addresses: for address in ADDRESSES.into_iter().flatten() {
         for data in each(bus.ask(address, bus.sda, bus.scl)) {
             let Some(clock) = bus.clock_of(address, data) else { continue };
             if found.push(FoundSensor { address, sda: data, scl: clock }).is_err() {
@@ -410,11 +422,18 @@ mod tests {
 
     #[test]
     fn finds_every_device_on_every_bus() {
-        let chips = [Chip::new(0x2A, 4, 7), Chip::new(0x74, 4, 7), Chip::new(0x2A, 10, 1), Chip::new(0x3C, 0, 11)];
+        let chips = [Chip::new(0x2A, 4, 7), Chip::new(0x74, 4, 7), Chip::new(0x2A, 10, 1), Chip::new(0x74, 0, 11)];
         let mut bench = Bench::new(chips);
         let mut all = find(&mut bench, ALL, RULE).to_vec();
         all.sort_by_key(|f| (f.address, f.sda));
-        assert_eq!(all, [found(0x2A, 4, 7), found(0x2A, 10, 1), found(0x3C, 0, 11), found(0x74, 4, 7)]);
+        assert_eq!(all, [found(0x2A, 4, 7), found(0x2A, 10, 1), found(0x74, 0, 11), found(0x74, 4, 7)]);
+    }
+
+    #[test]
+    fn a_device_not_found_on_keyboards_is_not_asked() {
+        // A motion sensor (MPU-6050).
+        let mut bench = Bench::new([Chip::new(0x68, 4, 7)]);
+        assert!(find(&mut bench, ALL, RULE).is_empty());
     }
 
     #[test]
@@ -439,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_clock_held_low_hides_only_its_own_bus() {
-        let mut held = Chip::new(0x50, 2, 3);
+        let mut held = Chip::new(0x74, 2, 3);
         held.holds_clock = true;
         let mut bench = Bench::new([held, Chip::new(0x2A, 4, 7)]);
         assert_eq!(find(&mut bench, ALL, RULE), [found(0x2A, 4, 7)]);
@@ -448,7 +467,7 @@ mod tests {
     #[test]
     fn a_device_that_starts_stretching_the_clock_is_given_up() {
         // Its clock only goes low once the search has begun.
-        let mut bench = Bench::new([Chip::new(0x2A, 4, 7), Chip::new(0x10, 2, 9)]);
+        let mut bench = Bench::new([Chip::new(0x2A, 4, 7), Chip::new(0x74, 2, 9)]);
         let mut seen = 0;
         let found_all = {
             struct Stretching<'a>(&'a mut Bench, &'a mut usize);

@@ -16,15 +16,15 @@ use jmk_proto::{
     LightingConfig,
     Mcu,
     Pin,
-    PointingConfig,
+    Pointer,
     PowerConfig,
     Request,
     Response,
-    SensorModel,
     SplitConfig,
     SplitSync,
     MAX_CONTACTS,
     MAX_KEYS,
+    MAX_POINTERS,
 };
 use wiring::{
     board_pins,
@@ -155,11 +155,11 @@ pub struct Device<'a, P, F> {
     peer_watch: bool,
     /// Since when the other half is not heard.
     peer_lost: Option<Millis>,
-    /// Trackball movement the port reported since the last pass, as the
-    /// sensor counts it.
-    motion: (i32, i32),
-    /// The sensor the port found on the configured pins.
-    sensor: Option<SensorModel>,
+    /// Movement the port reported since the last pass, as each pointing
+    /// device counts it, by its place in `config.pointers`.
+    motion: [(i32, i32); MAX_POINTERS],
+    /// Which pointing devices answer, by their place in `config.pointers`.
+    found: [bool; MAX_POINTERS],
     /// The balls swap roles; see [`PointingKey::SwapRoles`].
     swapped: bool,
     /// Scrolling keeps to one axis; see [`PointingKey::AxisLock`].
@@ -189,7 +189,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             &config.more_wiring,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
-            config.pointing.sensor,
+            &config.pointers,
             &pins,
         )
         .is_err()
@@ -235,8 +235,8 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer: Peer::new(),
             peer_watch: false,
             peer_lost: None,
-            motion: (0, 0),
-            sensor: None,
+            motion: [(0, 0); MAX_POINTERS],
+            found: [false; MAX_POINTERS],
             swapped: false,
             axis_lock: true,
             speed: crate::cursor::NORMAL_SPEED,
@@ -293,15 +293,23 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         &self.config.lighting
     }
 
-    /// The trackball in force, for the port to drive the sensor.
-    pub fn pointing(&self) -> &PointingConfig {
-        &self.config.pointing
+    /// The pointing devices in force, for the port to drive.
+    pub fn pointers(&self) -> &[Pointer] {
+        &self.config.pointers
     }
 
-    /// Movement the trackball's sensor reported, in its own counts and axes.
-    pub fn add_motion(&mut self, x: i32, y: i32) {
-        self.motion.0 = self.motion.0.saturating_add(x);
-        self.motion.1 = self.motion.1.saturating_add(y);
+    /// Movement the pointing device at `index` of [`Device::pointers`]
+    /// reported, in its own counts and axes.
+    pub fn add_motion(&mut self, index: usize, x: i32, y: i32) {
+        if let Some(sum) = self.motion.get_mut(index) {
+            *sum = (sum.0.saturating_add(x), sum.1.saturating_add(y));
+        }
+    }
+
+    /// The mouse buttons the sensor holds now, such as a trackpad's tap.
+    /// They are added to those of the mouse keys, on whichever half types.
+    pub fn set_sensor_buttons(&mut self, buttons: u8) {
+        self.split.set_buttons(buttons);
     }
 
     /// Whether the computer reads the wheel and the horizontal wheel in
@@ -310,9 +318,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.cursor.set_fine(fine);
     }
 
-    /// The sensor the port found on the configured pins, if any.
-    pub fn set_sensor(&mut self, found: Option<SensorModel>) {
-        self.sensor = found;
+    /// Which pointing devices answer, by their place in [`Device::pointers`].
+    pub fn set_found(&mut self, found: [bool; MAX_POINTERS]) {
+        self.found = found;
     }
 
     /// Tell the device whether a computer is listening to it, e.g. whether
@@ -366,20 +374,22 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             scroll_sent,
             ..
         } = self;
-        // This board's trackball, with its axes as the user sees them.
-        let ball = {
-            let (x, y) = core::mem::take(&mut self.motion);
-            let pointing = &config.pointing;
-            let (x, y) = if pointing.swap_xy { (y, x) } else { (x, y) };
-            let x = if pointing.invert_x { -x } else { x };
-            let y = if pointing.invert_y { -y } else { y };
-            Motion {
-                x: x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                y: y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                scroll: pointing.scroll,
-                counts: pointing.scroll_counts,
+        // This board's pointing devices, with their axes as the user sees them.
+        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = Vec::new();
+        for (pointer, motion) in config.pointers.iter().zip(core::mem::take(&mut self.motion)) {
+            let (x, y) = if pointer.swap_xy { (motion.1, motion.0) } else { motion };
+            let x = if pointer.invert_x { -x } else { x };
+            let y = if pointer.invert_y { -y } else { y };
+            if (x, y) != (0, 0) {
+                let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                let _ = motions.push(Motion {
+                    x: clamp(x),
+                    y: clamp(y),
+                    scroll: pointer.scroll,
+                    counts: pointer.scroll_counts,
+                });
             }
-        };
+        }
         let (stored_digest, force) = (self.stored_digest, self.force);
         let (host, uid) = (self.host, self.board.uid);
         // What the indicator lights go by; on the half that does not type,
@@ -432,10 +442,6 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 };
                 let is_half = hardware.split != SplitConfig::None;
                 let mut post = Post::default();
-                let mut balls: Vec<Motion, 9> = Vec::new();
-                if (ball.x, ball.y) != (0, 0) {
-                    let _ = balls.push(ball);
-                }
                 for change in changes {
                     match change {
                         Change::Key { pos, pressed } => {
@@ -476,7 +482,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                             key(theirs + pos as usize, false, false);
                         }
                         Remote::Motion(motion) => {
-                            let _ = balls.push(motion);
+                            let _ = motions.push(motion);
                         }
                     });
                     pins.other_battery(split.peer_battery(now));
@@ -513,7 +519,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 if now_pressed(PointingKey::Slower) {
                     *speed = speed.saturating_sub(1);
                 }
-                for motion in balls {
+                for motion in motions {
                     if *leading {
                         let to_host = if host_scrolls { Some(&mut *scrolled) } else { None };
                         move_cursor(cursor, motion, keys, *swapped, crate::cursor::SPEEDS[*speed], to_host);
@@ -522,6 +528,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                         split.add_motion(motion.x as i32, motion.y as i32, motion.scroll, motion.counts);
                     }
                 }
+                // Sensor buttons, like movement, count on the typing half:
+                // its own and those the other half sent.
+                let sensor_buttons = if *leading { split.buttons() | split.peer_buttons() } else { 0 };
+                cursor.set_sensor_buttons(sensor_buttons);
                 cursor.tick(keys, now, out);
                 if *scrolled != (0, 0) && now - *scroll_sent >= SCROLL_EVENT_MS {
                     let x = scrolled.0.clamp(i16::MIN as i32, i16::MAX as i32);
@@ -617,8 +627,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 | Request::HoldLow(Some(_))
                 | Request::Reboot { bootloader: true }
                 | Request::Peer(_)
-                | Request::HostScroll(_)
-                | Request::FindSensors,
+                | Request::HostScroll(_),
             ) => Response::Error(Error::Unsupported),
             Ok(request) => self.handle(request, out),
         };

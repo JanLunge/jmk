@@ -29,6 +29,8 @@ use jmk_proto::{
     MatrixConfig,
     Meta,
     Pin,
+    Pointer,
+    PointerWiring,
     PointingConfig,
     PowerConfig,
     Request,
@@ -1983,12 +1985,24 @@ fn an_answer_that_never_comes_ends_in_an_error() {
 // --- Trackballs ----------------------------------------------------------------
 
 /// A trackball on four free pins, pointing at 800 CPI.
-fn ball(scroll: bool) -> PointingConfig {
-    PointingConfig {
-        sensor: Some(SensorWiring { sck: 20, mosi: 21, miso: 22, cs: 23 }),
+fn ball(scroll: bool) -> Pointer {
+    Pointer {
         scroll,
         scroll_counts: 10,
-        ..PointingConfig::NONE
+        ..Pointer::new(PointerWiring::Pmw33xx(SensorWiring { sck: 20, mosi: 21, miso: 22, cs: 23 }))
+    }
+}
+
+/// The request that gives a board these pointers.
+fn pointers(list: &[Pointer]) -> Request {
+    Request::SetPointers(list.iter().copied().collect())
+}
+
+/// The pointers a board holds.
+fn pointers_of(rig: &mut Rig) -> Vec<Pointer> {
+    match rig.kb.request(Request::GetPointers) {
+        Response::Pointers(list) => list.iter().map(|status| status.pointer).collect(),
+        other => panic!("expected the pointers, got {other:?}"),
     }
 }
 
@@ -2005,7 +2019,7 @@ fn mouse_total(rig: &mut Rig) -> (i32, i32, i32, i32) {
 #[test]
 fn the_other_halfs_trackball_moves_the_pointer_of_the_typing_half() {
     let (mut left, mut right) = split_pair();
-    right.ok(Request::SetPointing(ball(false)));
+    right.ok(pointers(&[ball(false)]));
     run_both(&mut left, &mut right, 400);
     left.kb.take_host_events();
     right.kb.take_host_events();
@@ -2019,11 +2033,44 @@ fn the_other_halfs_trackball_moves_the_pointer_of_the_typing_half() {
     assert_eq!(mouse_total(&mut right), (0, 0, 0, 0));
 }
 
+/// The mouse buttons in each report the computer got.
+fn mouse_buttons(rig: &mut Rig) -> Vec<u8> {
+    rig.kb
+        .take_host_events()
+        .iter()
+        .filter_map(|event| match event {
+            HostEvent::Mouse { buttons, .. } => Some(*buttons),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_other_halfs_sensor_buttons_click_on_the_typing_half() {
+    let (mut left, mut right) = split_pair();
+    run_both(&mut left, &mut right, 400);
+    left.kb.take_host_events();
+    right.kb.take_host_events();
+    right.kb.set_sensor_buttons(1);
+    run_both(&mut left, &mut right, 5);
+    right.kb.set_sensor_buttons(0);
+    run_both(&mut left, &mut right, 5);
+    assert_eq!(mouse_buttons(&mut left), [1, 0]);
+    assert!(mouse_buttons(&mut right).is_empty(), "nothing is clicked twice");
+
+    // A button held when the cable is pulled is let go.
+    right.kb.set_sensor_buttons(1);
+    run_both(&mut left, &mut right, 5);
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 1000);
+    assert_eq!(mouse_buttons(&mut left), [1, 0]);
+}
+
 #[test]
 fn a_scrolling_ball_turns_the_wheel_and_a_key_swaps_its_role() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
-    rig.ok(Request::SetPointing(ball(true)));
+    rig.ok(pointers(&[ball(true)]));
     let swap = Action::Basic(Basic::Pointing(PointingKey::SwapRoles));
     rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [swap].into_iter().collect() });
     rig.run(10);
@@ -2046,28 +2093,85 @@ fn the_sensor_is_turned_and_its_pins_are_its_own() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     // The Svalboard's sensor sits turned: its axes swap.
-    rig.ok(Request::SetPointing(PointingConfig { swap_xy: true, invert_y: true, ..ball(false) }));
+    rig.ok(pointers(&[Pointer { swap_xy: true, invert_y: true, ..ball(false) }]));
     rig.run(10);
     rig.kb.move_ball(4, 7);
     rig.run(5);
     assert_eq!(mouse_total(&mut rig), (7, -4, 0, 0));
     // A pin the keys use cannot be the sensor's, nor the other way round.
-    let clash = PointingConfig { sensor: Some(SensorWiring { sck: 2, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
-    rig.refused(Request::SetPointing(clash), Error::DuplicatePin(2));
+    let clash =
+        Pointer { wiring: PointerWiring::Pmw33xx(SensorWiring { sck: 2, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
+    rig.refused(pointers(&[clash]), Error::DuplicatePin(2));
     rig.refused(Request::SetHardware(direct(&[2, 3, 20])), Error::DuplicatePin(20));
     // Nonsense settings are refused.
-    rig.refused(Request::SetPointing(PointingConfig { cpi: 0, ..ball(false) }), Error::OutOfRange);
-    match rig.kb.request(Request::GetPointing) {
-        Response::Pointing(status) => assert_eq!(status.config.sensor, ball(false).sensor),
-        other => panic!("expected the trackball, got {other:?}"),
+    rig.refused(pointers(&[Pointer { cpi: 0, ..ball(false) }]), Error::OutOfRange);
+    assert_eq!(pointers_of(&mut rig), [Pointer { swap_xy: true, invert_y: true, ..ball(false) }]);
+}
+
+#[test]
+fn the_requests_for_one_trackball_are_retired() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.refused(Request::GetPointing, Error::Unsupported);
+    rig.refused(Request::SetPointing(PointingConfig::NONE), Error::Unsupported);
+}
+
+/// A Cirque trackpad on pins 14 and 15, turning the wheel or not.
+fn pad(scroll: bool) -> Pointer {
+    Pointer { scroll, scroll_counts: 10, ..Pointer::new(PointerWiring::Cirque { sda: 14, scl: 15 }) }
+}
+
+#[test]
+fn a_trackpad_scrolls_while_the_trackball_beside_it_points() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[ball(false), pad(true)]));
+    rig.run(10);
+    rig.kb.move_pointer(0, 5, 0);
+    rig.kb.move_pointer(1, 0, -25);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (5, 0, 2, 0));
+}
+
+#[test]
+fn a_trackpads_pins_are_its_own() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    // Two Cirques on one bus would answer at the same address.
+    rig.refused(Request::SetPointers([pad(false), pad(true)].into_iter().collect()), Error::DuplicatePin(14));
+    rig.ok(Request::SetPointers([pad(false)].into_iter().collect()));
+    // Two buses that share only one line are wired wrong.
+    let other = Pointer::new(PointerWiring::Cirque { sda: 14, scl: 17 });
+    rig.refused(Request::SetPointers([pad(false), other].into_iter().collect()), Error::DuplicatePin(14));
+    // The keys cannot take a trackpad's pins, nor the other way round.
+    rig.refused(Request::SetHardware(direct(&[2, 3, 15])), Error::DuplicatePin(15));
+    let clash = Pointer::new(PointerWiring::Cirque { sda: 2, scl: 15 });
+    rig.refused(Request::SetPointers([clash].into_iter().collect()), Error::DuplicatePin(2));
+    assert_eq!(pointers_of(&mut rig), [pad(false)]);
+}
+
+#[test]
+fn the_other_halfs_trackpad_and_trackball_keep_their_roles_over_the_cable() {
+    let (mut left, mut right) = split_pair();
+    right.ok(pointers(&[ball(false), pad(true)]));
+    run_both(&mut left, &mut right, 400);
+    left.kb.take_host_events();
+    right.kb.take_host_events();
+    for _ in 0..10 {
+        right.kb.move_pointer(0, 3, 0);
+        right.kb.move_pointer(1, 0, -5);
+        run_both(&mut left, &mut right, 1);
     }
+    run_both(&mut left, &mut right, 20);
+    // 30 counts across; 50 counts up at 10 a notch scroll five notches.
+    assert_eq!(mouse_total(&mut left), (30, 0, 5, 0));
+    assert_eq!(mouse_total(&mut right), (0, 0, 0, 0));
 }
 
 // --- The configurator scrolls for the trackball -------------------------------
 
 /// A ball that turns the wheel, one step per 10 counts.
-fn scrolling_ball() -> jmk_proto::PointingConfig {
-    jmk_proto::PointingConfig { scroll: true, scroll_counts: 10, ..Default::default() }
+fn scrolling_ball() -> Request {
+    pointers(&[ball(true)])
 }
 
 /// What the balls scrolled by in `Event::Scroll`s since the last call.
@@ -2082,7 +2186,7 @@ fn scrolled(rig: &mut Rig) -> (i32, i32) {
 fn a_scrolling_ball_turns_the_wheel_until_the_configurator_takes_over() {
     let mut rig = Rig::new(Wiring::direct(&[7]));
     rig.ok(Request::SetHardware(direct(&[7])));
-    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(scrolling_ball());
     // Rolled towards the user: the wheel turns down.
     rig.kb.move_ball(0, 30);
     rig.run(2);
@@ -2116,7 +2220,7 @@ fn a_scrolling_ball_turns_the_wheel_until_the_configurator_takes_over() {
 fn the_wheel_comes_back_when_the_configurator_stops_asking() {
     let mut rig = Rig::new(Wiring::direct(&[7]));
     rig.ok(Request::SetHardware(direct(&[7])));
-    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(scrolling_ball());
     rig.ok(Request::HostScroll(true));
     // Renewed in time it stays on.
     for _ in 0..4 {
@@ -2139,7 +2243,7 @@ fn the_wheel_comes_back_when_the_configurator_stops_asking() {
 fn the_wheel_comes_back_when_usb_goes() {
     let mut rig = Rig::new(Wiring::direct(&[7]));
     rig.ok(Request::SetHardware(direct(&[7])));
-    rig.ok(Request::SetPointing(scrolling_ball()));
+    rig.ok(scrolling_ball());
     rig.ok(Request::HostScroll(true));
     rig.run(5);
     rig.kb.set_usb(false);
@@ -2161,7 +2265,7 @@ fn the_pointer_and_wheel_keys_stay_with_the_keyboard_while_the_configurator_scro
         actions: [Action::Basic(Basic::MouseWheel(Direction::Up))].into_iter().collect(),
     });
     // This ball moves the pointer.
-    rig.ok(Request::SetPointing(jmk_proto::PointingConfig { scroll: false, ..scrolling_ball() }));
+    rig.ok(pointers(&[ball(false)]));
     rig.ok(Request::HostScroll(true));
     rig.kb.move_ball(5, 0);
     rig.run(2);
@@ -2177,7 +2281,7 @@ fn the_pointer_and_wheel_keys_stay_with_the_keyboard_while_the_configurator_scro
 fn the_other_halfs_ball_scrolls_through_the_configurator_too() {
     let (mut left, mut right) = split_pair();
     right.kb.set_usb(false);
-    right.ok(Request::SetPointing(scrolling_ball()));
+    right.ok(scrolling_ball());
     run_both(&mut left, &mut right, 600);
     left.ok(Request::HostScroll(true));
     right.kb.move_ball(-4, 12);

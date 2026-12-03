@@ -264,6 +264,24 @@ export function halvesOf(session: Session): Session[] {
 /** Which half of its keyboard a board is, in the user's words. */
 export const sideOf = (session: Session) => (role(session) === 'second' ? 'right' : 'left')
 
+/** A half of a split as `HalfSwitch.vue` offers it. */
+export interface HalfChoice {
+  id: string
+  side: 'left' | 'right'
+}
+
+/**
+ * The halves of `session`'s keyboard to pick between, left first: both, while
+ * the other half is open in the app too; none for a keyboard in one piece or
+ * while only this half is open.
+ */
+export function halfChoices(session: Session): HalfChoice[] {
+  const partner = partnerOf(session)
+  if (role(session) === 'single' || !partner || partner.closed) return []
+  const choices: HalfChoice[] = [session, partner].map((half) => ({ id: half.id, side: sideOf(half) }))
+  return choices.sort((a, b) => (a.side === b.side ? 0 : a.side === 'left' ? -1 : 1))
+}
+
 /** The two halves hear each other over their cable. */
 export const cabled = (a: Session, b: Session) => a.split.connected && sameUid(a.split.peer_uid, b.info.uid)
 

@@ -3,34 +3,26 @@
 //! The port supplies the four wires as a [`SensorBus`]; this module does
 //! the rest: it wakes the sensor, tells the two models apart by what they
 //! report, sets the sensitivity and reads the movement once a millisecond.
-//! A sensor that does not answer is tried again every second, and a changed
-//! setting starts over on the new pins.
+//! A sensor that does not answer is tried again every second. A changed
+//! setting starts it over on the new pins; see [`crate::pointers`].
 //!
 //! The sensors take a firmware upload ("SROM") at power-up for their best
 //! tracking, but work without it, which is how QMK drives them too. None is
 //! uploaded here.
 
-use core::convert::Infallible;
-
-use embassy_futures::select::{
-    select,
-    Either,
-};
 use embassy_time::{
     Duration,
     Instant,
     Ticker,
     Timer,
 };
-use jmk_proto::{
-    SensorModel,
-    SensorWiring,
-};
+use jmk_proto::SensorModel;
 
-use crate::wiring::{
-    SensorSetting,
-    Wiring,
+use crate::pointers::{
+    BusStuck,
+    PointingDevice,
 };
+use crate::wiring::Report;
 
 /// The four wires to a sensor.
 pub trait SensorBus {
@@ -54,32 +46,29 @@ const POWER_UP_RESET: u8 = 0x3A;
 const INVERSE_PRODUCT_ID: u8 = 0x3F;
 const MOTION_BURST: u8 = 0x50;
 
-/// Run the sensor named by the configuration, forever. `open` claims its
-/// pins; dropping what it returns lets them go again.
-pub async fn run<B: SensorBus>(wiring: &Wiring, mut open: impl FnMut(SensorWiring) -> B) -> ! {
-    let mut setting = wiring.sensor().await;
-    loop {
-        setting = match select(drive(wiring, &mut open, setting), wiring.sensor()).await {
-            Either::First(never) => match never {},
-            Either::Second(setting) => setting,
-        };
+/// A trackball's sensor on its four wires, set to `cpi` counts per inch.
+pub struct Pmw33xx<B> {
+    bus: B,
+    cpi: u16,
+}
+
+impl<B: SensorBus> Pmw33xx<B> {
+    pub fn new(bus: B, cpi: u16) -> Self {
+        Self { bus, cpi }
     }
 }
 
-async fn drive<B: SensorBus>(
-    wiring: &Wiring,
-    open: &mut impl FnMut(SensorWiring) -> B,
-    setting: SensorSetting,
-) -> Infallible {
-    let Some((pins, cpi)) = setting else { match core::future::pending::<Infallible>().await {} };
-    let mut bus = open(pins);
-    loop {
-        let found = start(&mut bus, cpi).await;
-        wiring.set_found(found);
-        if found.is_some() {
-            follow(&mut bus, wiring, cpi).await;
+impl<B: SensorBus> PointingDevice for Pmw33xx<B> {
+    /// Never ends: the sensor's bus is driven pin by pin and cannot get stuck.
+    async fn run(&mut self, report: Report<'_>) -> BusStuck {
+        loop {
+            let found = start(&mut self.bus, self.cpi).await;
+            report.set_found(found.is_some());
+            if found.is_some() {
+                follow(&mut self.bus, report, self.cpi).await;
+            }
+            Timer::after_secs(1).await;
         }
-        Timer::after_secs(1).await;
     }
 }
 
@@ -110,7 +99,7 @@ async fn start(bus: &mut impl SensorBus, cpi: u16) -> Option<SensorModel> {
 
 /// Read the movement once a millisecond and hand it to the main loop.
 /// Returns if the sensor stops answering sensibly.
-async fn follow(bus: &mut impl SensorBus, wiring: &Wiring, cpi: u16) {
+async fn follow(bus: &mut impl SensorBus, report: Report<'_>, cpi: u16) {
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut in_burst = false;
     let mut odd = 0u16;
@@ -135,7 +124,7 @@ async fn follow(bus: &mut impl SensorBus, wiring: &Wiring, cpi: u16) {
         bus.select(false);
         Timer::after_micros(1).await;
         match read_burst(&burst) {
-            Burst::Moved(x, y) if plausible(x, y, cpi, since) => wiring.moved(x, y),
+            Burst::Moved(x, y) if plausible(x, y, cpi, since) => report.moved(x, y),
             // A misread burst: one bad byte makes a leap, often the wrong way.
             Burst::Moved(..) => {
                 in_burst = false;

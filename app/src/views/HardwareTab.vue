@@ -2,22 +2,31 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
+import HalfSwitch from '../components/HalfSwitch.vue'
+import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
-import { attempt, halvesOf, partnerOf, toast } from '../lib/app'
+import TouchpadCard from '../components/TouchpadCard.vue'
+import { attempt, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
-import { findBoard, pinLabel, wirablePins } from '../lib/boards'
+import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
 import { SCAN_PROTOCOL } from '../lib/client'
-import { switchCount, wiringParts } from '../lib/definition'
+import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, hasWirelessKeys, linkPins, radioLink, refresh, role, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canSetPointers, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
-const props = defineProps<{ session: Session }>()
+// `session` is the half shown. For a split with both halves open, `halves`
+// offers the choice, as on the Lighting tab: almost everything here is each
+// half's own. The half without USB is reached through the cable.
+const props = defineProps<{ session: Session; halves?: HalfChoice[] }>()
+const emit = defineEmits<{ half: [id: string] }>()
+/** This half is reached through the other one's cable: no bootloader, no wiring detection. */
+const overCable = props.session.transport.kind === 'cable'
 
 // --- The halves of a Bluetooth split --------------------------------------------
 /** This half talks to the other one by Bluetooth: whether it is the main half. */
@@ -25,6 +34,7 @@ const radio = computed(() => radioLink(props.session.hardware))
 /** The other half, open in the app through its own USB cable or through this half. */
 const partner = computed(() => partnerOf(props.session))
 const swapping = ref(false)
+
 async function swapMain() {
   const far = partner.value
   if (!far) return
@@ -42,6 +52,12 @@ const info = props.session.info
 const hardware = computed(() => props.session.hardware)
 const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
+/** The boards this chip comes on, to fix the one the setup guessed. */
+const controllers = [...boardsFor(info.mcu), { id: 'generic', name: 'Other board' }]
+function pickController(event: Event) {
+  const controller = (event.target as HTMLSelectElement).value
+  attempt(() => setController(props.session, controller))
+}
 
 // --- Battery and sleep ---------------------------------------------------------
 const hasPower = computed(() => hasWirelessKeys(props.session))
@@ -53,9 +69,10 @@ const divider = computed(() => (typeof power.value.battery === 'object' ? power.
 const XIAO_BATTERY: Battery = { Divider: { pin: 31, ratio_permille: 2961, enable_low: 14 } }
 const SLEEP_CHOICES = [5, 10, 15, 30, 60, 0]
 const sleepLabel = (minutes: number) => (minutes ? `after ${minutes} minutes without a key` : 'never')
-const pinsInUse = computed(() => new Set(roles.value.keys()))
-const analogChoices = computed(() => ANALOG_PINS.filter((pin) => info.usable_pins & (1 << pin) && !pinsInUse.value.has(pin)))
-const enableChoices = computed(() => [...Array(48).keys()].filter((pin) => info.usable_pins / 2 ** pin >= 1 && Math.floor(info.usable_pins / 2 ** pin) % 2 === 1 && !pinsInUse.value.has(pin)))
+// The divider's own pins are in use too; the pickers add them back.
+const taken = computed(() => pinsInUse(props.session))
+const analogChoices = computed(() => ANALOG_PINS.filter((pin) => info.usable_pins & (1 << pin) && !taken.value.has(pin)))
+const enableChoices = computed(() => [...Array(48).keys()].filter((pin) => info.usable_pins / 2 ** pin >= 1 && Math.floor(info.usable_pins / 2 ** pin) % 2 === 1 && !taken.value.has(pin)))
 
 const changePower = (battery: Battery, sleep_after_min = power.value.sleep_after_min) =>
   attempt(() => setPower(props.session, { battery, sleep_after_min }))
@@ -81,8 +98,10 @@ const roles = computed(() => {
   encoders.forEach((e) => [e.a, e.b].forEach((pin) => map.set(pin, 'encoder')))
   const link = linkPins(hardware.value)
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
+  props.session.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
   return map
 })
+const hasPointers = computed(() => props.session.pointers.length > 0)
 
 /** One group of switches in a sentence. */
 function describe(part: MatrixConfig): string {
@@ -139,13 +158,8 @@ let collector: KeyCollector | undefined
 
 /** Pins a key could be wired to: everything free for wiring, including the pins already in use for keys. */
 const probePins = computed(() => {
-  const { reserved_pins, encoders } = hardware.value
-  const link = linkPins(hardware.value)
-  const taken = new Set<Pin>([...reserved_pins, ...encoders.flatMap((e) => [e.a, e.b])])
-  if (link) [link.tx, link.rx].forEach((pin) => taken.add(pin))
-  const light = props.session.lighting.pin
-  if (light !== null) taken.add(light)
-  return wirablePins(board.value, info.usable_pins).filter((pin) => !taken.has(pin))
+  const others = pinsInUse(props.session, wiringParts(hardware.value).flatMap(partPins))
+  return wirablePins(board.value, info.usable_pins).filter((pin) => !others.has(pin))
 })
 
 async function startAdding() {
@@ -245,6 +259,10 @@ async function updateFirmware() {
 
 <template>
   <div class="hardware">
+    <div v-if="halves?.length" class="halves-bar row" data-test="hardware-halves">
+      <span class="muted">Each half has its own wiring, trackballs and trackpads. Showing:</span>
+      <HalfSwitch class="halves-switch" :halves="halves" :current="session.id" test="hardware-half" @pick="emit('half', $event)" />
+    </div>
     <div class="col">
       <div class="card col">
         <h2>Wiring</h2>
@@ -375,7 +393,11 @@ async function updateFirmware() {
         </p>
       </div>
 
-      <TrackballCard :session="session" />
+      <div v-if="canSetPointers(session)" class="card col pointers" data-test="pointers">
+        <h2>Trackballs and trackpads</h2>
+        <TrackballCard :session="session" />
+        <TouchpadCard :session="session" />
+      </div>
       <SmoothScrollCard v-if="smoothScrollHere" />
 
       <div v-if="hardware.matrix !== 'None'" class="card col">
@@ -425,7 +447,10 @@ async function updateFirmware() {
           Version <strong>{{ version }}</strong> on {{ info.mcu }}.
           <span v-if="outdated" class="muted" data-test="firmware-outdated">This app carries {{ carriedVersion().join('.') }}.</span>
         </p>
-        <Transition name="rise" mode="out-in">
+        <p v-if="overCable" class="note" data-test="firmware-over-cable">
+          This half is reached through the cable. Plug it in by USB to update its firmware.
+        </p>
+        <Transition v-else name="rise" mode="out-in">
           <div v-if="flashing === 'bootloader'" key="boot" class="note">
             <strong>The keyboard is in update mode.</strong>
             <template v-if="isVirtual"> Copying the new firmware…</template>
@@ -442,7 +467,10 @@ async function updateFirmware() {
 
       <div class="card col">
         <h2>Start over</h2>
-        <div class="row wrap">
+        <p v-if="overCable" class="note" data-test="start-over-over-cable">
+          This half is reached through the cable. Plug it in by USB to find its keys again or erase it.
+        </p>
+        <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmSetup" class="btn" data-test="rerun" @click="confirmSetup = true">Find the keys again</button>
           <template v-else>
             <span>The keymap is replaced with starter letters.</span>
@@ -450,7 +478,7 @@ async function updateFirmware() {
             <button class="btn ghost" @click="confirmSetup = false">Cancel</button>
           </template>
         </div>
-        <div class="row wrap">
+        <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmReset" class="btn danger" data-test="factory-reset" @click="confirmReset = true">Erase everything</button>
           <template v-else>
             <span>Wiring, layout and keymap are erased from the keyboard.</span>
@@ -462,25 +490,56 @@ async function updateFirmware() {
     </div>
 
     <div class="card diagram">
+      <label class="row controller">
+        Controller
+        <select :value="board.id" data-test="controller" @change="pickController">
+          <option v-for="each in controllers" :key="each.id" :value="each.id">{{ each.name }}</option>
+        </select>
+      </label>
       <BoardDiagram :board="board" :roles="roles" />
       <div class="legend row">
+        <span class="chip"><i class="free" />free</span>
         <span class="chip"><i style="background: var(--accent)" />rows</span>
         <span class="chip"><i style="background: #6ea8ff" />columns</span>
         <span class="chip"><i style="background: var(--ok)" />one key each</span>
         <span class="chip"><i style="background: #c58bff" />knob</span>
         <span class="chip"><i style="background: #ff8fb1" />cable</span>
         <span class="chip"><i style="background: var(--danger)" />protected</span>
+        <span v-if="hasPointers" class="chip"><i style="background: #3cc8b4" />trackball / trackpad</span>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* Trackballs and trackpads: one card, a section per kind. */
+/* A child component's root takes this component's scope, so these reach the sections. */
+.pointers > section {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.pointers > section :is(h3) {
+  margin: 0;
+}
+
 .hardware {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(280px, 420px);
   gap: 18px;
   align-items: start;
+}
+
+.halves-bar {
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.halves-switch {
+  min-width: 240px;
 }
 
 .hardware > .col {
@@ -506,6 +565,10 @@ input[type='range'] {
   gap: 12px;
 }
 
+.controller {
+  gap: 8px;
+}
+
 .legend {
   flex-wrap: wrap;
   justify-content: center;
@@ -515,6 +578,12 @@ input[type='range'] {
   width: 9px;
   height: 9px;
   border-radius: 50%;
+}
+
+/* As BoardDiagram draws a free pad: a bare ring. */
+.legend i.free {
+  box-sizing: border-box;
+  border: 2px solid #d4a017;
 }
 
 @media (max-width: 900px) {

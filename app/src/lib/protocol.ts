@@ -294,7 +294,7 @@ export interface SensorWiring {
   cs: Pin
 }
 export type SensorModel = 'Pmw3360' | 'Pmw3389'
-/** A trackball on one board (one half of a split). */
+/** One trackball, as keyboard files from before the list of pointers have it (see pointers.ts). */
 export interface PointingConfig {
   /** null for a board without one. */
   sensor: SensorWiring | null
@@ -307,10 +307,23 @@ export interface PointingConfig {
   /** Sensor counts per step of the wheel. */
   scroll_counts: number
 }
-export interface PointingStatus {
-  config: PointingConfig
-  /** null while no sensor answers on the configured pins. */
-  found: SensorModel | null
+/** What a pointing device is and how it is wired. I2C devices on the same two pins share them. */
+export type PointerWiring = { Pmw33xx: SensorWiring } | { Cirque: { sda: Pin; scl: Pin } }
+/** A trackball or trackpad on one board (one half of a split); the settings are those of a trackball. */
+export interface Pointer {
+  wiring: PointerWiring
+  /** A trackball's counts per inch; a trackpad has its own. */
+  cpi: number
+  swap_xy: boolean
+  invert_x: boolean
+  invert_y: boolean
+  scroll: boolean
+  scroll_counts: number
+}
+export interface PointerStatus {
+  pointer: Pointer
+  /** It answers on its pins. */
+  found: boolean
 }
 
 export type Contact = { Ground: Pin } | { Supply: Pin } | { Link: { driven: Pin; sensed: Pin } }
@@ -378,10 +391,11 @@ export type Request =
   | { SetLightPower: Pin | null }
   /** I2C devices, such as touchpads, on the pins not in use or reserved. */
   | 'FindSensors'
+  | 'GetPointers'
+  /** Up to four per board. */
+  | { SetPointers: Pointer[] }
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
-  | 'GetPointing'
-  | { SetPointing: PointingConfig }
   /** The app scrolls for the trackball while this is renewed (see HOST_SCROLL_MS), or stops with false. */
   | { HostScroll: boolean }
   | 'GetKeyParts'
@@ -426,12 +440,12 @@ export type Response =
   | { IndicatorLevels: number[] }
   | { LayersWith: number[] }
   | { Scan: ScanConfig }
-  | { Pointing: PointingStatus }
   | { KeyParts: KeyPart[] }
   | { Power: PowerConfig }
   | { Battery: Batteries }
   | { LightPower: Pin | null }
   | { Sensors: FoundSensor[] }
+  | { Pointers: PointerStatus[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

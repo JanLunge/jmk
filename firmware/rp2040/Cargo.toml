@@ -6,6 +6,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+embedded-hal-async = "1.0"
 jmk-proto = { path = "../../crates/jmk-proto" }
 jmk-device = { path = "../../crates/jmk-device" }
 jmk-embassy = { path = "../../crates/jmk-embassy" }

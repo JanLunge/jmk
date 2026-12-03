@@ -23,7 +23,7 @@ use jmk_proto::{
     Meta,
     MoreWiring,
     Pin,
-    PointingConfig,
+    Pointer,
     PowerConfig,
     ScanConfig,
     SplitConfig,
@@ -35,6 +35,7 @@ use jmk_proto::{
     MAX_MACROS,
     MAX_MACRO_NAME,
     MAX_MACRO_STEPS,
+    MAX_POINTERS,
 };
 
 pub type MacroName = String<MAX_MACRO_NAME>;
@@ -77,8 +78,11 @@ pub struct Config {
     pub layers_with: [u8; MAX_LAYERS],
     /// Which switches read the other way round, and how long lines settle.
     pub scan: ScanConfig,
-    /// This board's trackball.
-    pub pointing: PointingConfig,
+    /// This board's pointers, trackballs and trackpads: what the port
+    /// drives. Firmware before the list (protocol 27) kept one trackball
+    /// instead; a save from it becomes the first entry here (see
+    /// `storage::jmk1`).
+    pub pointers: Vec<Pointer, MAX_POINTERS>,
     /// How the battery is measured and when the board sleeps; each half
     /// has its own.
     pub power: PowerConfig,
@@ -211,7 +215,7 @@ impl Config {
             indicator_levels: Vec::new(),
             layers_with: [0; MAX_LAYERS],
             scan: ScanConfig { inverted: Vec::new(), settle_us: 0, drive_idle_high: false },
-            pointing: PointingConfig::NONE,
+            pointers: Vec::new(),
             power: PowerConfig::DEFAULT,
             light_power: None,
             revision: 0,
@@ -243,7 +247,7 @@ impl Config {
             indicator_levels,
             layers_with,
             scan,
-            pointing,
+            pointers,
             power,
             light_power,
             revision,
@@ -270,7 +274,7 @@ impl Config {
         indicator_levels.clear();
         *layers_with = [0; MAX_LAYERS];
         *scan = ScanConfig::default();
-        *pointing = PointingConfig::NONE;
+        pointers.clear();
         *power = PowerConfig::DEFAULT;
         *light_power = None;
         *revision = 0;

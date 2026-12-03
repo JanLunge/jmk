@@ -15,10 +15,12 @@ jmk-device = { path = "../jmk-device" }
 # USB device panics at start-up and the keyboard never shows up.
 embassy-usb = { version = "0.6", features = ["max-handler-count-8", "max-interface-count-8"] }
 embassy-sync = "0.8"
+embassy-embedded-hal = { version = "0.6", default-features = false }
 embassy-futures = "0.1"
 embassy-time = "0.5"
 embedded-storage = "0.3"
 embedded-io-async = "0.7"
+embedded-hal-async = "1.0"
 heapless = "0.9"
 log = { version = "0.4", default-features = false }
 static_cell = "2"

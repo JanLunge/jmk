@@ -1,7 +1,8 @@
 //! The pins the port runs a driver on: the cable of a split, the chain of
-//! lights and the trackball's sensor. They can be changed while the keyboard
+//! lights and the pointing devices. They can be changed while the keyboard
 //! runs. The main loop tells here what is configured, and the port's task
-//! for each waits for it. The sensor's task hands its movement back here.
+//! for each waits for it. The pointing devices' drivers hand their movement
+//! back here, each through its own [`Report`].
 //!
 //! A task must let go of its old pins as soon as it is woken with a new
 //! setting, before it waits for anything else: the main loop hands those
@@ -11,25 +12,66 @@ use core::cell::Cell;
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
+use heapless::Vec;
 use jmk_proto::{
     Battery,
     LinkConfig,
     Pin,
-    SensorModel,
-    SensorWiring,
+    Pointer,
+    MAX_POINTERS,
 };
 
-/// A trackball's sensor and the sensitivity to set it to.
-pub type SensorSetting = Option<(SensorWiring, u16)>;
+/// The pointing devices as configured.
+pub type Pointers = Vec<Pointer, MAX_POINTERS>;
 
 pub struct Wiring {
     link: Signal<NoopRawMutex, Option<LinkConfig>>,
     light: Signal<NoopRawMutex, Option<Pin>>,
-    sensor: Signal<NoopRawMutex, SensorSetting>,
-    /// Sensor movement the main loop has not taken yet.
-    motion: Cell<(i32, i32)>,
-    found: Cell<Option<SensorModel>>,
+    pointers: Signal<NoopRawMutex, Pointers>,
+    /// What each pointing device reported, by its place in the list.
+    reports: [Reported; MAX_POINTERS],
     battery: Signal<NoopRawMutex, Battery>,
+}
+
+/// What one pointing device's driver reported.
+struct Reported {
+    /// Movement the main loop has not taken yet.
+    motion: Cell<(i32, i32)>,
+    /// Mouse buttons it holds, such as a trackpad's tap.
+    buttons: Cell<u8>,
+    found: Cell<bool>,
+}
+
+impl Reported {
+    const fn new() -> Self {
+        Self { motion: Cell::new((0, 0)), buttons: Cell::new(0), found: Cell::new(false) }
+    }
+}
+
+/// Where one pointing device's driver hands what it reads: its half of the
+/// interface every pointing device has. The other half is the bus it is
+/// given to read from.
+#[derive(Clone, Copy)]
+pub struct Report<'a> {
+    reported: &'a Reported,
+}
+
+impl Report<'_> {
+    /// It moved this far, in its own counts and axes.
+    pub fn moved(&self, x: i32, y: i32) {
+        let (sum_x, sum_y) = self.reported.motion.get();
+        self.reported.motion.set((sum_x.saturating_add(x), sum_y.saturating_add(y)));
+    }
+
+    /// The mouse buttons it holds now, one bit each as in a mouse report.
+    pub fn set_buttons(&self, buttons: u8) {
+        self.reported.buttons.set(buttons);
+    }
+
+    /// Whether it answers on its pins.
+    pub fn set_found(&self, found: bool) {
+        self.reported.found.set(found);
+    }
 }
 
 impl Wiring {
@@ -37,9 +79,8 @@ impl Wiring {
         Self {
             link: Signal::new(),
             light: Signal::new(),
-            sensor: Signal::new(),
-            motion: Cell::new((0, 0)),
-            found: Cell::new(None),
+            pointers: Signal::new(),
+            reports: [const { Reported::new() }; MAX_POINTERS],
             battery: Signal::new(),
         }
     }
@@ -55,33 +96,42 @@ impl Wiring {
         self.light.wait().await
     }
 
-    /// The trackball's sensor as it is configured from now on.
-    pub async fn sensor(&self) -> SensorSetting {
-        self.sensor.wait().await
+    /// The pointing devices as they are configured from now on.
+    pub async fn pointers(&self) -> Pointers {
+        self.pointers.wait().await
     }
 
-    /// The sensor moved this far, in its own counts and axes.
-    pub fn moved(&self, x: i32, y: i32) {
-        let (sum_x, sum_y) = self.motion.get();
-        self.motion.set((sum_x.saturating_add(x), sum_y.saturating_add(y)));
+    pub(crate) fn set_pointers(&self, pointers: Pointers) {
+        self.pointers.signal(pointers);
     }
 
-    /// The sensor answering on the configured pins, or none.
-    pub fn set_found(&self, model: Option<SensorModel>) {
-        self.found.set(model);
+    /// Where the driver of the pointing device at `index` reports.
+    pub fn report(&self, index: usize) -> Report<'_> {
+        Report { reported: &self.reports[index] }
     }
 
-    pub(crate) fn set_sensor(&self, sensor: SensorSetting) {
-        self.found.set(None);
-        self.sensor.signal(sensor);
+    /// Forget what the drivers reported: they are about to start afresh.
+    /// Nothing stays held or found meanwhile.
+    pub(crate) fn forget_reports(&self) {
+        for reported in &self.reports {
+            reported.buttons.set(0);
+            reported.found.set(false);
+            reported.motion.set((0, 0));
+        }
     }
 
-    pub(crate) fn take_motion(&self) -> (i32, i32) {
-        self.motion.replace((0, 0))
+    /// The mouse buttons all pointing devices hold.
+    pub(crate) fn buttons(&self) -> u8 {
+        self.reports.iter().fold(0, |buttons, reported| buttons | reported.buttons.get())
     }
 
-    pub(crate) fn found(&self) -> Option<SensorModel> {
-        self.found.get()
+    pub(crate) fn take_motion(&self, index: usize) -> (i32, i32) {
+        self.reports[index].motion.replace((0, 0))
+    }
+
+    /// Which pointing devices answer, by their place in the list.
+    pub(crate) fn found(&self) -> [bool; MAX_POINTERS] {
+        core::array::from_fn(|index| self.reports[index].found.get())
     }
 
     /// How the battery is measured from now on. The first call returns once

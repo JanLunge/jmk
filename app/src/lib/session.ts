@@ -4,10 +4,11 @@
 
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
-import { BOARDS, type Board } from './boards'
+import { BOARDS, findBoard, type Board } from './boards'
+import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
-import { localPositions, partPins, wiringParts } from './definition'
+import { localPositions, partPins, pointersOf, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
 import { DEFINITION_SCHEMA } from './definition'
 import type {
@@ -24,8 +25,8 @@ import type {
   LightingConfig,
   MacroStep,
   Meta,
-  PointingConfig,
-  PointingStatus,
+  Pointer,
+  PointerStatus,
   PowerConfig,
   Batteries,
   SplitStatus,
@@ -61,8 +62,8 @@ export interface Session {
   lighting: LightingConfig
   /** Lights that show caps lock or a layer. */
   indicators: Indicators
-  /** This board's trackball; null on firmware from before trackballs. */
-  pointing: PointingStatus | null
+  /** This board's trackballs and trackpads, and whether each answers; empty on firmware from before trackballs. */
+  pointers: PointerStatus[]
   /** How the battery is measured and when the board sleeps; on boards with a radio. */
   power: PowerConfig
   /** The pin that switches the light chain's power; null for none, or on firmware from before it. */
@@ -278,10 +279,11 @@ export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undef
 /**
  * Pins this board already uses, as the keyboard checks them: reserved pins,
  * keys, knobs, the cable, the lights and their power switch, the plain light, the battery and the
- * trackball's sensor. A new part goes on a pin outside this set.
+ * trackballs and trackpads. A new part goes on a pin outside this set.
+ * `except` are the pins of the part being chosen for, which it may keep.
  */
-export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointing' | 'lightPower'>): Set<Pin> {
-  const { hardware, lighting, indicators, power, pointing, lightPower } = session
+export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointers' | 'lightPower'>, except: (Pin | null)[] = []): Set<Pin> {
+  const { hardware, lighting, indicators, power, pointers, lightPower } = session
   const used = new Set<Pin>(hardware.reserved_pins)
   wiringParts(hardware).flatMap(partPins).forEach((pin) => used.add(pin))
   hardware.encoders.forEach((encoder) => [encoder.a, encoder.b].forEach((pin) => used.add(pin)))
@@ -295,8 +297,8 @@ export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indi
     used.add(pin)
     if (enable_low !== null) used.add(enable_low)
   }
-  const sensor = pointing?.config.sensor
-  if (sensor) Object.values(sensor).forEach((pin) => used.add(pin))
+  pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => used.add(pin))
+  except.forEach((pin) => pin !== null && used.delete(pin))
   return used
 }
 
@@ -378,6 +380,8 @@ export const MOUSE_PROTOCOL = 17
 export const canMouse = (session: Session) => session.info.protocol >= MOUSE_PROTOCOL
 /** Firmware that drives trackballs and has keys for them. */
 export const canTrackball = (session: Session) => session.info.protocol >= POINTING_PROTOCOL
+/** Firmware that keeps a list of trackballs and trackpads, set up from the Hardware tab. */
+export const canSetPointers = (session: Session) => session.info.protocol >= POINTERS_PROTOCOL
 
 /** Where this board's positions start in the keymap. */
 export const splitOffset = (hardware: HardwareConfig) => (hardware.split === 'None' ? 0 : hardware.split.Half.offset)
@@ -424,7 +428,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     split: { ...NO_SPLIT },
     lighting: noLighting(),
     indicators: { pin: null, active_low: false, list: [] },
-    pointing: null,
+    pointers: [],
     power: { ...DEFAULT_POWER },
     lightPower: null,
     bootLightPin: null,
@@ -510,7 +514,7 @@ export async function refresh(session: Session): Promise<void> {
   if (canPowerLights(session)) session.lightPower = await client.lightPower()
   if (canColorLayers(session)) session.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
-  if (session.info.protocol >= POINTING_PROTOCOL) session.pointing = await client.pointing()
+  if (canSetPointers(session)) session.pointers = await client.pointers()
   session.pressed.clear()
   session.usedLayer.clear()
   for (const listener of listeners) listener(session, 'reset')
@@ -537,15 +541,45 @@ export async function setHardware(session: Session, hardware: HardwareConfig): P
 }
 
 /**
- * Set up this board's trackball. It takes effect at once; the sensor is
- * asked again shortly after, as setting it up takes a moment.
+ * Set up this board's trackballs and trackpads. It takes effect at once;
+ * whether each answers is asked again shortly after, as setting them up
+ * takes a moment. One that keeps its wiring keeps what was known about it.
  */
-export async function setPointing(session: Session, config: PointingConfig): Promise<void> {
-  await session.client.setPointing(config)
-  session.pointing = { config, found: session.pointing?.found ?? null }
+export async function setPointers(session: Session, pointers: Pointer[]): Promise<void> {
+  await session.client.setPointers(pointers)
+  const before = session.pointers
+  const found = (pointer: Pointer) => before.some((status) => status.found && JSON.stringify(status.pointer.wiring) === JSON.stringify(pointer.wiring))
+  session.pointers = pointers.map((pointer) => ({ pointer, found: found(pointer) }))
   touch(session)
   await new Promise((resolve) => setTimeout(resolve, 400))
-  session.pointing = await session.client.pointing()
+  session.pointers = await session.client.pointers()
+}
+
+/** Change the pointer at `index` of the board's list by `patch`; the others stay as they are. */
+export function changePointer(session: Session, index: number, patch: Partial<Pointer>): Promise<void> {
+  const pointers = session.pointers.map((status, at) => (at === index ? { ...status.pointer, ...patch } : status.pointer))
+  return setPointers(session, pointers)
+}
+
+/** Take the pointer at `index` out of the board's list. */
+export function removePointer(session: Session, index: number): Promise<void> {
+  return setPointers(session, session.pointers.filter((_, at) => at !== index).map((status) => status.pointer))
+}
+
+/**
+ * Look for trackpads on the pins nothing else uses, and add each Cirque found
+ * that the board does not have yet. Returns how many were added, or null for
+ * a keyboard that cannot search (firmware without the search, or a chip
+ * without a rule for its I2C pins, such as the nRF52840 for now).
+ */
+export async function addFoundTrackpads(session: Session): Promise<number | null> {
+  if (!canSetPointers(session)) return null
+  const found = await session.client.findSensors().catch(() => null)
+  if (!found) return null
+  const now = session.pointers.map((status) => status.pointer)
+  const pointers = withFoundTrackpads(now, found)
+  if (pointers.length > now.length) await setPointers(session, pointers)
+  return pointers.length - now.length
 }
 
 export async function setAction(session: Session, layer: number, pos: number, action: Action): Promise<void> {
@@ -581,6 +615,20 @@ export async function setMeta(session: Session, meta: Meta): Promise<void> {
   await session.client.setMeta(meta)
   session.meta = meta
   touch(session)
+}
+
+/**
+ * Say which controller board this is. The pins the old board kept for its
+ * own parts are let go, and the new board's are protected: a pin that is an
+ * LED on one board can be a free pad on another.
+ */
+export async function setController(session: Session, controller: string): Promise<void> {
+  const boardOf = (id: string) => findBoard(id, session.info.mcu, session.info.usable_pins)
+  const before = new Set(boardOf(session.meta.controller).internal.map((part) => part.pin))
+  const kept = session.hardware.reserved_pins.filter((pin) => !before.has(pin))
+  const reserved_pins = reserveBoardPins(kept, boardOf(controller), pinsInUse(session))
+  if (JSON.stringify(reserved_pins) !== JSON.stringify(session.hardware.reserved_pins)) await setHardware(session, { ...session.hardware, reserved_pins })
+  await setMeta(session, { ...session.meta, controller })
 }
 
 export async function setProfile(session: Session, index: number, profile: HoldTapProfile): Promise<void> {
@@ -724,8 +772,8 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
  * hardware so the file can set up both.
  */
 export function exportDefinition(session: Session, otherHalf?: HardwareConfig): Definition {
-  const own = session.pointing?.config.sensor ? session.pointing.config : undefined
-  const halves: Definition['halves'] = [{ hardware: session.hardware, pointing: own }]
+  const own = session.pointers.length ? session.pointers.map((status) => status.pointer) : undefined
+  const halves: Definition['halves'] = [{ hardware: session.hardware, pointers: own }]
   if (otherHalf) halves.push({ hardware: otherHalf })
   return JSON.parse(
     JSON.stringify({
@@ -756,8 +804,8 @@ export async function applyDefinition(session: Session, definition: Definition, 
   await applyKeymap(session, definition.keymap)
   if (canKeepLetterRows(session)) await session.client.setLetterRows(fitRows(definition.letterRows))
   if (half === 0 && definition.lighting && canLight(session)) await session.client.setLighting(definition.lighting)
-  const pointing = definition.halves[half]?.pointing
-  if (pointing && canTrackball(session)) await session.client.setPointing(pointing)
+  const pointers = pointersOf(definition.halves[half])
+  if (pointers.length && canSetPointers(session)) await session.client.setPointers(pointers)
   await session.client.save()
   await refresh(session)
   session.unsaved = false

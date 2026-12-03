@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
 import { describeBasic, legend, TRACKBALL_ACTIONS } from '../../src/lib/keycodes'
-import type { PointingConfig } from '../../src/lib/protocol'
-import { applyDefinition, canTrackball, exportDefinition, openSession, pinsInUse, setHardware, setLayout, setMeta, setPointing, starterLayout, type Session } from '../../src/lib/session'
+import { newPointer } from '../../src/lib/pointers'
+import type { Pointer } from '../../src/lib/protocol'
+import { applyDefinition, canTrackball, exportDefinition, openSession, pinsInUse, setHardware, setLayout, setMeta, setPointers, starterLayout, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -27,8 +28,8 @@ async function macropad(): Promise<Session> {
   return during(openSession(new VirtualTransport(demo.name, demo.halves[0].wiring, uid++), demo.halves[0]))
 }
 
-const BALL: PointingConfig = {
-  sensor: { sck: 20, mosi: 21, miso: 22, cs: 23 },
+const BALL: Pointer = {
+  wiring: { Pmw33xx: { sck: 20, mosi: 21, miso: 22, cs: 23 } },
   cpi: 1200,
   swap_xy: true,
   invert_x: false,
@@ -37,17 +38,21 @@ const BALL: PointingConfig = {
   scroll_counts: 120,
 }
 
+/** A Cirque trackpad on pins the macro pad leaves free. */
+const PAD: Pointer = newPointer({ Cirque: { sda: 14, scl: 15 } })
+
 describe('trackballs', () => {
   it('are set up from the app and read back, sensor not found on a virtual board', async () => {
     const session = await macropad()
     expect(canTrackball(session)).toBe(true)
-    expect(session.pointing?.config.sensor).toBeNull()
-    await during(setPointing(session, BALL))
-    expect(session.pointing).toEqual({ config: BALL, found: null })
+    expect(session.pointers).toEqual([])
+    await during(setPointers(session, [BALL]))
+    expect(session.pointers).toEqual([{ pointer: BALL, found: false }])
     expect(session.unsaved).toBe(true)
     // A pin used twice is refused, and the setting stays as it was.
-    await expect(during(setPointing(session, { ...BALL, sensor: { ...BALL.sensor!, sck: 21 } }))).rejects.toThrow()
-    expect(session.pointing?.config).toEqual(BALL)
+    const clash = { ...BALL, wiring: { Pmw33xx: { sck: 21, mosi: 21, miso: 22, cs: 23 } } }
+    await expect(during(setPointers(session, [clash]))).rejects.toThrow()
+    expect(session.pointers.map((status) => status.pointer)).toEqual([BALL])
   })
 
   it('should avoid using pins already in use', async () => {
@@ -61,7 +66,7 @@ describe('trackballs', () => {
     // The first four pins not in use, taken without looking as the
     // trackball card does, are accepted.
     const [sck, mosi, miso, cs] = usable.filter((pin) => !used.has(pin))
-    await during(setPointing(session, { ...BALL, sensor: { sck, mosi, miso, cs } }))
+    await during(setPointers(session, [{ ...BALL, wiring: { Pmw33xx: { sck, mosi, miso, cs } } }]))
     expect(pinsInUse(session)).toEqual(new Set([...used, sck, mosi, miso, cs]))
   })
 
@@ -82,13 +87,31 @@ describe('trackballs', () => {
 
   it('travel with a keyboard file', async () => {
     const session = await macropad()
-    await during(setPointing(session, BALL))
+    await during(setPointers(session, [BALL, PAD]))
     const file = exportDefinition(session)
-    expect(file.halves[0].pointing).toEqual(BALL)
+    expect(file.halves[0].pointers).toEqual([BALL, PAD])
 
     const other = await macropad()
     await during(applyDefinition(other, file))
-    expect(other.pointing?.config).toEqual(BALL)
+    expect(other.pointers.map((status) => status.pointer)).toEqual([BALL, PAD])
+  })
+
+  it('come from a keyboard file made before the list of pointers', async () => {
+    const session = await macropad()
+    const file = exportDefinition(session)
+    const { wiring, ...settings } = BALL
+    file.halves[0] = { hardware: file.halves[0].hardware, pointing: { sensor: 'Pmw33xx' in wiring ? wiring.Pmw33xx : null, ...settings } }
+    await during(applyDefinition(session, file))
+    expect(session.pointers.map((status) => status.pointer)).toEqual([BALL])
+  })
+
+  it('leave a trackpad beside the trackball alone, and count its pins as used', async () => {
+    const session = await macropad()
+    await during(setPointers(session, [PAD, BALL]))
+    expect([...pinsInUse(session)]).toEqual(expect.arrayContaining([14, 15, 20, 21, 22, 23]))
+    // Turning the trackball off, as its card does, keeps the trackpad.
+    await during(setPointers(session, session.pointers.map((status) => status.pointer).filter((pointer) => 'Cirque' in pointer.wiring)))
+    expect(session.pointers.map((status) => status.pointer)).toEqual([PAD])
   })
 
   it('have keys with names and short labels', () => {

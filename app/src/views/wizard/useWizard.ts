@@ -17,7 +17,7 @@ import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHAS, letterActions, rowLayout, splitRows } from '../../lib/starter'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
+import { addFoundTrackpads, applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
@@ -94,7 +94,7 @@ export function createWizard(props: { session: Session }) {
     ]),
   )
   const settledShape = computed(() => shapeFromPins(usedPins.value))
-  const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? (openEnded ? 'generic' : shapes[shapes.length - 1].id)) : boardId.value))
+  const resolvedId = computed(() => (boardId.value === AUTO ? (settledShape.value ?? 'generic') : boardId.value))
   /** Both halves of a split are taken to be built on the same controller. */
   const boardOf = (session: Session) => findBoard(resolvedId.value, session.info.mcu, session.info.usable_pins)
   /** Pins of a board that could carry wiring. */
@@ -719,12 +719,15 @@ export function createWizard(props: { session: Session }) {
     if (!draft) return
     applying.value = true
     const actions = startActions.value
+    let trackpads = 0
     const done = await attempt(async () => {
       await stopProbing()
       for (const plan of all) {
         const { half, hardware } = plan!
         await setHardware(half, hardware)
         await setLayout(half, draft.layout)
+        // With the keys' pins known, the search keeps off them.
+        trackpads += (await addFoundTrackpads(half)) ?? 0
         await half.client.setActions(0, 0, actions)
         // Kept on the keyboard, so another arrangement can be put on the same keys later.
         if (canKeepLetterRows(half)) await half.client.setLetterRows(letterRows.value)
@@ -734,6 +737,7 @@ export function createWizard(props: { session: Session }) {
       }
       return true
     })
+    if (done && trackpads) toast(`Found ${trackpads === 1 ? 'a trackpad' : `${trackpads} trackpads`} and set ${trackpads === 1 ? 'it' : 'them'} up. See the Hardware tab.`)
     // Saved and restarted, the keyboard opens in the editor: that is where it is tried and named.
     if (done) await finish()
     applying.value = false

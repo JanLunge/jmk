@@ -10,6 +10,7 @@ import { HOST_SCROLL_PROTOCOL } from './client'
 import { desktop, type ScrollAccess, type ScrollPhase } from './desktop'
 import { HOST_SCROLL_MS } from './protocol'
 import type { Session } from './session'
+import { isTrackball } from './pointers'
 
 /** How often the app asks again; well within HOST_SCROLL_MS, so one late answer does not matter. */
 export const RENEW_MS = 500
@@ -75,7 +76,7 @@ export const scrollAccess = ref<ScrollAccess>()
 export const canSmoothScroll = (session: Session) => !!desktop?.scroll && session.info.protocol >= HOST_SCROLL_PROTOCOL
 
 /** A sensor is set up on one of these boards (the halves of one keyboard). */
-export const hasTrackball = (boards: Session[]) => boards.some((board) => !!board.pointing?.config.sensor)
+export const hasTrackball = (boards: Session[]) => boards.some((board) => board.pointers.some((status) => isTrackball(status.pointer)))
 
 /**
  * Which way and how far to scroll for sensor counts (right and down
