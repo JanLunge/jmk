@@ -275,10 +275,10 @@ async function keep(which: 'this' | 'other') {
   toast('Both halves hold the same keymap now')
 }
 
-/** How a half that is open in the app by itself reaches the computer. */
-const plugged = (half: Session) => (half.transport.kind === 'bluetooth' ? 'on Bluetooth' : 'on USB')
-/** How the half without USB is reached. */
+/** How the half without a connection of its own to the computer is reached. */
 const across = computed(() => (radioLink(props.session.hardware) ? 'by Bluetooth' : 'through the cable'))
+/** How a half that is open in the app reaches the computer: by itself, or through the other half. */
+const plugged = (half: Session) => (half.transport.kind === 'cable' ? across.value : half.transport.kind === 'bluetooth' ? 'on Bluetooth' : 'on USB')
 /** One line on how the two halves are joined and which of them types. */
 const joined = computed(() => {
   const { split } = props.session
