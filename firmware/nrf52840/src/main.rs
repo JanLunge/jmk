@@ -63,6 +63,7 @@ use jmk_device::{
     Board,
     Config,
     Device,
+    HostState,
     Storage,
 };
 use jmk_embassy::queue::{
@@ -237,7 +238,7 @@ async fn main(_spawner: Spawner) {
                 }
                 watchdog.iter_mut().for_each(WatchdogHandle::pet)
             },
-            host: || jmk_embassy::usb::listening() || ble::connected(),
+            host,
             reboot,
             sleep: Some(jmk_embassy::run::Sleep {
                 after_ms: power::SLEEP_AFTER_MS,
@@ -264,7 +265,8 @@ async fn main(_spawner: Spawner) {
         let usb = Usb::new(driver, board.uid);
         #[cfg(feature = "bringup")]
         bringup::reached(6);
-        usb.run(&usb_reports, &config_queues).await;
+        // The nRF's USB driver wakes the computer itself.
+        usb.run(&usb_reports, &config_queues, None).await;
     };
     let bluetooth = async {
         let controller_peripherals = nrf_sdc::Peripherals::new(
@@ -403,6 +405,16 @@ fn bluetooth_address() -> [u8; 6] {
 /// github.com/adafruit/Adafruit_nRF52_Bootloader (read at commit ab17aef),
 /// which checks `NRF_POWER->GPREGRET` at start and clears it.
 const BOOTLOADER_UF2: u8 = 0x57;
+
+/// What the computer is doing: one connected over Bluetooth listens as one
+/// over USB does; otherwise USB tells.
+fn host() -> HostState {
+    if ble::connected() {
+        HostState::Listening
+    } else {
+        jmk_embassy::usb::host()
+    }
+}
 
 fn reboot(bootloader: bool) -> ! {
     if bootloader {
