@@ -20,6 +20,7 @@ test('macros and combos', async ({ page }) => {
 
   await page.click('[data-test=nav-keymap]')
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-macros]')
   await page.click('[data-test=macro-0]')
   await tap(page, 0)
@@ -64,6 +65,7 @@ test('a macro is named and recorded right in the keymap', async ({ page }) => {
 
   // Macro 3 goes on the first key; its editor opens beside the list.
   await key(0).dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-macros]')
   await page.click('[data-test=macro-2]')
   await expect(page.locator('[data-test=macro-name]')).toHaveAttribute('placeholder', 'Macro 3')

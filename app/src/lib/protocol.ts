@@ -45,6 +45,20 @@ export type Wireless =
   | 'PreferBluetooth'
   | 'ToggleOutput'
 
+/** Bluetooth as a keyboard with a radio has it right now (crates/jmk-proto, `WirelessStatus`). */
+export interface WirelessStatus {
+  /** The profile in use, counted from 0. */
+  profile: number
+  /** One bit per profile that has a host paired. */
+  paired: number
+  /** The host of the profile in use is connected. */
+  connected: boolean
+  /** A computer has the keyboard on USB. */
+  usb: boolean
+  /** Keys go over Bluetooth while its host is connected, even with a computer on USB. */
+  prefer_bluetooth: boolean
+}
+
 export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
 
 export type HoldTapFlavor = 'TapPreferred' | 'Balanced' | 'HoldPreferred'
@@ -196,7 +210,8 @@ export interface LightingConfig {
 
 /** A state of the keyboard that a light can show. */
 /** `TopLayer`: a layer above the base is on (or the base has a colour); the light takes that layer's colour. */
-export type Shows = 'CapsLock' | 'NumLock' | 'ScrollLock' | { Layer: number } | 'TopLayer'
+/** The last four are for keyboards with a radio: the Bluetooth profile in use, and whether its device is connected, missing, or not in reach. */
+export type Shows = 'CapsLock' | 'NumLock' | 'ScrollLock' | { Layer: number } | 'TopLayer' | { Profile: number } | 'Connected' | 'Unpaired' | 'Reaching'
 
 /**
  * While its state is on, light `led` of the chain has this colour instead of its effect. `led` 255 is the plain light.
@@ -394,6 +409,12 @@ export type Request =
   | 'GetPointers'
   /** Up to four per board. */
   | { SetPointers: Pointer[] }
+  /** The hosts a keyboard with a radio is paired with. */
+  | 'GetWireless'
+  /** What a Bluetooth key does when pressed: another profile, or forget the host of the one in use. */
+  | { Wireless: Wireless }
+  /** On a half of a split joined by Bluetooth: forget the other half, so the two pair anew. */
+  | 'ForgetOtherHalf'
   /** A request for the other half of a split, in the bytes it takes over USB; its answer comes as a `Peer` event. */
   | { Peer: number[] }
   /** The app scrolls for the trackball while this is renewed (see HOST_SCROLL_MS), or stops with false. */
@@ -446,6 +467,7 @@ export type Response =
   | { LightPower: Pin | null }
   | { Sensors: FoundSensor[] }
   | { Pointers: PointerStatus[] }
+  | { Wireless: WirelessStatus }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

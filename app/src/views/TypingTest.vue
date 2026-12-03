@@ -5,6 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import SpeedChart from '../components/SpeedChart.vue'
+import { anyKeyboard } from '../lib/anykeyboard'
 import { domStroke, type Stroke } from '../lib/keyfeed'
 import { keyFor } from '../lib/language'
 import { heldOn, layerColor, layerLegend, topLayer, whereIs } from '../lib/layers'
@@ -13,7 +14,8 @@ import { takeStroke, type Tryout } from '../lib/tryout'
 import { backspace, isDone, isFree, isRunning, keyStats, liveWpm, missedMost, newTest, slowest, stats, tick, typeChar } from '../lib/typingtest'
 
 const props = defineProps<{
-  session: Session
+  /** The keyboard typed on, where it is open here. Without one, a usual keyboard is drawn and lit by what the computer hears. */
+  session?: Session
   tryout: Tryout
   /** A virtual keyboard's keys are read from what it sends; a real one types into this page. */
   virtual: boolean
@@ -170,22 +172,29 @@ watch(() => test.value.typed[0], () => nextTick(() => page.value && (page.value.
 // --- The layout below ----------------------------------------------------------------
 /** The layer the user chose to look at; none while the picture follows the keyboard. */
 const pinned = ref<number>()
-const following = computed(() => pinned.value === undefined && props.session.layerAware)
-const layer = computed(() => Math.min(pinned.value ?? topLayer(props.session) ?? 0, props.session.layers.length - 1))
-const layerActive = (index: number) => props.session.layerAware && (props.session.activeLayers & (1 << index)) !== 0
-const legendAt = (pos: number) => layerLegend(props.session, layer.value, pos)
+/** Drawn for a keyboard that is not open here. */
+const plain = props.session ? undefined : anyKeyboard(/Mac/i.test(navigator.platform))
+const following = computed(() => pinned.value === undefined && !!props.session?.layerAware)
+const layer = computed(() => (props.session ? Math.min(pinned.value ?? topLayer(props.session) ?? 0, props.session.layers.length - 1) : 0))
+const layerActive = (index: number) => !!props.session?.layerAware && (props.session.activeLayers & (1 << index)) !== 0
+const legendAt = (pos: number) => (props.session ? layerLegend(props.session, layer.value, pos) : plain!.legend(pos))
 const tintAt = (pos: number) => {
   const target = legendAt(pos)?.layer
-  return target === undefined ? undefined : layerColor(props.session, target)
+  return target === undefined || !props.session ? undefined : layerColor(props.session, target)
 }
-const held = computed(() => heldOn(props.session, layer.value))
+/** Without a keyboard to ask, the keys held are the ones the computer says are down. */
+const heardDown = computed(() => new Set(props.tryout.log.entries.flatMap((entry) => (entry.down ? [plain?.at(entry.key)].filter((pos) => pos !== undefined) : []))))
+const held = computed(() => (props.session ? heldOn(props.session, layer.value) : { here: heardDown.value, elsewhere: new Set<number>() }))
 
 const HINT_KEY = 'jmk.typing.hint'
 const hinting = ref(localStorage.getItem(HINT_KEY) !== 'off')
 watch(hinting, (on) => localStorage.setItem(HINT_KEY, on ? 'on' : 'off'))
 const find = (char: string) => {
   const key = char === ' ' ? { usage: 0x2c, mods: 0 } : keyFor(char)
-  return key && whereIs(props.session, layer.value, key.usage, key.mods)
+  if (!key) return undefined
+  if (props.session) return whereIs(props.session, layer.value, key.usage, key.mods)
+  const pos = plain!.types(key.usage)
+  return pos === undefined ? undefined : { layer: 0, pos }
 }
 /** The character due next, and where its key is. */
 const due = computed(() => {
@@ -228,7 +237,7 @@ const hint = computed(() => {
       </div>
       <span class="grow" />
       <button class="btn small" :class="done ? 'primary' : 'ghost'" title="Start again (Tab or Esc)" data-test="test-restart" @click="restart">{{ done ? 'Again' : 'Restart' }} <kbd>Tab</kbd></button>
-      <button class="btn small" data-test="test-close" @click.stop="$emit('close')">Back to the editor</button>
+      <button v-if="session" class="btn small" data-test="test-close" @click.stop="$emit('close')">Back to the editor</button>
     </div>
 
     <section class="stage" :class="{ idle: !running, blurred: !virtual && !focused && !done }">
@@ -320,8 +329,9 @@ const hint = computed(() => {
 
     <section class="layout col">
       <div class="layers row" data-test="test-layers">
+        <span v-if="!session" class="muted small" data-test="test-any">Any keyboard: keys light up where the computer says they sit, on a usual keyboard.</span>
         <button
-          v-if="session.layerAware"
+          v-if="session?.layerAware"
           class="layer follow"
           :class="{ on: following }"
           :aria-pressed="following"
@@ -332,11 +342,11 @@ const hint = computed(() => {
           <span class="live-dot" /> Follow the keyboard
         </button>
         <button
-          v-for="(_, index) in session.layers"
+          v-for="(_, index) in session?.layers ?? []"
           :key="index"
           class="layer"
           :class="{ on: layer === index, pinned: pinned === index, live: index > 0 && layerActive(index) }"
-          :style="{ '--tint': layerColor(session, index) ?? 'var(--muted)' }"
+          :style="{ '--tint': (session && layerColor(session, index)) ?? 'var(--muted)' }"
           :title="pinned === index ? 'Kept in view. Click again to follow the keyboard.' : 'Keep this layer in view'"
           :aria-pressed="pinned === index"
           :data-test="'test-layer-' + index"
@@ -354,7 +364,7 @@ const hint = computed(() => {
         </label>
       </div>
       <div class="board">
-        <KeyboardView :layout="session.layout" :legend="legendAt" :tint="tintAt" :pressed="held.here" :pressed-elsewhere="held.elsewhere" :selected="marked" :knobs="knobPositions(session)" :max-unit="58" data-test="test-board" />
+        <KeyboardView :layout="session?.layout ?? plain!.layout" :legend="legendAt" :tint="tintAt" :pressed="held.here" :pressed-elsewhere="held.elsewhere" :selected="marked" :knobs="session ? knobPositions(session) : []" :max-unit="58" data-test="test-board" />
       </div>
       <!-- The room for this is always kept: a line that comes and goes would make the keyboard jump. -->
       <p class="hint muted small" data-test="test-hint-text">{{ hint }}</p>

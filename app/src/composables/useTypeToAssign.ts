@@ -6,7 +6,7 @@ import { isModifierUsage, usageForCode } from '../lib/keycodes'
 import { nextKey as nextKeyIn, typedKey, typedOn, type Knob } from '../lib/keymap'
 import type { Action, Basic } from '../lib/protocol'
 import { recordingKeys } from '../lib/recording'
-import { setAction, type Session } from '../lib/session'
+import { setActions, type Session } from '../lib/session'
 
 const TYPING_KEY = 'jmk.keymap.typing'
 /** A JMK keyboard reported a key change this recently, so what was typed came from it. */
@@ -14,7 +14,7 @@ const OWN_KEY_MS = 350
 
 function typedByJmkKeyboard(): boolean {
   const now = performance.now()
-  return app.sessions.some((s) => s.transport.kind === 'usb' && !s.closed && (s.pressed.size > 0 || now - s.lastKeyAt < OWN_KEY_MS))
+  return app.sessions.some((s) => (s.transport.kind === 'usb' || s.transport.kind === 'bluetooth') && !s.closed && (s.pressed.size > 0 || now - s.lastKeyAt < OWN_KEY_MS))
 }
 
 export function useTypeToAssign(options: {
@@ -56,9 +56,7 @@ export function useTypeToAssign(options: {
         if (keys.length === 1 && selected.value === nextKey(pos)) selected.value = pos
         return
       }
-      attempt(async () => {
-        for (const { key, action } of typed) await setAction(session(), onLayer, key, action)
-      })
+      attempt(() => setActions(session(), onLayer, typed.map(({ key, action }): [number, Action] => [key, action])))
     }, 60)
   }
 

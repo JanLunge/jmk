@@ -12,8 +12,6 @@ use jmk_core::{
     Combo,
     ComboOptions,
 };
-#[cfg(test)]
-use jmk_proto::PointerWiring;
 use jmk_proto::{
     Doubles,
     HardwareConfig,
@@ -264,22 +262,7 @@ pub(super) fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
 #[cfg(test)]
 /// The first trackball, where firmware before the list kept its one.
 fn first_ball(config: &Config) -> PointingConfig {
-    let ball = config.pointers.iter().find_map(|pointer| match pointer.wiring {
-        PointerWiring::Pmw33xx(sensor) => Some((sensor, pointer)),
-        _ => None,
-    });
-    match ball {
-        Some((sensor, ball)) => PointingConfig {
-            sensor: Some(sensor),
-            cpi: ball.cpi,
-            swap_xy: ball.swap_xy,
-            invert_x: ball.invert_x,
-            invert_y: ball.invert_y,
-            scroll: ball.scroll,
-            scroll_counts: ball.scroll_counts,
-        },
-        None => PointingConfig::NONE,
-    }
+    config.pointers.iter().find_map(Pointer::pointing).unwrap_or(PointingConfig::NONE)
 }
 
 #[cfg(test)]

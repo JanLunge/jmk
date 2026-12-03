@@ -8,6 +8,7 @@ import { role, type Session } from './lib/session'
 import { runSmoothScrolling, scrollingBoards } from './lib/smoothscroll'
 import Editor from './views/Editor.vue'
 import Home from './views/Home.vue'
+import Tester from './views/Tester.vue'
 import Wizard from './views/Wizard.vue'
 
 /** The keyboards that are open: the two halves of a split are one keyboard. */
@@ -23,8 +24,11 @@ const keyboards = computed(() => {
   return list
 })
 const nameOf = (halves: Session[]) => halves.find((half) => half.meta.name)?.meta.name || (halves.length > 1 ? 'Split keyboard' : halves[0].transport.label)
+/** The typing test for any keyboard is in front, whatever is open. */
+const testing = ref(false)
 /** Bring a keyboard to the front: the half that is in front already, else one that is plugged in. */
 function show(halves: Session[]) {
+  testing.value = false
   if (halves.some((half) => half.id === app.currentId)) return
   app.currentId = (halves.find((half) => !half.closed) ?? halves[0]).id
 }
@@ -42,7 +46,7 @@ watch(
 
 // The first screen and the wizard are one setup: going between them is a
 // fade in place, so what they share stays put. Anything else is a new page.
-const kind = computed(() => (!current.value ? 'home' : current.value.closed ? 'gone' : current.value.setup ? 'wizard' : 'editor'))
+const kind = computed(() => (testing.value ? 'tester' : !current.value ? 'home' : current.value.closed ? 'gone' : current.value.setup ? 'wizard' : 'editor'))
 const blending = ref(false)
 watch(
   [kind, () => app.currentId],
@@ -62,6 +66,8 @@ onMounted(() => {
   runSmoothScrolling(() => scrollingBoards(app.sessions, halvesOf))
   // A keyboard plugged in later (or back from a firmware update) opens by itself.
   if ('hid' in navigator) navigator.hid.addEventListener('connect', reconnectUsb)
+  // A keyboard that was open over USB may still be here over Bluetooth once its cable is pulled.
+  if ('hid' in navigator) navigator.hid.addEventListener('disconnect', () => setTimeout(reconnectUsb, 500))
 })
 </script>
 
@@ -79,7 +85,7 @@ onMounted(() => {
     </header>
     <div class="frame">
     <nav class="rail">
-      <button class="logo" :class="{ active: !current }" title="Home" @click="app.currentId = undefined">
+      <button class="logo" :class="{ active: !current && !testing }" title="Home" data-test="rail-home" @click="((testing = false), (app.currentId = undefined))">
         <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
           <rect x="3" y="8" width="26" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="2.2" />
           <rect v-for="i in 4" :key="i" :x="1 + i * 5.2" y="12" width="3.2" height="3.2" rx="1" fill="currentColor" />
@@ -91,7 +97,7 @@ onMounted(() => {
           v-for="halves in keyboards"
           :key="halves[0].id"
           class="board"
-          :class="{ active: halves.some((half) => half.id === app.currentId), closed: halves.every((half) => half.closed) }"
+          :class="{ active: !testing && halves.some((half) => half.id === app.currentId), closed: halves.every((half) => half.closed) }"
           :title="nameOf(halves)"
           data-test="rail-keyboard"
           @click="show(halves)"
@@ -103,12 +109,20 @@ onMounted(() => {
           <span v-if="halves[0].transport.kind === 'virtual'" class="badge" title="Virtual keyboard">v</span>
         </button>
       </TransitionGroup>
+      <span class="grow" />
+      <button class="logo" :class="{ active: testing }" title="Try any keyboard: the typing test, also for one that is not open here" data-test="rail-tester" @click="testing = true">
+        <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="16" cy="17" r="10" />
+          <path d="M16 17V11M12 4h8" />
+        </svg>
+      </button>
     </nav>
 
     <main class="main">
       <div class="view">
       <Transition :name="blending ? 'blend' : 'rise'" :mode="blending ? undefined : 'out-in'">
-        <Home v-if="!current" key="home" />
+        <Tester v-if="testing" key="tester" />
+        <Home v-else-if="!current" key="home" />
         <div v-else-if="current.closed" :key="current.id + 'gone'" class="gone col">
           <template v-if="current.restarting">
             <div class="busy col" role="status" aria-live="polite" data-test="busy">

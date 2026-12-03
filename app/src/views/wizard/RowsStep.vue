@@ -1,44 +1,45 @@
 <script setup lang="ts">
-// Rows: where each one ends.
+// Rows: where each one ends. The app guesses them from the number of keys;
+// the user fixes what is off, by pressing or clicking a row's last key on the
+// stage (KeyStage.vue), and drags a key that was pressed out of turn to where
+// it belongs. This is what is said above the keys (`head`) and below them (`tail`).
 import { useWizard } from './useWizard'
 
-const { go, isSplit, setupOf, ordered, shown, sideName, endsOf, rowsOf, strayKey, toggleRowEnd } = useWizard()
+defineProps<{ part: 'head' | 'tail' }>()
+
+const { strayKey, keyTotal, rowsGuessed, rowShapes, rowShape, pickShape } = useWizard()
 </script>
 
 <template>
-  <section class="page centre">
-    <h1>Press the last key of each row.</h1>
+  <section v-if="part === 'head'" class="part centre">
+    <h1>{{ rowsGuessed ? 'Are these your rows?' : 'Press the last key of each row.' }}</h1>
     <p class="muted lead">
-      You pressed the keys row by row. The key at the right end of each row tells the app where the next row
-      starts, so the picture comes out like your keyboard. Press one again to take it back.
+      <template v-if="rowsGuessed">{{ keyTotal }} keys usually sit like this. A dashed key probably ends its row: if a row ends elsewhere, press its last key or click it.</template>
+      <template v-else>Press it on the keyboard or click it here. That tells the app where the next row starts.</template>
+      A key in the wrong place? Drag it to where it belongs.
     </p>
-    <div class="halves" :class="{ single: !isSplit }">
-      <div v-for="(half, index) in ordered" :key="half.id" class="half col" :class="{ live: isSplit && shown === half }">
-        <div v-if="isSplit" class="row half-name">
-          <span class="chip" :class="{ accent: shown === half }">{{ sideName(half) }}</span>
-          <span class="muted small">{{ rowsOf(half).length }} {{ rowsOf(half).length === 1 ? 'row' : 'rows' }}</span>
-        </div>
-        <div class="lines col" :class="{ inner: isSplit && index === 0 }" :data-test="'rows-' + (index + 1)">
-          <div v-for="(line, at) in rowsOf(half)" :key="at" class="line row">
-            <button
-              v-for="n in line"
-              :key="n"
-              class="row-key"
-              :class="{ end: endsOf(half).includes(n), last: shown === half && setupOf(half).collector.last === n }"
-              :title="endsOf(half).includes(n) ? 'Ends its row. Click to take that back.' : 'Click if this is the last key of its row'"
-              :data-test="'row-key-' + (index + 1) + '-' + n"
-              @click="toggleRowEnd(half, n)"
-            >
-              {{ n + 1 }}
-            </button>
-          </div>
-        </div>
+  </section>
+  <section v-else class="part centre tail">
+    <!-- Several keyboards have this many keys: which one is it like? -->
+    <div v-if="rowShapes.length > 1" class="col shapes" data-test="shapes">
+      <span class="muted small">Keyboards with {{ keyTotal }} keys</span>
+      <div class="row chips">
+        <button
+          v-for="each in rowShapes"
+          :key="each.id"
+          class="shape col"
+          :class="{ on: rowsGuessed && each === rowShape }"
+          :title="each.about"
+          :data-test="'shape-' + each.id"
+          @click="pickShape(each.id)"
+        >
+          <span>{{ each.name }}</span>
+          <span v-if="each.known.length" class="like">like the {{ each.known.join(', ') }}</span>
+        </button>
       </div>
     </div>
     <Transition name="rise">
-      <div v-if="strayKey" class="note warn" data-test="stray-key">
-        That key was not pressed before. <button class="link" @click="go('keys')">Go back</button> to add it.
-      </div>
+      <div v-if="strayKey" class="note" data-test="stray-key">That key was not pressed before, so it is added at the end. Drag it to where it belongs.</div>
     </Transition>
   </section>
 </template>
@@ -46,60 +47,54 @@ const { go, isSplit, setupOf, ordered, shown, sideName, endsOf, rowsOf, strayKey
 <style scoped src="./wizard.css"></style>
 
 <style scoped>
-/* Rows and letters */
-.lines {
-  gap: 6px;
-  align-self: stretch;
+.tail {
+  gap: 12px;
 }
 
-.lines.inner {
-  align-items: flex-end;
+.shapes {
+  gap: 6px;
+  align-items: center;
 }
 
-.line {
-  gap: 6px;
+.chips {
+  gap: 8px;
   flex-wrap: wrap;
+  justify-content: center;
 }
 
-.row-key {
-  position: relative;
-  width: 38px;
-  height: 38px;
-  border: none;
-  border-radius: 9px;
-  background: var(--cap-top);
-  border-bottom: 4px solid var(--cap);
-  color: var(--text);
-  font-weight: 700;
-  font-size: 0.85rem;
+/* A keyboard this one may be like: a chip with its name and who else is built that way. */
+.shape {
+  gap: 1px;
+  padding: 6px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.88rem;
+  text-align: left;
   cursor: pointer;
   transition:
-    background 0.15s,
-    box-shadow 0.15s;
+    border-color 0.2s var(--ease),
+    color 0.2s var(--ease),
+    background 0.2s var(--ease);
 }
 
-.row-key:hover {
-  box-shadow: 0 0 0 2px var(--muted);
+.shape:hover {
+  color: var(--text);
 }
 
-.row-key.end {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.row-key.end::after {
-  content: '↵';
-  position: absolute;
-  right: -5px;
-  top: -7px;
-  width: 17px;
-  height: 17px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--panel);
-  border: 1px solid var(--accent);
+.shape.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
   color: var(--accent);
-  font-size: 0.65rem;
+}
+
+.like {
+  font-size: 0.74rem;
+  opacity: 0.8;
+}
+
+.small {
+  font-size: 0.8rem;
 }
 </style>

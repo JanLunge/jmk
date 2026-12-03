@@ -245,8 +245,9 @@ app.whenReady().then(() => {
   ipcMain.handle('jmk:allow-access', allowAccess)
   if (process.platform === 'darwin') serveScrolling(ipcMain)
   const window = new BrowserWindow({
-    width: 1280,
-    height: 880,
+    // Room for the keyboard's picture above what is done to it, on a screen that has it.
+    width: 1440,
+    height: 980,
     minWidth: 900,
     minHeight: 640,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#171717' : '#f3f1ec',

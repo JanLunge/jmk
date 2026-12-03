@@ -1,12 +1,13 @@
 <script setup lang="ts">
-// Where the three rows of letters are, and which arrangement goes on them.
+// Where the three rows of letters are, and which arrangement goes on them;
+// and where the row of digits is, on a keyboard that has one.
 // The rows are shown by dragging along them on the picture of the keyboard.
 import { computed, ref } from 'vue'
 import KeyboardView from './KeyboardView.vue'
 import type { Legend } from '../lib/keycodes'
 import { hasKey } from '../lib/layout'
 import type { KeyGeometry } from '../lib/protocol'
-import { ALPHA_ROW_LENGTH, ALPHA_ROW_NAMES, ALPHAS, rowFrom } from '../lib/starter'
+import { ALPHA_ROW_LENGTH, ALPHA_ROW_NAMES, ALPHAS, NUMBER_ROW, NUMBER_ROW_NAME, rowFrom } from '../lib/starter'
 
 const props = defineProps<{
   layout: KeyGeometry[]
@@ -15,12 +16,20 @@ const props = defineProps<{
   /** Knobs to draw, as in the keymap. */
   knobs?: number[]
 }>()
-/** The key positions of the top, home and bottom row, left to right. */
+/** The key positions of the top, home and bottom row, left to right, and after them those of the number row, if it is placed. */
 const rows = defineModel<number[][]>('rows', { required: true })
 /** The id of the arrangement. */
 const alphasId = defineModel<string>('alphas', { required: true })
 
 const alphas = computed(() => ALPHAS.find((a) => a.id === alphasId.value) ?? ALPHAS[0])
+/** What goes on each row: the three letter rows, then the digits. */
+const texts = computed(() => [...alphas.value.rows, NUMBER_ROW])
+/** The rows as they are drawn: the digits on top, where they sit on a keyboard. */
+const SHOWN = [
+  { row: 3, name: NUMBER_ROW_NAME },
+  ...ALPHA_ROW_NAMES.map((name, row) => ({ row, name })),
+]
+const keysOf = (row: number) => rows.value[row] ?? []
 const paintable = (pos: number) => (props.keys ? props.keys.includes(pos) : hasKey(props.layout[pos])) && !props.knobs?.includes(pos)
 const placed = computed(() => rows.value.some((row) => row.length > 0))
 /** The row the next drag fills: the first empty one, until the user picks another. */
@@ -30,7 +39,7 @@ const stroke = ref<number[]>([])
 function legend(pos: number): Legend | undefined {
   const row = rows.value.findIndex((keys) => keys.includes(pos))
   if (row < 0) return { main: '', kind: 'empty' }
-  return { main: (alphas.value.rows[row][rows.value[row].indexOf(pos)] ?? '').toUpperCase(), kind: 'key' }
+  return { main: (texts.value[row][rows.value[row].indexOf(pos)] ?? '').toUpperCase(), kind: 'key' }
 }
 
 const posAt = (event: PointerEvent) => {
@@ -55,9 +64,11 @@ function down(pos: number) {
         ? [...touched].sort((a, b) => props.layout[a].x - props.layout[b].x).slice(0, ALPHA_ROW_LENGTH)
         : rowFrom(props.layout, touched[0]).filter(paintable)
     // A key holds one letter: it leaves the row it was in before.
-    const next = rows.value.map((keys, index) => (index === paintAt.value ? row : keys.filter((key) => !row.includes(key))))
-    rows.value = next
-    const open = next.findIndex((keys) => !keys.length)
+    const next = [0, 1, 2, 3].map((index) => (index === paintAt.value ? row : keysOf(index).filter((key) => !row.includes(key))))
+    // The number row is only kept once it has keys: most keyboards this is used on have none.
+    rows.value = next[3].length ? next : next.slice(0, 3)
+    // On to the next letter row; the number row is only painted when picked.
+    const open = next.slice(0, 3).findIndex((keys) => !keys.length)
     if (open >= 0) paintAt.value = open
   }
   window.addEventListener('pointermove', move)
@@ -80,20 +91,20 @@ const spaced = (text: string) => text.toUpperCase().split('').join(' ')
     </div>
     <div class="row rows">
       <button
-        v-for="(name, row) in ALPHA_ROW_NAMES"
+        v-for="{ row, name } in SHOWN"
         :key="row"
         class="letter-row col"
-        :class="{ on: paintAt === row, done: rows[row].length > 0 }"
+        :class="{ on: paintAt === row, done: keysOf(row).length > 0, extra: row === 3 }"
         :title="'Click, then drag along this row on the keyboard'"
         :data-test="'letter-row-' + row"
         @click="paintAt = row"
       >
-        <span class="small">{{ name }}<template v-if="rows[row].length"> · {{ rows[row].length }} keys</template></span>
-        <span class="mono">{{ spaced(alphas.rows[row]) }}</span>
+        <span class="small">{{ name }}<template v-if="keysOf(row).length"> · {{ keysOf(row).length }} keys</template><template v-else-if="row === 3"> · if it has one</template></span>
+        <span class="mono">{{ spaced(texts[row]) }}</span>
       </button>
     </div>
     <p class="muted small hint" data-test="letters-hint">
-      Drag along the row that holds <strong class="mono">{{ spaced(alphas.rows[paintAt].slice(0, 5)) }}</strong>…, or click its first key.
+      Drag along the row that holds <strong class="mono">{{ spaced(texts[paintAt].slice(0, 5)) }}</strong>…, or click its first key.
     </p>
     <div class="draft">
       <KeyboardView :layout="layout" :legend="legend" :selected="stroke" :knobs="knobs ?? []" interactive data-test="letters-board" @down="down" />
@@ -159,6 +170,10 @@ const spaced = (text: string) => text.toUpperCase().split('').join(' ')
 .letter-row .mono {
   font-size: 0.8rem;
   letter-spacing: 0.04em;
+}
+
+.letter-row.extra {
+  border-style: dashed;
 }
 
 .letter-row.done {

@@ -410,11 +410,15 @@ export function addSession(session: Session, front = true): void {
   }
   // Over USB a half answers faster than over the cable: a half open both
   // ways stays the USB one.
-  if (session.transport.kind === 'cable') {
+  const old = app.sessions[index]
+  // Nor does Bluetooth replace USB: a keyboard that is plugged in and paired
+  // with this computer is reached both ways, and USB is the quick one.
+  if (session.transport.kind === 'cable' || (session.transport.kind === 'bluetooth' && old.transport.kind === 'usb' && !old.closed)) {
     session.client.close().catch(() => {})
+    // The keyboard answers whoever spoke last, and that was the connection just dropped: speak on the one kept.
+    if (session.transport.kind === 'bluetooth') old.client.meta().catch(() => {})
     return
   }
-  const old = app.sessions[index]
   // The same id keeps its place in the list, its split pairing and, if it
   // was in front, the view.
   session.id = old.id
@@ -483,10 +487,42 @@ export async function connectUsb(): Promise<void> {
   })
 }
 
-/** Open keyboards the user allowed before, without asking again. */
+let reconnecting = false
+let reconnectAgain = false
+/** How often a keyboard that did not open is tried again, and how long between tries. */
+const OPEN_TRIES = 3
+const OPEN_RETRY_MS = 400
+
+/**
+ * Open keyboards the user allowed before, without asking again. This runs
+ * by itself whenever a keyboard appears, so it is one run at a time (a
+ * device must not be opened twice at once), and a keyboard that is not ready
+ * the moment it shows up is tried again quietly: nobody asked for anything,
+ * so there is nothing to report a failure of.
+ */
 export async function reconnectUsb(): Promise<void> {
-  for (const device of await knownUsbDevices()) {
-    if (!device.opened) await attempt(() => openUsb(device))
+  if (reconnecting) {
+    reconnectAgain = true
+    return
+  }
+  reconnecting = true
+  try {
+    do {
+      reconnectAgain = false
+      for (const device of await knownUsbDevices()) {
+        for (let tried = 0; tried < OPEN_TRIES && !device.opened; tried++) {
+          try {
+            await openUsb(device)
+          } catch (error) {
+            console.warn('keyboard not opened yet', error)
+            await device.close().catch(() => {})
+            await new Promise((done) => setTimeout(done, OPEN_RETRY_MS))
+          }
+        }
+      }
+    } while (reconnectAgain)
+  } finally {
+    reconnecting = false
   }
 }
 

@@ -1,30 +1,24 @@
 <script setup lang="ts">
-// Pressing every key once, on one board or on both halves.
+// Pressing every key once, on one board or on both halves: what is said above
+// the keys (`head`) and below them (`tail`). The keys themselves are on the
+// stage between the two (KeyStage.vue).
 import BoardThumb from '../../components/BoardThumb.vue'
 import SplitPicture from '../../components/SplitPicture.vue'
 import { pinLabel } from '../../lib/boards'
 import { desktop } from '../../lib/desktop'
-import type { KeySignature } from '../../lib/infer'
-import type { Pin } from '../../lib/protocol'
-import type { Session } from '../../lib/session'
 import { useWizard } from './useWizard'
 
-const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, bump, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins } = useWizard()
+defineProps<{ part: 'head' | 'tail' }>()
 
-function describeKey(half: Session, key: KeySignature): string {
-  const name = (pin: Pin) => pinLabel(boardOf(half), pin)
-  if (key.kind === 'ground') return `${name(key.pin)} to ground`
-  if (key.kind === 'supply') return `${name(key.pin)} to supply`
-  return `${name(key.driven)} ↔ ${name(key.sensed)}${key.diode ? ' with diode' : ''}`
-}
+const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins } = useWizard()
 </script>
 
 <template>
-  <section class="page centre">
+  <section v-if="part === 'head'" class="part centre">
     <h1 data-test="keys-heading">{{ intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</h1>
     <p v-if="!keyTotal" class="muted lead">
-      <template v-if="intended">That tells the app which half is the left one. Then every key once, in any order.</template>
-      <template v-else>Any order. The app works out the wiring from it.</template>
+      <template v-if="intended">That tells the app which half is the left one. Then every key once: row by row from the top, each row from left to right.</template>
+      <template v-else>Row by row from the top, each row from left to right. The app works out the rest.</template>
     </p>
     <span v-if="intended && !keyTotal" class="muted small" data-test="experimental">Split keyboards are experimental.</span>
 
@@ -77,32 +71,8 @@ function describeKey(half: Session, key: KeySignature): string {
       </div>
     </Transition>
 
-    <div class="halves" :class="{ single: !isSplit }">
-      <div v-for="(half, index) in ordered" :key="half.id" class="half col" :class="{ live: isSplit && shown === half && keyTotal > 0 }" :data-test="'found-' + (index + 1)">
-        <div v-if="isSplit" class="row half-name">
-          <span class="chip" :class="{ accent: shown === half && keyTotal > 0 }">{{ firstId ? sideName(half) : index ? 'the other half' : 'one half' }}</span>
-          <span class="muted small">
-            <template v-if="setupOf(half).collector.keys.length">{{ setupOf(half).collector.keys.length }} keys</template>
-            <template v-else>no key pressed on this half yet</template>
-          </span>
-        </div>
-        <div class="found" :data-test="half === session ? 'found' : 'found-other'">
-          <TransitionGroup name="pop">
-            <div
-              v-for="(key, n) in setupOf(half).collector.keys"
-              :key="describeKey(half, key)"
-              class="found-key"
-              :class="{ last: shown === half && setupOf(half).collector.last === n }"
-              :title="describeKey(half, key)"
-            >
-              <span :key="shown === half && setupOf(half).collector.last === n ? bump : 0" class="cap">{{ n + 1 }}</span>
-              <button class="remove" title="Not a key" @click="setupOf(half).collector.remove(n)">×</button>
-            </div>
-          </TransitionGroup>
-        </div>
-      </div>
-    </div>
-
+  </section>
+  <section v-else class="part centre">
     <Transition name="rise">
       <div v-if="halves.some((half) => setupOf(half).collector.confused)" class="note warn">
         That looked like more than one key at the same instant. Press them one after the other.
@@ -136,16 +106,7 @@ function describeKey(half: Session, key: KeySignature): string {
       <!-- A nod to how this works: the pins light up as keys are pressed. -->
       <button class="mcu row" data-test="show-pins" @click="pins = true">
         <BoardThumb :board="boardOf(shown)" :active="[...setupOf(shown).collector.active]" :taken="takenPins" />
-        <span class="col">
-          <strong>{{ boardName }}</strong>
-          <span class="muted small">
-            <template v-if="setupOf(shown).collector.last !== undefined">
-              {{ describeKey(shown, setupOf(shown).collector.keys[setupOf(shown).collector.last!]) }}
-            </template>
-            <template v-else>its pins light up as you press</template>
-          </span>
-          <span class="more small">show the pins ›</span>
-        </span>
+        <span class="muted small">{{ boardName }} · <span class="more">how it finds the keys ›</span></span>
       </button>
     </div>
   </section>
@@ -176,20 +137,26 @@ function describeKey(half: Session, key: KeySignature): string {
 }
 
 .mcu {
-  gap: 10px;
+  gap: 8px;
   align-items: center;
-  padding: 6px 12px 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
+  padding: 2px 6px;
+  border: none;
+  background: none;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.2s var(--ease);
 }
 
 .mcu:hover {
-  border-color: var(--muted);
+  opacity: 1;
+}
+
+.mcu :deep(svg) {
+  height: 34px;
+  width: auto;
 }
 
 .mcu .more {
@@ -246,15 +213,23 @@ function describeKey(half: Session, key: KeySignature): string {
 
 .found {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 8px;
   min-height: 48px;
   align-self: stretch;
-  align-items: center;
 }
 
 .found-key {
   position: relative;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.found-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .cap {

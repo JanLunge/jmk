@@ -10,6 +10,7 @@ jmk-core = { path = "../../crates/jmk-core" }
 jmk-proto = { path = "../../crates/jmk-proto" }
 jmk-device = { path = "../../crates/jmk-device" }
 jmk-embassy = { path = "../../crates/jmk-embassy" }
+log = { version = "0.4", default-features = false }
 
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
 embassy-nrf = { version = "0.11", features = ["nrf52840", "time-driver-rtc1", "nfc-pins-as-gpio", "unstable-pac"] }

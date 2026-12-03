@@ -77,13 +77,22 @@ export const ruleRemoved = (group: LightGroup, at: number): LightGroup | undefin
   group.rules.length > 1 ? { ...group, rules: group.rules.filter((_, each) => each !== at) } : undefined
 
 /** The states a light can show. `levels`: firmware with a brightness per indicator and the top layer's colour. */
-export const indicatorStates = (levels: boolean, layerCount: number): IndicatorState[] => [
+export const indicatorStates = (levels: boolean, layerCount: number, radio = false): IndicatorState[] => [
   { shows: 'CapsLock', name: 'Caps Lock' },
   { shows: 'NumLock', name: 'Num Lock' },
   { shows: 'ScrollLock', name: 'Scroll Lock' },
   ...(levels && layerCount > 1 ? [{ shows: 'TopLayer' as const, name: 'Current layer' }] : []),
   // Layer 0 is always on.
   ...[...Array(Math.max(0, layerCount - 1)).keys()].map((index) => ({ shows: { Layer: index + 1 }, name: `Layer ${index + 1}` })),
+  // `radio`: a keyboard with Bluetooth whose firmware has lights for it.
+  ...(radio
+    ? [
+        ...[0, 1, 2, 3].map((profile) => ({ shows: { Profile: profile }, name: `Bluetooth profile ${profile + 1} in use` })),
+        { shows: 'Connected' as const, name: 'Bluetooth connected' },
+        { shows: 'Unpaired' as const, name: 'Bluetooth ready to pair' },
+        { shows: 'Reaching' as const, name: 'Bluetooth device not in reach' },
+      ]
+    : []),
 ]
 
 /** The colours of the layers above the base, for a light that shows them. */

@@ -3,6 +3,7 @@ use jmk_proto::{
     BatteryLevel,
     LinkConfig,
     Pin,
+    WirelessStatus,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,16 @@ pub trait Pins {
     /// or not measured; called on every tick. A port with a radio reports
     /// the lower of the two levels to its hosts.
     fn other_battery(&mut self, _level: Option<BatteryLevel>) {}
+    /// The hosts this board is paired with over its radio; `None` on a
+    /// board without one.
+    fn wireless(&self) -> Option<WirelessStatus> {
+        None
+    }
+    /// Forget the other half of a split joined by radio; see
+    /// [`jmk_proto::Request::ForgetOtherHalf`]. False on a board without one.
+    fn forget_other_half(&mut self) -> bool {
+        false
+    }
     /// The pins that can carry an I2C bus's data line (SDA) and those that
     /// can carry its clock (SCL), one bit per pin, as the chip's I2C
     /// hardware allows; `None` on a chip without such a rule. Used to look

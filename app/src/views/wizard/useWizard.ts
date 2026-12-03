@@ -3,7 +3,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, watch, type InjectionKey } from 'vue'
 import type { PinRole } from '../../components/BoardDiagram.vue'
 import type { PictureBoard } from '../../components/SplitPicture.vue'
-import { app, attempt, benchOf, pairUp, partnerOf, relink, toast } from '../../lib/app'
+import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
 import { boardsFor, chipLabel, findBoard, genericBoard, pinLabel, pinsOfAnyShape, shapeFromPins, wirablePins } from '../../lib/boards'
 import type { BootDrive } from '../../lib/desktop'
 import { localPositions, parseDefinition, type Definition } from '../../lib/definition'
@@ -14,10 +14,14 @@ import { acknowledge } from '../../lib/sound'
 import { inferWiring } from '../../lib/infer'
 import { moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
-import { ALPHAS, letterActions, rowLayout, splitRows } from '../../lib/starter'
+import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
+import { pictureOf, suggestions, type SuggestOptions } from '../../lib/suggest'
+import { keyboardsOf } from '../../lib/catalogue'
+import { setModel } from '../../lib/model'
+import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { addFoundTrackpads, applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setHardware, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
+import { addFoundTrackpads, applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setHardware, setLayerCount, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
@@ -50,13 +54,17 @@ interface Kept {
   history: string[]
 }
 const kept = new Map<string, Kept>()
+/** The least time two halves with a radio are shown reaching for each other. */
+const RADIO_SHOWN_MS = 1500
+/** How long two halves get to find each other by radio before the setup says they did not. */
+const RADIO_WAIT_MS = 20_000
 
 /** Set up the wizard for a board, and hand it to the steps. Called once from the wizard's setup. */
 export function createWizard(props: { session: Session }) {
   // Pressing the keys is the setup. The controller and the split pages are
   // side trips for boards that need them; 'result' only shows when the
   // wiring could not be read.
-  const STEPS = ['board', 'shape', 'keys', 'rows', 'letters', 'result'] as const
+  const STEPS = ['board', 'shape', 'keys', 'rows', 'suggest', 'letters', 'result'] as const
   type Step = (typeof STEPS)[number]
   const resumed = resume.get(props.session.id)
   const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
@@ -65,9 +73,21 @@ export function createWizard(props: { session: Session }) {
   const stepIndex = computed(() => STEPS.indexOf(step.value))
   const direction = ref<'forward' | 'back'>('forward')
 
+  /** Steps that show the keys: between them the keys travel, and the page does not slide. */
+  const KEY_STEPS: Step[] = ['keys', 'rows', 'suggest', 'letters']
+  /** Steps that share one stage: the keys stay on screen and move by themselves. */
+  const STAGE_STEPS: Step[] = ['keys', 'rows', 'suggest', 'letters']
+  const morphing = ref(false)
   function go(to: Step) {
     direction.value = STEPS.indexOf(to) > stepIndex.value ? 'forward' : 'back'
-    step.value = to
+    if (!KEY_STEPS.includes(to) || !KEY_STEPS.includes(step.value) || (STAGE_STEPS.includes(to) && STAGE_STEPS.includes(step.value))) {
+      step.value = to
+      return
+    }
+    morphing.value = true
+    void morph(() => {
+      step.value = to
+    }, 6).finally(() => (morphing.value = false))
   }
 
   // --- Board -----------------------------------------------------------------
@@ -199,6 +219,7 @@ export function createWizard(props: { session: Session }) {
   async function findCable(quiet = false) {
     const candidate = other.value
     if (!candidate || cable.state === 'searching') return
+    byRadio.value = false
     cable.state = 'searching'
     cable.progress = 0
     cable.problem = ''
@@ -324,6 +345,65 @@ export function createWizard(props: { session: Session }) {
     adopt(candidate)
   }
 
+  /** The search on screen is for the other half's radio, not for a cable. */
+  const byRadio = ref(false)
+  /** Which halves hear the other one over the radio right now, by id. */
+  const heard = reactive<Record<string, boolean>>({})
+  /**
+   * Join two halves with a radio for real, and watch it happen: each is told
+   * its part, the main half looks for the other, they pair, and each says
+   * whose radio it hears. Only when both name each other are they taken as
+   * joined. The firmware keeps the pairing in flash from that moment; which
+   * half is the main one is saved with the rest when the setup ends.
+   */
+  async function joinByRadio() {
+    const candidate = other.value
+    if (!candidate || cable.state === 'searching') return
+    byRadio.value = true
+    cable.state = 'searching'
+    cable.progress = 0
+    cable.problem = ''
+    alone.value = false
+    const pair = [props.session, candidate]
+    const before = pair.map((half) => half.hardware)
+    for (const half of pair) heard[half.id] = false
+    const wasProbing = probing
+    await stopProbing()
+    let joinedNow = false
+    try {
+      for (const [index, half] of pair.entries()) {
+        await setHardware(half, { ...half.hardware, split: { Half: { link: { Ble: { main: index === 0 } }, offset: 0 } } })
+      }
+      const started = Date.now()
+      while (Date.now() - started < RADIO_WAIT_MS && !pair.some((half) => half.closed)) {
+        await new Promise((done) => setTimeout(done, 250))
+        for (const half of pair) half.split = await half.client.splitStatus()
+        heard[pair[0].id] = cabled(pair[0], pair[1])
+        heard[pair[1].id] = cabled(pair[1], pair[0])
+        cable.progress = (Date.now() - started) / RADIO_WAIT_MS
+        // Long enough on screen to be seen, also where the radios are quick.
+        if (heard[pair[0].id] && heard[pair[1].id] && Date.now() - started >= RADIO_SHOWN_MS) {
+          joinedNow = true
+          break
+        }
+      }
+    } catch (error) {
+      cable.problem = error instanceof Error ? error.message : String(error)
+    }
+    if (joinedNow) {
+      linkByRadio()
+      // Let the tick between the halves be seen before the keys take over.
+      found.value = true
+      setTimeout(() => (found.value = false), 1400)
+    } else {
+      // Not joined: neither half keeps waiting for the other.
+      for (const [index, half] of pair.entries()) if (!half.closed) await attempt(() => setHardware(half, before[index]))
+      cable.state = 'failed'
+      cable.problem ||= 'The halves did not find each other by Bluetooth. Keep them close together and switched on.'
+    }
+    if (wasProbing && step.value === 'keys' && !probing) await startProbing()
+  }
+
   /** The half chosen as the main one; until there is a choice, the half whose keys come first. */
   const chosenMain = ref(mine.mainId)
   watch(chosenMain, (id) => (mine.mainId = id))
@@ -416,7 +496,24 @@ export function createWizard(props: { session: Session }) {
     return reachable(half).filter((pin) => !reserved.has(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.lighting.pin)
   }
 
+  /**
+   * What the boards reported while looking for keys, each change with its
+   * time: for finding out why a board reads a press oddly. Read it from the
+   * developer console as `__pogProbeLog`.
+   */
+  const probeLog: { at: number; half: string; contacts: Contact[] }[] = []
+  const lastReport = new Map<string, string>()
+  ;(globalThis as { __pogProbeLog?: unknown }).__pogProbeLog = probeLog
+  function noteProbe(half: Session, contacts: Contact[]) {
+    const now = JSON.stringify(contacts)
+    if (lastReport.get(half.id) === now) return
+    lastReport.set(half.id, now)
+    probeLog.push({ at: Math.round(performance.now()), half: half.id, contacts })
+    if (probeLog.length > 2000) probeLog.shift()
+  }
+
   function onProbe(half: Session, contacts: Contact[]) {
+    noteProbe(half, contacts)
     const setup = setupOf(half)
     if (setup.finder) {
       const pins = setup.finder.update(contacts)
@@ -453,15 +550,92 @@ export function createWizard(props: { session: Session }) {
   // The keys were pressed row by row. Pressing the last key of each row once
   // more tells where the rows end, and the picture can be drawn from that.
   /** Per half, the keys (by their place in press order) that end a row. */
-  const rowEnds = ref<Record<string, number[]>>({})
-  const endsOf = (half: Session) => rowEnds.value[half.id] ?? []
+  /**
+   * Per half, what the user did about the row ends: the keys they made one
+   * (`set`), by their place in press order, and the guessed ones they took
+   * back (`dropped`). A half without an entry has its rows as guessed.
+   */
+  const rowEnds = ref<Record<string, { set: number[]; dropped: number[] }>>({})
+  /**
+   * The row ends the app guesses from the number of keys: those of the
+   * likeliest keyboard with that many. They stand until the user sets one.
+   */
+  /** The suggestion whose rows are the guess, once the user picked one. */
+  const guessId = ref<string>()
+  function guessedEnds(half: Session): number[] {
+    void bump.value
+    const count = setupOf(half).collector.keys.length
+    // Each half on its own: the other one's keys may not be pressed yet, and the halves of a split are usually alike.
+    const index = Math.max(0, results.value.findIndex((each) => each.half === half))
+    const likely = suggestions(isSplit.value ? [count, count] : [count])
+    // The shape picked on the rows screen, where several keyboards have this many keys; the likeliest until then.
+    const rows = (likely.find((each) => each.id === guessId.value) ?? likely[0])?.halves[isSplit.value ? index : 0]?.rows
+    if (!rows) return []
+    let at = 0
+    // The last row ends where the keys do, which needs no mark.
+    return rows.slice(0, -1).map((length) => (at += length) - 1)
+  }
+  /** A row end that is the app's guess and not the user's doing. */
+  const isGuessedEnd = (half: Session, n: number) => endsOf(half).includes(n) && !rowEnds.value[half.id]?.set.includes(n)
+  /**
+   * Where the rows probably end while keys are still being pressed: as
+   * guessed for this many keys, and until there is a guess, after every
+   * fifth key of a split's half, whose rows are five keys more often than not.
+   */
+  function likelyEnds(half: Session): number[] {
+    const guessed = guessedEnds(half)
+    if (guessed.length || !isSplit.value) return guessed
+    const count = setupOf(half).collector.keys.length
+    return [...Array(Math.floor(count / 5)).keys()].map((row) => row * 5 + 4)
+  }
+  function endsOf(half: Session): number[] {
+    const own = rowEnds.value[half.id]
+    const guessed = guessedEnds(half)
+    if (!own) return guessed
+    return [...new Set([...own.set, ...guessed.filter((end) => !own.dropped.includes(end))])].sort((a, b) => a - b)
+  }
+  /** The rows are as the app guessed them, not as the user set them. */
+  const rowsGuessed = computed(() => halves.value.every((half) => !rowEnds.value[half.id]) && halves.value.some((half) => guessedEnds(half).length > 0))
   const rowsOf = (half: Session) => splitRows(setupOf(half).collector.keys.length, endsOf(half))
   const rowsMarked = computed(() => halves.value.some((half) => endsOf(half).length > 0))
-  /** A key pressed here that was not pressed before. */
+  /** A key pressed here that was not pressed before: it joins the others, at the end. */
   const strayKey = ref(false)
+  /** A name for a key that stays its own from step to step, whatever its place in the order. */
+  function morphId(half: Session, n: number): string | undefined {
+    const key = setupOf(half).collector.keys[n]
+    if (!key) return undefined
+    const pins = key.kind === 'link' ? `l${key.driven}-${key.sensed}` : `${key.kind[0]}${key.pin}`
+    return `${halves.value.indexOf(half)}:${pins}${key.inverted ? 'i' : ''}`
+  }
+  /** Drag a key to another place in the order it was pressed in. */
+  function moveKey(half: Session, from: number, to: number) {
+    setupOf(half).collector.move(from, to)
+    shownId.value = half.id
+    bump.value++
+  }
+  /** A click on a key of the rows screen: it ends its row, or stops ending it. */
   function toggleRowEnd(half: Session, n: number) {
-    const ends = endsOf(half)
-    rowEnds.value = { ...rowEnds.value, [half.id]: ends.includes(n) ? ends.filter((end) => end !== n) : [...ends, n] }
+    const { set, dropped } = rowEnds.value[half.id] ?? { set: [], dropped: [] }
+    const without = (list: number[]) => list.filter((end) => end !== n)
+    const next = set.includes(n)
+      ? { set: without(set), dropped: [...dropped, n] }
+      : endsOf(half).includes(n)
+        ? { set, dropped: [...dropped, n] }
+        : { set: [...set, n], dropped: without(dropped) }
+    rowEnds.value = { ...rowEnds.value, [half.id]: next }
+    shownId.value = half.id
+  }
+  /**
+   * A key pressed on the keyboard, on the rows screen: its row ends there,
+   * for sure. Pressed again, it does not. The rows are pressed from the top,
+   * so a guessed end before this one that was not pressed itself is wrong
+   * and goes; the guesses after it stay until their rows are reached.
+   */
+  function pressRowEnd(half: Session, n: number) {
+    const { set, dropped } = rowEnds.value[half.id] ?? { set: [], dropped: [] }
+    if (set.includes(n)) return toggleRowEnd(half, n)
+    const passed = guessedEnds(half).filter((end) => end < n && !set.includes(end))
+    rowEnds.value = { ...rowEnds.value, [half.id]: { set: [...set, n], dropped: [...new Set([...dropped.filter((end) => end !== n), ...passed])] } }
     shownId.value = half.id
   }
   function onRowPress(half: Session, contacts: Contact[]) {
@@ -470,22 +644,27 @@ export function createWizard(props: { session: Session }) {
     const [count, presses] = [collector.keys.length, collector.presses]
     collector.update(contacts.filter((c) => !('Ground' in c && encoderPins.has(c.Ground))))
     if (collector.keys.length > count) {
-      // Not one of the keys found before: it has no place in the order yet.
-      collector.remove(collector.keys.length - 1)
+      // A key that was missed before. It goes to the end, and is dragged from there to where it belongs.
+      mine.history.push(half.id)
+      shownId.value = half.id
       strayKey.value = true
     } else if (collector.presses > presses && collector.last !== undefined) {
       strayKey.value = false
-      toggleRowEnd(half, collector.last)
+      pressRowEnd(half, collector.last)
     }
     bump.value++
   }
   // Other keys, other rows.
   watch(keyTotal, () => {
+    // A key added on the rows screen joins at the end: the rows set there stay.
+    if (step.value === 'rows') return
     rowEnds.value = {}
     strayKey.value = false
   })
 
   let probing = false
+  /** How long a screen of the setup takes to come up. */
+  const SCREEN_MS = 300
   const allCandidates = () => halves.value.map((half) => half.id + ':' + candidatesOf(half).join(',')).join(';')
   async function startProbing() {
     // The keys found so far stay, except those on pins that are no longer
@@ -508,6 +687,8 @@ export function createWizard(props: { session: Session }) {
     probing = true
     for (const half of halves.value) {
       ensure(half)
+      // Nothing counts as a press until the screen has been there for a moment.
+      setupOf(half).collector.rest(SCREEN_MS)
       half.client.onProbe = (contacts) => onProbe(half, contacts)
       await attempt(() => half.client.startProbe(candidatesOf(half)))
     }
@@ -539,8 +720,8 @@ export function createWizard(props: { session: Session }) {
     else if (!listens(now) && now !== 'result') await stopProbing()
   })
   watch(searchUnasked, (now) => now && findCable(true))
-  watch(radioUnasked, (now) => now && linkByRadio())
-  aboutToSearch.value = searchUnasked.value && !led.has(props.session.id)
+  watch(radioUnasked, (now) => now && joinByRadio())
+  aboutToSearch.value = (searchUnasked.value || radioUnasked.value) && !led.has(props.session.id)
   // A half that was unplugged keeps its place and its keys. When it is back it
   // is a new connection to the same board: tell it again what to look at.
   watch(second, async (now, before) => {
@@ -569,7 +750,7 @@ export function createWizard(props: { session: Session }) {
     if (partner && !partner.cable && mine.cables.has(partner.id)) partner.cable = mine.cables.get(partner.id)
     if (partner && !partner.radio && mine.radios.has(partner.id)) partner.radio = mine.radios.get(partner.id)
     if (partner && !partner.closed && joined(partner) && joined(props.session) && canSplit(partner) && canSplit(props.session)) adopt(partner)
-    else if (radioUnasked.value) linkByRadio()
+    else if (radioUnasked.value) await joinByRadio()
     else if (searchUnasked.value) {
       aboutToSearch.value = false
       await findCable(true)
@@ -649,6 +830,110 @@ export function createWizard(props: { session: Session }) {
     return map
   })
 
+  // --- What it most likely is ---------------------------------------------------
+  // The number of keys says a lot: the usual sizes each have a usual picture
+  // and keymap. The setup offers them, so nobody has to mark rows or place
+  // letters unless their keyboard is unlike the others.
+  /** What a keyboard with these many keys usually is, the likeliest first. */
+  const offered = computed(() => {
+    void bump.value
+    return suggestions(results.value.map(({ half }) => setupOf(half).collector.keys.length))
+  })
+  const suggestionId = ref<string>()
+  /** The user said none of the suggestions is their keyboard. */
+  const byHand = ref(false)
+  /** The suggestions whose rows are the rows as they stand now, guessed or set. */
+  const fitting = computed(() =>
+    offered.value.filter((each) =>
+      each.halves.every((part, index) => {
+        const half = results.value[index]?.half
+        return !!half && rowsOf(half).map((row) => row.length).join() === part.rows.join()
+      }),
+    ),
+  )
+  /** The suggestion shown, once the rows are settled. */
+  const suggestion = computed(() => fitting.value.find((each) => each.id === suggestionId.value) ?? fitting.value[0])
+  const forMac = ref(/Mac|iPhone|iPad/.test(navigator.platform))
+  /** As chosen; until then, what the suggestion starts with. */
+  const homeRowModsChosen = ref<boolean>()
+  const homeRowMods = computed({
+    get: () => homeRowModsChosen.value ?? suggestion.value?.homeRowMods ?? false,
+    set: (on: boolean) => (homeRowModsChosen.value = on),
+  })
+  const suggestOptions = computed((): SuggestOptions => ({ alphas: alphasId.value, mac: forMac.value, homeRowMods: homeRowMods.value }))
+  /** Back to the suggestions from marking rows by hand. */
+  function useSuggestion(id: string) {
+    suggestionId.value = id
+    suggestLayer.value = 0
+  }
+  /**
+   * The catalogue for this many keys: every keyboard known by name that has
+   * them, and the shapes nobody is named for. Picking one takes its rows and
+   * its keymap, and is remembered as what this keyboard is.
+   */
+  const catalogue = computed(() =>
+    offered.value.flatMap((shape) => {
+      const picture = pictureOf(shape)
+      const named = keyboardsOf(shape.id)
+      const cards = named.length ? named.map((keyboard) => ({ key: keyboard.id, name: keyboard.name, keyboard })) : [{ key: shape.id, name: shape.name, keyboard: undefined }]
+      return cards.map((card) => ({ ...card, shape, picture }))
+    }),
+  )
+  /** The keyboard of the catalogue that was picked, if one known by name was. */
+  const modelId = ref<string>()
+  /**
+   * The card that stands for the keyboard on the stage: the one picked, or
+   * the only keyboard there is of that shape. With several keyboards built
+   * alike and none picked, it is the shape and no keyboard by name.
+   */
+  const pickedCard = computed(() => {
+    const alike = catalogue.value.filter((card) => card.shape.id === suggestion.value?.id)
+    return alike.find((card) => card.key === modelId.value) ?? (alike.length === 1 ? alike[0] : undefined)
+  })
+  function pickKeyboard(key: string) {
+    const card = catalogue.value.find((each) => each.key === key)
+    if (!card) return
+    modelId.value = card.keyboard?.id
+    // One with other rows than those marked takes its own.
+    if (fitting.value.some((each) => each.id === card.shape.id)) useSuggestion(card.shape.id)
+    else pickShape(card.shape.id)
+    suggestLayer.value = 0
+  }
+  /** The layer of the suggested keymap that is shown. */
+  const suggestLayer = ref(0)
+  /** The suggested keyboard was taken: a moment to see it finished, before the editor opens. */
+  const celebrating = ref(false)
+  /**
+   * The different ways keyboards with this many keys have their rows: one
+   * suggestion for each, the likeliest first. More than one, and the rows
+   * screen lets the user pick.
+   */
+  const rowShapes = computed(() => {
+    const seen = new Set<string>()
+    return offered.value.filter((each) => {
+      const rows = each.halves.map((half) => half.rows.join()).join('|')
+      return !seen.has(rows) && !!seen.add(rows)
+    })
+  })
+  /** The shape whose rows are shown as the guess. */
+  const rowShape = computed(() => rowShapes.value.find((each) => each.id === guessId.value) ?? rowShapes.value[0])
+  /** Take another keyboard's rows as the guess; what was set by hand goes. */
+  function pickShape(id: string) {
+    guessId.value = id
+    suggestionId.value = id
+    rowEnds.value = {}
+  }
+  /** Back to the rows as the app guesses them. */
+  function guessRows() {
+    rowEnds.value = {}
+  }
+  /** Not the suggested keyboard: the rows stay, and the keys are filled by hand. */
+  function arrangeByHand() {
+    byHand.value = true
+    if (fitsLetters.value) go('letters')
+    else apply()
+  }
+
   /**
    * One picture and one keymap for the whole keyboard: the first half's keys,
    * then the second half's to the right of them.
@@ -660,11 +945,22 @@ export function createWizard(props: { session: Session }) {
     const actions: Action[] = []
     /** Positions that are a switch, not a knob. */
     const keys: number[] = []
+    const suggested = step.value === 'suggest' ? suggestion.value : undefined
+    /** The layers above the first, and the letter rows, where a suggestion fills them. */
+    const more: Action[][] = suggested ? suggested.layerNames.map(() => []) : []
+    const rows: number[][] = [[], [], []]
+    /** Which key each position of the picture is, for its trip from the step before. */
+    const ids: (string | undefined)[] = []
     for (const [index, plan] of all.entries()) {
       const { half, hardware, positions, offset } = plan!
       const shift = layout.length ? Math.round(bounds(layout.filter(hasKey)).w + 2 * UNIT) : 0
       let own: KeyGeometry[]
-      if (endsOf(half).length) {
+      const part = suggested?.halves[index]
+      if (part) {
+        own = Array.from({ length: localPositions(hardware) - 2 * hardware.encoders.length }, () => ({ ...NO_KEY }))
+        positions.forEach((pos, n) => (own[pos] = part.layout[n] ?? { ...NO_KEY }))
+        hardware.encoders.forEach(() => own.push(knobSpot(own), { ...NO_KEY }))
+      } else if (endsOf(half).length) {
         // Rows as they were pressed. The left half of a split keeps its short rows at the inner edge.
         const rows = rowsOf(half).map((row) => row.map((n) => positions[n]))
         own = rowLayout(rows, localPositions(hardware) - 2 * hardware.encoders.length, isSplit.value && index === 0 ? 'right' : 'left')
@@ -683,10 +979,24 @@ export function createWizard(props: { session: Session }) {
       }
       while (actions.length < offset) actions.push('Transparent')
       keys.push(...positions.map((pos) => offset + pos))
+      positions.forEach((pos, n) => (ids[offset + pos] = morphId(half, n)))
+      if (part) {
+        const [first, ...others] = part.layers(suggestOptions.value)
+        positions.forEach((pos, n) => (mine[pos] = first[n] ?? { Basic: 'None' }))
+        for (const [layer, filled] of others.entries()) {
+          const layerActions: Action[] = Array(own.length).fill('Transparent')
+          positions.forEach((pos, n) => (layerActions[pos] = filled[n] ?? 'Transparent'))
+          while (more[layer].length < offset) more[layer].push('Transparent')
+          more[layer].push(...layerActions)
+        }
+        part.letterRows.forEach((row, line) => rows[line].push(...row.flatMap((n) => (n >= 0 && positions[n] !== undefined ? [offset + positions[n]] : []))))
+      }
       actions.push(...mine)
     }
-    return { layout, actions, keys }
+    return { layout, actions, keys, ids, suggested: suggested ? { layers: [actions, ...more], letterRows: rows, names: ['Letters', ...suggested.layerNames] } : undefined }
   })
+
+  setBoardIds((pos) => drafted.value?.ids[pos])
 
   // --- Letters -------------------------------------------------------------------
   // The user shows where the three letter rows are; the letters of a known
@@ -697,6 +1007,48 @@ export function createWizard(props: { session: Session }) {
   const letterRows = ref<number[][]>([[], [], []])
   const lettersPlaced = computed(() => letterRows.value.some((row) => row.length > 0))
   watch(rowEnds, () => (letterRows.value = [[], [], []]))
+  /** What goes on each row that can be placed: the three letter rows, then the digits. */
+  const rowTexts = computed(() => [...alphas.value.rows, NUMBER_ROW])
+  /** The row the next drag on the stage fills: the first empty letter row, until the user picks another. */
+  const paintAt = ref(0)
+  /** The keys under the drag going on. */
+  const stroke = ref<number[]>([])
+  const keysOfRow = (row: number) => letterRows.value[row] ?? []
+  /** Drag along a row of the stage to choose its keys; a click on one key takes it and those to its right. */
+  function paintFrom(pos: number) {
+    const draft = drafted.value
+    if (!draft || !draft.keys.includes(pos)) return
+    stroke.value = [pos]
+    const posAt = (event: PointerEvent) => {
+      const at = (document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-pos]') as HTMLElement | null)?.dataset.pos
+      return at === undefined ? undefined : Number(at)
+    }
+    const move = (event: PointerEvent) => {
+      const over = posAt(event)
+      if (over !== undefined && draft.keys.includes(over) && !stroke.value.includes(over)) stroke.value = [...stroke.value, over]
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      const touched = stroke.value
+      stroke.value = []
+      const row =
+        touched.length > 1
+          ? [...touched].sort((a, b) => draft.layout[a].x - draft.layout[b].x).slice(0, ALPHA_ROW_LENGTH)
+          : rowFrom(draft.layout, touched[0]).filter((each) => draft.keys.includes(each))
+      // A key holds one character: it leaves the row it was in before.
+      const next = [0, 1, 2, 3].map((index) => (index === paintAt.value ? row : keysOfRow(index).filter((key) => !row.includes(key))))
+      letterRows.value = next[3].length ? next : next.slice(0, 3)
+      const open = next.slice(0, 3).findIndex((keys) => !keys.length)
+      if (open >= 0) paintAt.value = open
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  function clearLetters() {
+    letterRows.value = [[], [], []]
+    paintAt.value = 0
+  }
   /**
    * Placing letter rows only makes sense on a keyboard that can hold the 26
    * letters. A macro pad goes from its rows straight to the editor.
@@ -708,6 +1060,7 @@ export function createWizard(props: { session: Session }) {
     const draft = drafted.value
     if (!draft) return []
     const actions = [...draft.actions]
+    if (draft.suggested) return actions
     for (const pos of draft.keys) actions[pos] = letters.value.get(pos) ?? { Basic: 'None' }
     return actions
   })
@@ -729,17 +1082,34 @@ export function createWizard(props: { session: Session }) {
         // With the keys' pins known, the search keeps off them.
         trackpads += (await addFoundTrackpads(half)) ?? 0
         await half.client.setActions(0, 0, actions)
-        // Kept on the keyboard, so another arrangement can be put on the same keys later.
-        if (canKeepLetterRows(half)) await half.client.setLetterRows(letterRows.value)
-        half.letterRows = letterRows.value
         half.layers[0].splice(0, actions.length, ...actions)
+        // A suggestion fills the layers above the first too, as far as the keyboard has them.
+        const wanted = Math.min(draft.suggested?.layers.length ?? 0, half.info.max_layers)
+        if (wanted > half.layers.length) await setLayerCount(half, wanted)
+        for (const [layer, filled] of (draft.suggested?.layers ?? []).entries()) {
+          if (layer === 0 || layer >= half.layers.length) continue
+          await half.client.setActions(layer, 0, filled)
+          half.layers[layer].splice(0, filled.length, ...filled)
+        }
+        // Kept on the keyboard, so another arrangement can be put on the same keys later.
+        // The keyboard remembers the three letter rows; a number row is only filled in.
+        const placed = draft.suggested?.letterRows ?? letterRows.value.slice(0, 3)
+        if (canKeepLetterRows(half)) await half.client.setLetterRows(placed)
+        half.letterRows = placed
         await setMeta(half, { name: name.value.trim().slice(0, LIMITS.nameLength), controller: board.value.id })
+        // Which keyboard of the catalogue this is, where the suggestion was taken: later screens offer what belongs to it.
+        setModel(half, step.value === 'suggest' || celebrating.value ? pickedCard.value?.keyboard?.id : undefined)
       }
       return true
     })
     if (done && trackpads) toast(`Found ${trackpads === 1 ? 'a trackpad' : `${trackpads} trackpads`} and set ${trackpads === 1 ? 'it' : 'them'} up. See the Hardware tab.`)
     // Saved and restarted, the keyboard opens in the editor: that is where it is tried and named.
+    if (done && draft.suggested) {
+      celebrating.value = true
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
     if (done) await finish()
+    celebrating.value = false
     applying.value = false
   }
 
@@ -760,7 +1130,12 @@ export function createWizard(props: { session: Session }) {
       return true
     })
     if (!done) return
-    await leaveSetup(all)
+    // The keys travel on into the editor's picture of the keyboard.
+    const ids = drafted.value?.ids ?? []
+    setBoardIds((pos) => ids[pos])
+    let leaving: Promise<void> | undefined
+    await morph(() => void (leaving = leaveSetup(all)), 5, true)
+    await leaving
   }
 
   /** The halves are set up: the editor takes over. */
@@ -828,11 +1203,15 @@ export function createWizard(props: { session: Session }) {
   const splitFlow = computed(
     () => intended.value || view.value === 'cable' || arrivals.value.length > 0 || (!alone.value && !!other.value && !other.value.closed && isFresh(other.value)),
   )
-  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(fitsLetters.value ? ['Letters'] : [])])
+  /** After the rows comes a suggested keyboard, unless the user declined it. */
+  const offersKeyboard = computed(() => !!suggestion.value && !(byHand.value && view.value === 'letters'))
+  /** The halves in play talk by Bluetooth, or are about to. */
+  const wireless = computed(() => byRadio.value || !!radioOf(props.session) || radioBoth.value)
+  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : [])])
   const guideAt = computed(() => {
     if (view.value === 'cable') return 2
     const keysAt = guideSteps.value.indexOf('Find the keys')
-    return keysAt + (view.value === 'rows' ? 1 : view.value === 'letters' ? 2 : 0)
+    return keysAt + (view.value === 'rows' ? 1 : view.value === 'letters' || view.value === 'suggest' ? 2 : 0)
   })
   /** The menu of things most keyboards do not have. */
   const menu = ref(false)
@@ -881,17 +1260,22 @@ export function createWizard(props: { session: Session }) {
   function next() {
     if (step.value === 'keys') allPressed()
     else if (step.value === 'rows') {
-      if (fitsLetters.value) go('letters')
+      byHand.value = false
+      suggestLayer.value = 0
+      if (suggestion.value) go('suggest')
+      else if (fitsLetters.value) go('letters')
       else apply()
     }
+    else if (step.value === 'suggest') apply()
     else if (step.value === 'letters') apply()
     else go('keys')
   }
-  const back = () => go(step.value === 'letters' ? 'rows' : 'keys')
+  const back = () => go(step.value === 'letters' || step.value === 'suggest' ? 'rows' : 'keys')
   const nextLabel = computed(() => {
     if (applying.value) return 'Saving…'
     if (view.value === 'keys' || view.value === 'cable') return "That's all of them"
-    if (view.value === 'rows') return rowsMarked.value ? (fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
+    if (view.value === 'suggest') return 'This is my keyboard'
+    if (view.value === 'rows') return rowsMarked.value ? (suggestion.value || fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
     if (view.value === 'letters') return lettersPlaced.value ? 'Finish' : 'Skip'
     if (view.value === 'result') return 'Press the keys again'
     return isSplit.value ? 'Press the keys' : 'Continue'
@@ -940,6 +1324,9 @@ export function createWizard(props: { session: Session }) {
     bothReady,
     radioBoth,
     linkByRadio,
+    joinByRadio,
+    heard,
+    wireless,
     mainId,
     mainHalf,
     setMain,
@@ -965,8 +1352,40 @@ export function createWizard(props: { session: Session }) {
     problem,
     roles,
     drafted,
+    offered,
+    suggestion,
+    suggestionId,
+    byHand,
+    useSuggestion,
+    arrangeByHand,
+    guessRows,
+    catalogue,
+    pickedCard,
+    pickKeyboard,
+    rowShapes,
+    rowShape,
+    pickShape,
+    suggestLayer,
+    celebrating,
+    isGuessedEnd,
+    likelyEnds,
+    rowsGuessed,
+    fitting,
+    morphing,
+    morphId,
+    moveKey,
+    forMac,
+    homeRowMods,
     alphasId,
     letterRows,
+    lettersPlaced,
+    letters,
+    rowTexts,
+    paintAt,
+    stroke,
+    keysOfRow,
+    paintFrom,
+    clearLetters,
     applying,
     backup,
     backupInput,

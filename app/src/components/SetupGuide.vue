@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The way from a bare controller to a working keyboard, kept in view for the
-// whole setup as one line of dots. A dot says what its step is when pointed at.
+// whole setup as one line of dots. The step in progress says its name; the
+// others say theirs when pointed at.
 defineProps<{
   steps: string[]
   /** Index of the step in progress; the ones before it are done. */
@@ -100,18 +101,25 @@ li:focus-visible .dot {
   z-index: 6;
 }
 
-li.now .name {
-  transform: translate(calc(50% - 11px), -4px);
+/* The step in progress says its name all the time, beside its dot. */
+li.now .name,
+li.now:hover .name,
+li.now:focus-visible .name {
+  position: static;
+  transform: none;
+  opacity: 1;
+  padding: 0 2px 0 8px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.82rem;
 }
 
 li:hover .name,
 li:focus-visible .name {
   opacity: 1;
   transform: translate(calc(50% - 4px), 0);
-}
-
-li.now:hover .name,
-li.now:focus-visible .name {
-  transform: translate(calc(50% - 11px), 0);
 }
 </style>

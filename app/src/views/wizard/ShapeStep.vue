@@ -6,7 +6,7 @@ import { desktop } from '../../lib/desktop'
 import { bootDrives } from '../../lib/firmware'
 import { useWizard } from './useWizard'
 
-const { session, info, board, nameOf, isUsb, canSplit, stale, cableOf, radioOf, isFresh, others, otherId, other, second, cable, isSplit, setUpAlone, findCable, flashing, flashProblem, updateThis, updateOther, installNew, bothReady, radioBoth, linkByRadio, mainId, setMain, roles } = useWizard()
+const { session, info, board, nameOf, isUsb, canSplit, stale, cableOf, radioOf, isFresh, others, otherId, other, second, cable, isSplit, setUpAlone, findCable, flashing, flashProblem, updateThis, updateOther, installNew, bothReady, radioBoth, joinByRadio, mainId, setMain, roles } = useWizard()
 </script>
 
 <template>
@@ -149,7 +149,7 @@ const { session, info, board, nameOf, isUsb, canSplit, stale, cableOf, radioOf, 
               </span>
               <span v-else-if="!bothReady" class="muted small">Needs current firmware on both halves; see above.</span>
               <div v-else-if="radioBoth" class="row wrap">
-                <button class="btn small primary" data-test="link-radio" @click="linkByRadio">Link them by Bluetooth</button>
+                <button class="btn small primary" data-test="link-radio" @click="joinByRadio">Link them by Bluetooth</button>
                 <button class="btn small ghost" data-test="find-cable" @click="findCable()">They have a cable</button>
               </div>
               <div v-else class="row wrap">

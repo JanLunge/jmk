@@ -1016,6 +1016,7 @@ dependencies = [
  "jmk-device",
  "jmk-embassy",
  "jmk-proto",
+ "log",
  "nrf-mpsl",
  "nrf-sdc",
  "panic-halt",

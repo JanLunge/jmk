@@ -185,6 +185,23 @@ const GLOVE80 = {
   ],
 }
 
+/**
+ * A keyboard in the catalogue of lights: what to call it, and whether this
+ * board could be one. The catalogue is what the Lighting tab offers to set
+ * the lights up from, so that nobody has to find pins and match lights to
+ * keys on a keyboard someone has done that for already.
+ */
+export interface LightTemplate {
+  id: string
+  name: string
+  /** The keyboard of the catalogue (lib/catalogue.ts) these lights are those of. */
+  keyboard: string
+  /** The setup was told this board is that keyboard. */
+  said: boolean
+  /** The lights as they sit on this board, if its wiring is this keyboard's. */
+  lights?: KnownLights
+}
+
 /** Lights a keyboard is known to have: their pins, and the key position under each light in chain order. */
 export interface KnownLights {
   name: string
@@ -242,4 +259,17 @@ export function movedLight(layout: KeyGeometry[], lights: Led[], index: number, 
     leds[index] = { key: UNDERGLOW, x: scale(to.x - box.x), y: scale(to.y - box.y) }
   }
   return leds
+}
+
+/**
+ * The catalogue of keyboards whose lights are known, each with its lights
+ * where this board's wiring is that keyboard's. One that fits is suggested;
+ * the others are listed so it is plain what the catalogue holds.
+ */
+export function lightTemplates(mcu: Mcu, hardware: HardwareConfig, model?: string): LightTemplate[] {
+  const fitting = knownLights(mcu, hardware)
+  return GLOVE80.halves.map((half) => {
+    const name = `Glove80 ${half.side} half`
+    return { id: `glove80-${half.side}`, name, keyboard: 'glove80', said: model === 'glove80', lights: fitting?.name === name ? fitting : undefined }
+  })
 }

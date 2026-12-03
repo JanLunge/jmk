@@ -13,6 +13,7 @@ use jmk_proto::{
     LightingConfig,
     Pin,
     Shows,
+    WirelessStatus,
     LAYER_HUES,
     MAX_LEDS,
 };
@@ -276,6 +277,8 @@ fn is_on(shows: Shows, (layers, locks): (u8, u8), layer_colors: &[u8]) -> bool {
         Shows::ScrollLock => locks & 4 != 0,
         Shows::Layer(layer) => layer < 8 && layers >> layer & 1 != 0,
         Shows::TopLayer => top_layer_color(layers, layer_colors).is_some(),
+        // The radio's state rides above the lock keys; see `WirelessStatus::to_bits`.
+        Shows::Profile(_) | Shows::Connected | Shows::Unpaired | Shows::Reaching => WirelessStatus::shows(locks, shows),
     }
 }
 

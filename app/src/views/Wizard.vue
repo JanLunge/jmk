@@ -2,6 +2,7 @@
 // First-time setup: from an unconfigured board to a working keyboard. Two
 // boards joined by a cable are set up together as the halves of a split.
 // The state lives in useWizard; each page of the setup is a step component.
+import { ref, watch } from 'vue'
 import BoardDiagram from '../components/BoardDiagram.vue'
 import SetupGuide from '../components/SetupGuide.vue'
 import MatrixExplainer from '../components/MatrixExplainer.vue'
@@ -15,9 +16,7 @@ import { createWizard } from './wizard/useWizard'
 import BoardStep from './wizard/BoardStep.vue'
 import ShapeStep from './wizard/ShapeStep.vue'
 import CableStep from './wizard/CableStep.vue'
-import KeysStep from './wizard/KeysStep.vue'
-import RowsStep from './wizard/RowsStep.vue'
-import LettersStep from './wizard/LettersStep.vue'
+import BuildStep from './wizard/BuildStep.vue'
 import ResultStep from './wizard/ResultStep.vue'
 
 const props = defineProps<{ session: Session }>()
@@ -64,7 +63,16 @@ const {
   explaining,
   boardOf,
   roles,
+  morphing,
+  offered,
+  arrangeByHand,
+  guessRows,
+  rowsGuessed,
 } = createWizard(props)
+
+/** The view before this one. After the cable is found, its small picture of the boards grows into the stage for the keys. */
+const cameFrom = ref<string>()
+watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
 </script>
 
 <template>
@@ -82,7 +90,7 @@ const {
       <span v-if="flashProblem" class="small">{{ flashProblem }}</span>
     </div>
     <div class="stage col">
-    <Transition :name="direction === 'forward' ? 'slide' : 'slide-back'" mode="out-in">
+    <Transition :name="cameFrom === 'cable' ? 'zoom' : direction === 'forward' ? 'slide' : 'slide-back'" mode="out-in" :css="!morphing">
       <!-- 2 ------------------------------------------------------------------>
       <BoardStep v-if="view === 'board'" key="board" />
 
@@ -92,14 +100,9 @@ const {
       <!-- The cable between two halves, found without asking -------------------->
       <CableStep v-else-if="view === 'cable'" key="cable" />
 
-      <!-- Keys --------------------------------------------------------------->
-      <KeysStep v-else-if="view === 'keys'" key="keys" />
+      <!-- The keyboard comes together: keys, their rows, the finished keyboard -->
+      <BuildStep v-else-if="view === 'keys' || view === 'rows' || view === 'suggest' || view === 'letters'" key="build" />
 
-      <!-- Rows: where each one ends ------------------------------------------>
-      <RowsStep v-else-if="view === 'rows'" key="rows" />
-
-      <!-- Letters: where the three letter rows are --------------------------->
-      <LettersStep v-else-if="view === 'letters'" key="letters" />
 
       <!-- Only when the presses did not add up to a wiring ------------------->
       <ResultStep v-else key="result" />
@@ -177,9 +180,15 @@ const {
           </svg>
         </button>
       </template>
-      <button v-else-if="view !== 'cable'" class="btn ghost" data-test="back" @click="back">Back</button>
+      <template v-else-if="view !== 'cable'">
+        <button class="btn ghost" data-test="back" @click="back">Back</button>
+        <!-- Yes is the big button; no is right here too, not in small print. -->
+        <button v-if="view === 'rows' && offered.length && !rowsGuessed" class="btn ghost" data-test="guess-rows" @click="guessRows">Back to the guessed rows</button>
+      </template>
       <span v-else class="muted small">continues by itself</span>
       <span class="grow" />
+      <!-- No sits right beside yes. -->
+      <button v-if="view === 'suggest'" class="btn" :disabled="applying" data-test="by-hand" @click="arrangeByHand">No, I'll fill the keys myself</button>
       <button v-show="view !== 'cable'" class="btn primary" :disabled="!canContinue || applying || view === 'cable'" data-test="next" @click="next">
         {{ nextLabel }}
       </button>
@@ -446,6 +455,26 @@ const {
   transition:
     opacity 0.14s,
     transform 0.14s;
+}
+
+/* From the small picture of the boards to the stage: one grows out of sight, the other up into place. */
+.zoom-leave-active {
+  transition:
+    opacity 0.22s var(--ease),
+    transform 0.28s var(--ease);
+}
+
+.zoom-leave-to {
+  opacity: 0;
+  transform: scale(1.35);
+}
+
+.zoom-enter-active {
+  transition: opacity 0.3s var(--ease);
+}
+
+.zoom-enter-from {
+  opacity: 0;
 }
 
 .slide-enter-from {

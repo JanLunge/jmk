@@ -12,6 +12,16 @@
 //! ([`Wireless::ForgetProfile`]). Switching profiles lets the connected
 //! host go.
 //!
+//! # The configurator
+//!
+//! The host of the profile in use can configure the keyboard too: the
+//! report map has the same 64-byte vendor reports as the USB channel, as
+//! one more numbered report beside keys, media keys and mouse. A frame
+//! needs a packet of 67 bytes, which hosts ask for by themselves. The
+//! keyboard answers on USB or here, wherever the configurator spoke last
+//! (`ConfigQueues`). A host that paired before this channel existed keeps
+//! the old report map until it forgets the keyboard and pairs anew.
+//!
 //! # The link between halves
 //!
 //! The halves exchange the same bytes as over a cable, through a service
@@ -54,7 +64,10 @@ use embassy_time::{
 use heapless::Vec;
 use jmk_core::Wireless;
 use jmk_embassy::link::Queues as LinkQueues;
-use jmk_embassy::queue::HidQueues;
+use jmk_embassy::queue::{
+    ConfigQueues,
+    HidQueues,
+};
 use jmk_embassy::usb::{
     report_map,
     MANUFACTURER,
@@ -63,6 +76,7 @@ use jmk_embassy::usb::{
     REPORT_MAP_SIZE,
     VID,
 };
+use jmk_proto::frame::REPORT_SIZE;
 use nrf_sdc::SoftdeviceController;
 use trouble_host::prelude::*;
 
@@ -95,10 +109,52 @@ const HOST_SECURITY_TIMEOUT: Duration = Duration::from_secs(30);
 const KEYBOARD_REPORT_ID: u8 = 1;
 const CONSUMER_REPORT_ID: u8 = 2;
 const MOUSE_REPORT_ID: u8 = 3;
+/// The configurator's channel, as on USB: 64 bytes each way.
+const CONFIG_REPORT_ID: u8 = 4;
 const INPUT_REPORT: u8 = 1;
 const OUTPUT_REPORT: u8 = 2;
 
 static CONNECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The profile in use and, one bit each, the profiles with a host: kept
+/// for the configurator, which asks from outside this module's task.
+static PROFILE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static PAIRED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Note what `bonds` holds, after loading and after every change.
+fn note_profiles(bonds: &Bonds<'_>) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let paired =
+        bonds.profiles().iter().enumerate().fold(0u8, |bits, (at, host)| bits | ((host.is_some() as u8) << at));
+    PROFILE.store(bonds.active() as u8, Relaxed);
+    PAIRED.store(paired, Relaxed);
+}
+
+/// Keys go over Bluetooth while its host is connected, even with a
+/// computer on USB. The bring-up build starts so: it is for trying
+/// Bluetooth on a board that gets its power from the computer's USB port.
+static PREFER_BLUETOOTH: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(cfg!(feature = "bringup"));
+
+pub fn prefers_bluetooth() -> bool {
+    PREFER_BLUETOOTH.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn prefer_bluetooth(on: bool) {
+    PREFER_BLUETOOTH.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The hosts this keyboard is paired with, for [`jmk_proto::Request::GetWireless`].
+pub fn status() -> jmk_proto::WirelessStatus {
+    use core::sync::atomic::Ordering::Relaxed;
+    jmk_proto::WirelessStatus {
+        profile: PROFILE.load(Relaxed),
+        paired: PAIRED.load(Relaxed),
+        connected: connected(),
+        usb: jmk_embassy::usb::configured(),
+        prefer_bluetooth: prefers_bluetooth(),
+    }
+}
 
 /// True while a host is connected over Bluetooth.
 pub fn connected() -> bool {
@@ -130,8 +186,31 @@ pub fn command(command: Wireless) {
 /// that connects to the other half.
 static LINK: Watch<CriticalSectionRawMutex, Link, 2> = Watch::new();
 
+/// Asked to forget the other half; see [`jmk_proto::Request::ForgetOtherHalf`].
+static FORGET_PARTNER: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+pub fn forget_other_half() {
+    FORGET_PARTNER.signal(());
+}
+
+static OTHER_HALF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// This board is the other half of a split: it serves the main half and no host.
+pub fn is_other_half() -> bool {
+    OTHER_HALF.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Take up this part in the link from now on.
 pub fn set_link(link: Link) {
+    OTHER_HALF.store(link == Link::Other, core::sync::atomic::Ordering::Relaxed);
+    log::info!(
+        "link: this half is {}",
+        match link {
+            Link::None => "no half of a wireless split",
+            Link::Main => "the main half",
+            Link::Other => "the other half",
+        }
+    );
     LINK.sender().send(link);
 }
 
@@ -143,7 +222,8 @@ const LINK_TO_MAIN: [u8; 16] = 0x4a4d4b03_2c1f_4e7b_9d53_6b1f0a7c5e01_u128.to_le
 /// Bytes per packet: what fits without negotiating a larger one.
 const LINK_CHUNK: usize = 20;
 
-static REPORT_MAP: [u8; REPORT_MAP_SIZE] = report_map(KEYBOARD_REPORT_ID, CONSUMER_REPORT_ID, MOUSE_REPORT_ID);
+static REPORT_MAP: [u8; REPORT_MAP_SIZE] =
+    report_map(KEYBOARD_REPORT_ID, CONSUMER_REPORT_ID, MOUSE_REPORT_ID, CONFIG_REPORT_ID);
 
 /// HID version 1.11, no country, remote wake and normally connectable.
 const HID_INFORMATION: [u8; 4] = [0x11, 0x01, 0x00, 0x03];
@@ -186,6 +266,21 @@ struct HidService {
     #[descriptor(uuid = descriptors::REPORT_REFERENCE, read, value = [MOUSE_REPORT_ID, INPUT_REPORT])]
     #[characteristic(uuid = characteristic::REPORT, read, notify, permissions(encrypted))]
     mouse_input: [u8; 7],
+    /// Frames to the configurator.
+    #[descriptor(uuid = descriptors::REPORT_REFERENCE, read, value = [CONFIG_REPORT_ID, INPUT_REPORT])]
+    #[characteristic(uuid = characteristic::REPORT, read, notify, value = [0; REPORT_SIZE], permissions(encrypted))]
+    config_input: [u8; REPORT_SIZE],
+    /// Frames from the configurator.
+    #[descriptor(uuid = descriptors::REPORT_REFERENCE, read, value = [CONFIG_REPORT_ID, OUTPUT_REPORT])]
+    #[characteristic(
+        uuid = characteristic::REPORT,
+        read,
+        write,
+        write_without_response,
+        value = [0; REPORT_SIZE],
+        permissions(encrypted)
+    )]
+    config_output: [u8; REPORT_SIZE],
 }
 
 /// The cable's two directions. The bytes are a stream: where one packet
@@ -233,6 +328,37 @@ impl EventHandler for Found {
     }
 }
 
+/// What happened on the link between the halves, for the log. Each is
+/// written once and again only after something else: a half that is away
+/// would otherwise fill the log with the same line twice a second.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkNote {
+    NotThere,
+    NoKeys,
+    BondLost,
+    NotSecured,
+    Joined,
+}
+
+static LAST_LINK_NOTE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(u8::MAX);
+
+fn link_note(note: LinkNote) {
+    if LAST_LINK_NOTE.swap(note as u8, core::sync::atomic::Ordering::Relaxed) == note as u8 {
+        return;
+    }
+    match note {
+        LinkNote::NotThere => log::warn!("link: the other half does not answer"),
+        LinkNote::NoKeys => {
+            log::warn!("link: a board answers at the other half's address, but this half has no keys for it")
+        }
+        LinkNote::BondLost => {
+            log::warn!("link: the other board no longer has this half's keys: the halves have to be paired again")
+        }
+        LinkNote::NotSecured => log::warn!("link: connected, but the halves could not agree on their keys in time"),
+        LinkNote::Joined => log::info!("link: the halves are joined"),
+    }
+}
+
 /// Whether advertising data lists the link service.
 fn advertises_link(mut data: &[u8]) -> bool {
     while let [len, rest @ ..] = data {
@@ -261,7 +387,9 @@ pub async fn run(
     address: [u8; 6],
     bonds: Bonds<'_>,
     reports: &HidQueues,
+    config: &ConfigQueues,
     link: &LinkQueues,
+    name: &str,
 ) {
     let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX, 1, BONDS_MAX> =
         HostResources::new();
@@ -270,9 +398,10 @@ pub async fn run(
         // Cannot fail: the table has room for all of them.
         let _ = stack.add_bond_information(bond.clone());
     }
+    note_profiles(&bonds);
     let bonds = &RefCell::new(bonds);
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
-        name: PRODUCT,
+        name,
         appearance: &appearance::human_interface_device::KEYBOARD,
     })) else {
         return;
@@ -297,12 +426,14 @@ pub async fn run(
     let near = async {
         loop {
             let part = near_link.try_get();
-            if part == Some(Link::None) {
-                // The split was switched off: forget the other half.
+            // The split was switched off, or the halves are to pair anew:
+            // forget the other half.
+            if part == Some(Link::None) || FORGET_PARTNER.try_take().is_some() {
                 let partner = bonds.borrow().partner().cloned();
                 if let Some(partner) = partner {
                     let _ = stack.remove_bond_information(partner.identity);
                     let _ = bonds.borrow_mut().set_partner(None);
+                    log::info!("link: the other half is forgotten");
                 }
             }
             let serve = async {
@@ -314,12 +445,20 @@ pub async fn run(
                         if serve_main_half(&stack, &mut peripheral, &server, bonds, link).await.is_err() {
                             Timer::after(Duration::from_secs(1)).await;
                         }
-                    } else if let Some(command) = serve_host(&stack, &mut peripheral, &server, bonds, reports).await {
+                    } else if let Some(command) =
+                        serve_host(&stack, &mut peripheral, &server, bonds, reports, config, name).await
+                    {
                         apply(&stack, bonds, command);
                     }
                 }
             };
-            select(serve, near_link.changed()).await;
+            // Either ends what is served now; the loop then starts over with what holds.
+            select3(serve, near_link.changed(), async {
+                FORGET_PARTNER.wait().await;
+                // Left for the top of the loop to act on.
+                FORGET_PARTNER.signal(());
+            })
+            .await;
         }
     };
     // The main half's connection to the other.
@@ -350,6 +489,8 @@ async fn serve_host<'values>(
     server: &Server<'values>,
     bonds: &RefCell<Bonds<'_>>,
     reports: &HidQueues,
+    config: &ConfigQueues,
+    name: &str,
 ) -> Option<Wireless> {
     let commanded = async {
         loop {
@@ -360,7 +501,7 @@ async fn serve_host<'values>(
         }
     };
     let serve = async {
-        let Ok(connection) = advertise(peripheral, server).await else {
+        let Ok(connection) = advertise(peripheral, server, name).await else {
             Timer::after(Duration::from_secs(1)).await;
             return None;
         };
@@ -373,20 +514,33 @@ async fn serve_host<'values>(
         // Keys are only handed out to a profile without a host. Without
         // this a pairing would leave none to reconnect with.
         let _ = connection.raw().set_bondable(bonds.borrow().active_host().is_none());
+        log::info!(
+            "bluetooth: a host connected, profile {} {}",
+            bonds.borrow().active() + 1,
+            if bonds.borrow().active_host().is_some() { "has its host" } else { "is empty" }
+        );
         let trusted = Signal::<NoopRawMutex, ()>::new();
         let serve = async {
             if embassy_time::with_timeout(HOST_SECURITY_TIMEOUT, trusted.wait()).await.is_err() {
+                log::warn!("bluetooth: the host did not pair or prove itself in time, let go");
                 #[cfg(feature = "bringup")]
                 crate::bringup::note(format_args!("host not trusted in time"));
                 return;
             }
+            log::info!("bluetooth: the host is the profile's own, keys go to it");
             // Whatever was typed while no host listened must not arrive now.
             reports.clear();
             CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
-            select(send_reports(server, &connection, reports), report_battery(server, &connection)).await;
+            select3(
+                send_reports(server, &connection, reports),
+                report_battery(server, &connection),
+                send_config(server, &connection, config),
+            )
+            .await;
         };
-        let ended = select(handle_events(stack, server, &connection, bonds, &trusted), serve).await;
+        let ended = select(handle_events(stack, server, &connection, bonds, &trusted, config), serve).await;
         CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        config.radio_gone();
         if let Either::Second(()) = ended {
             connection.raw().disconnect();
         }
@@ -398,6 +552,7 @@ async fn serve_host<'values>(
             // The connection, if there was one, ended with its future;
             // make sure the host hears so at once.
             CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+            config.radio_gone();
             Some(command)
         }
     }
@@ -434,6 +589,7 @@ fn apply(
         }
         Wireless::PreferUsb | Wireless::PreferBluetooth | Wireless::ToggleOutput => Ok(()),
     };
+    note_profiles(&bonds);
     #[cfg(feature = "bringup")]
     crate::bringup::note(format_args!("{:?}: profile {} now", command, bonds.active()));
 }
@@ -455,24 +611,44 @@ fn judge_host(
                 Trust::Granted
             } else {
                 // The host of another profile.
+                log::warn!("bluetooth: refused, that host belongs to another profile");
                 Trust::Refused
             }
         }
         GattConnectionEvent::PairingComplete { bond: Some(bond), .. } => {
             if bonds.active_host().is_none() || own(bond) {
                 // If flash fails the bond lasts until the next restart.
-                let _ = bonds.set_active_host(Some(bond.clone()));
+                let kept = bonds.set_active_host(Some(bond.clone())).is_ok();
+                note_profiles(&bonds);
+                log::info!(
+                    "bluetooth: paired into profile {}{}",
+                    bonds.active() + 1,
+                    if kept { "" } else { ", not written to flash" }
+                );
                 Trust::Granted
             } else {
                 // Keys are not handed out then, so this should not come;
                 // if it does, they are not kept.
                 let _ = stack.remove_bond_information(bond.identity);
+                log::warn!("bluetooth: refused a pairing, the profile has another host");
                 Trust::Refused
             }
         }
         // A pairing without keys decides nothing: the stack reports one
         // too when the profile's host encrypts with its keys, and a
         // stranger that pairs so is never granted and times out.
+        GattConnectionEvent::PairingComplete { bond: None, .. } => {
+            log::info!("bluetooth: a pairing left no keys to keep");
+            Trust::Open
+        }
+        GattConnectionEvent::PairingFailed(_) => {
+            log::warn!("bluetooth: pairing failed");
+            Trust::Open
+        }
+        GattConnectionEvent::Disconnected { .. } => {
+            log::info!("bluetooth: the host is gone");
+            Trust::Open
+        }
         _ => Trust::Open,
     }
 }
@@ -591,6 +767,7 @@ async fn serve_main_half<'values>(
                 GattConnectionEvent::BondLost => {
                     #[cfg(feature = "bringup")]
                     crate::bringup::note(format_args!("other: bond lost"));
+                    link_note(LinkNote::BondLost);
                     Trust::Refused
                 }
                 GattConnectionEvent::Gatt { event } => {
@@ -705,6 +882,7 @@ async fn reach_other_half<'d>(
             Err(_error) => {
                 attempts += 1;
                 if attempts == 10 {
+                    link_note(LinkNote::NotThere);
                     #[cfg(feature = "bringup")]
                     crate::bringup::note(format_args!("connect to {:?}: {:?}", other, _error));
                     return Err(());
@@ -721,6 +899,7 @@ async fn reach_other_half<'d>(
         // and says "bond lost" before it would pair anew. Without them it
         // would pair with whoever is there: make sure of them first.
         if partner.is_some() && !connection.is_bonded_peer() {
+            link_note(LinkNote::NoKeys);
             return Err(());
         }
         connection.request_security().map_err(|_| ())?;
@@ -741,6 +920,7 @@ async fn reach_other_half<'d>(
                 ConnectionEvent::BondLost => {
                     #[cfg(feature = "bringup")]
                     crate::bringup::note(format_args!("main: bond lost"));
+                    link_note(LinkNote::BondLost);
                     Trust::Refused
                 }
                 ConnectionEvent::PairingComplete { bond, .. } => judge_pairing(bonds, bond),
@@ -758,11 +938,13 @@ async fn reach_other_half<'d>(
     };
     if !matches!(embassy_time::with_timeout(LINK_SECURITY_TIMEOUT, secure).await, Ok(Ok(()))) {
         mark(31);
+        link_note(LinkNote::NotSecured);
         connection.disconnect();
         restore_partner(stack, bonds);
         return Err(());
     }
     mark(15);
+    link_note(LinkNote::Joined);
     let client = GattClient::<_, DefaultPacketPool, 4>::new(stack, &connection).await.map_err(|_| mark(29))?;
     mark(24);
     let exchange = async {
@@ -825,20 +1007,20 @@ async fn reach_other_half<'d>(
 async fn advertise<'values, 'server>(
     peripheral: &mut Peripheral<'values, SoftdeviceController<'_>, DefaultPacketPool>,
     server: &'server Server<'values>,
+    name: &str,
 ) -> Result<GattConnection<'values, 'server, DefaultPacketPool>, BleHostError<nrf_sdc::Error>> {
     let mut data = [0; 31];
     let len = AdStructure::encode_slice(
         &[
             AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-            AdStructure::IncompleteServiceUuids16(&[
-                service::HUMAN_INTERFACE_DEVICE.to_le_bytes(),
-                service::BATTERY.to_le_bytes(),
-            ]),
+            // Only the one a host looks for: with the serial in the name,
+            // a second one would not fit the 31 bytes.
+            AdStructure::IncompleteServiceUuids16(&[service::HUMAN_INTERFACE_DEVICE.to_le_bytes()]),
             AdStructure::Unknown {
                 ty: 0x19, // Appearance
                 data: &appearance::human_interface_device::KEYBOARD.to_le_bytes(),
             },
-            AdStructure::CompleteLocalName(PRODUCT.as_bytes()),
+            AdStructure::CompleteLocalName(name.as_bytes()),
         ],
         &mut data,
     )?;
@@ -864,6 +1046,7 @@ async fn handle_events(
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
     bonds: &RefCell<Bonds<'_>>,
     trusted: &Signal<NoopRawMutex, ()>,
+    config: &ConfigQueues,
 ) {
     let mut granted = false;
     loop {
@@ -901,6 +1084,15 @@ async fn handle_events(
                     if granted && write.handle() == server.hid.keyboard_output.handle {
                         write.with_data(|_, bytes| bytes.first().copied().map(jmk_embassy::usb::set_locks));
                     }
+                    // The configurator, from a host that is this profile's own.
+                    if granted && write.handle() == server.hid.config_output.handle {
+                        write.with_data(|_, bytes| {
+                            let mut frame = [0u8; REPORT_SIZE];
+                            let len = bytes.len().min(REPORT_SIZE);
+                            frame[..len].copy_from_slice(&bytes[..len]);
+                            config.from_radio(frame);
+                        });
+                    }
                 }
                 if let Ok(reply) = event.accept() {
                     reply.send().await;
@@ -930,6 +1122,19 @@ async fn send_reports(
                 let _ = server.hid.mouse_input.notify(connection, &report, true).await;
             }
         }
+    }
+}
+
+/// Notify the host of the keyboard's frames for the configurator. They
+/// only come while a configurator there has spoken last.
+async fn send_config(
+    server: &Server<'_>,
+    connection: &GattConnection<'_, '_, DefaultPacketPool>,
+    config: &ConfigQueues,
+) {
+    loop {
+        let frame = config.next_for_radio().await;
+        let _ = server.hid.config_input.notify(connection, &frame, true).await;
     }
 }
 

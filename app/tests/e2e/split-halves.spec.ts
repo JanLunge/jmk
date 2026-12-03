@@ -35,6 +35,8 @@ test('split keyboard: set up together, either half types, the keymap follows thr
   await expect(typed(page)).toHaveText('arar')
 
   // A change saved there reaches the left half through the cable.
+  // What was changed before is on the keyboard first, so the revision counted from is the one this change adds to.
+  await saved(page)
   const before = Number(await splitStatus(page).getAttribute('data-revision'))
   await assign(page, 1, 29) // Z
   await saved(page)
@@ -61,7 +63,7 @@ test('split keyboard: a half that was away catches up; two changed halves ask wh
   // The right half is put away; the keymap changes without it.
   await page.click('[data-test=cable]')
   await page.click('[data-test=usb-1]')
-  await expect(splitStatus(page)).toHaveAttribute('title', /the right half is away/, { timeout: 8000 })
+  await expect(splitStatus(page)).toHaveAttribute('title', /the right half is not connected/, { timeout: 8000 })
   await assign(page, 1, 29) // Z
   await saved(page)
   // Joined again by the cable alone, it fetches the keymap without being asked.
@@ -72,12 +74,12 @@ test('split keyboard: a half that was away catches up; two changed halves ask wh
   // pulled cable only after a few hundred milliseconds: a change made before
   // that still reaches the other half, which then has nothing of its own.
   await page.click('[data-test=cable]')
-  await expect(splitStatus(page)).toHaveAttribute('title', /the right half is away/, { timeout: 8000 })
+  await expect(splitStatus(page)).toHaveAttribute('title', /the right half is not connected/, { timeout: 8000 })
   await assign(page, 2, 27) // X on the left
   await saved(page)
   await page.click('[data-test=usb-0]')
   await page.click('[data-test=usb-1]')
-  await expect(splitStatus(page)).toHaveAttribute('title', /the left half is away/, { timeout: 8000 })
+  await expect(splitStatus(page)).toHaveAttribute('title', /the left half is not connected/, { timeout: 8000 })
   await assign(page, 2, 28) // Y on the right
   await saved(page)
   // Both plugged in: nothing is overwritten until the user says which one counts.
@@ -97,10 +99,12 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   await page.goto('/')
   await pickDemo(page, 'wireless')
   await plugInNew(page)
-  // Two new boards with a radio need no cable search: they are joined by Bluetooth right away.
+  // Two new boards with a radio need no cable: they are shown joining by Bluetooth, and then the keys take over.
+  await expect(page.locator('[data-test=radio-heading]')).toHaveText('Joining the halves by Bluetooth.', { timeout: 20_000 })
+  await expect(page.locator('.wizard [data-test=setup-guide]')).toContainText('Join the halves')
+  await expect(page.locator('[data-test=radio-heading]')).toHaveText('The halves found each other.')
   const heading = page.locator('[data-test=keys-heading]')
   await expect(heading).toHaveText('Press any key under your left hand.', { timeout: 20_000 })
-  await expect(page.locator('[data-test=split-searching]')).toHaveCount(0)
   await probingSettled(page)
   await tap(page, 0)
   // The main half is the left one unless chosen otherwise; here the right one is.
@@ -112,6 +116,8 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   await expect(page.locator('[data-test=radio-linked]')).toContainText('Computers connect to the main half by Bluetooth')
   await expect(page.locator('[data-test=main-other]')).toBeChecked()
   await page.click('[data-test=back]')
+  // Coming back to the keys starts the rest before presses count again.
+  await probingSettled(page)
 
   const count = await virtualKeys(page).count()
   for (let key = 1; key < count; key++) await tap(page, key)
@@ -160,6 +166,7 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   // A board with a radio offers keys for Bluetooth profiles.
   await page.click('[data-test=nav-keymap]')
   await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
   await page.click('[data-test=tab-bluetooth]')
   await page.click('[data-test=bt-profile-1]')
   await expect(page.locator('[data-test=action-description]')).toContainText('Bluetooth profile 2')

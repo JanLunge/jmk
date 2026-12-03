@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import BluetoothCard from '../components/BluetoothCard.vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
 import HalfSwitch from '../components/HalfSwitch.vue'
 import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
-import { attempt, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
+import { app, attempt, cabled, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
-import { SCAN_PROTOCOL } from '../lib/client'
+import { PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, canSetPointers, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -220,11 +221,28 @@ onBeforeUnmount(stopAdding)
 const confirmSetup = ref(false)
 const confirmReset = ref(false)
 
+/** The other half of a split, while the app can reach it. */
+const otherHalf = computed(() => {
+  const partner = partnerOf(props.session)
+  return partner && !partner.closed ? partner : undefined
+})
+/** A half whose other half is not here: erasing it alone leaves the other one waiting for it. */
+const erasesOneHalf = computed(() => role(props.session) !== 'single' && !otherHalf.value)
+
 async function factoryReset() {
   const done = await attempt(async () => {
-    await props.session.client.factoryReset()
-    await refresh(props.session)
-    props.session.unsaved = false
+    // Both halves of a split, or the one left over would still wait for the other. The half reached
+    // through the cable goes first: once this one forgets the cable, the other cannot be told any more.
+    const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
+    for (const half of halves) await half.client.factoryReset()
+    // What the app remembered about how the halves reach each other went with it: the next setup finds it anew.
+    for (const half of halves) half.cable = half.radio = undefined
+    for (const half of halves) {
+      // A half behind the cable is out of reach now, until it gets a USB cable of its own for the setup.
+      if (half.transport.kind === 'cable') continue
+      await refresh(half)
+      half.unsaved = false
+    }
     return true
   })
   if (done) props.session.setup = true
@@ -254,6 +272,101 @@ async function updateFirmware() {
       return
     }
   })
+}
+
+/**
+ * Leave the keyboard waiting in update mode, as a board without firmware
+ * does: for installing by hand, or another firmware. Both halves of a split
+ * go, the one reached through the cable first, as the other one passes the
+ * request on. Nothing is erased. The first screen then finds them.
+ */
+const confirmBoot = ref(false)
+
+// --- Bluetooth -----------------------------------------------------------------
+const pairs = (half: Session) => hasRadio(half) && half.info.protocol >= PAIRING_PROTOCOL && !half.closed
+/** The half that computers pair with, where it can be asked: the keyboard itself, or the main half of a split. */
+const radioHalf = computed(() => {
+  const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].filter(pairs)
+  return halves.find((half) => role(half) === 'single' || radioLink(half.hardware)?.main || !radioLink(half.hardware))
+})
+/** A keyboard with a radio whose main half is not here. */
+const radioElsewhere = computed(() => !radioHalf.value && pairs(props.session))
+
+// What the halves say about their radios (hosts, and the link between them),
+// kept for looking into a pairing that did not work: read it from the
+// developer console as `__pogRadioLog`.
+const radioLog: string[] = []
+;(globalThis as { __pogRadioLog?: string[] }).__pogRadioLog = radioLog
+const logged = new Set<Session>()
+watch(
+  () => [props.session, otherHalf.value].filter((half): half is Session => !!half && hasRadio(half) && !half.closed),
+  (halves) => {
+    for (const half of halves) {
+      if (logged.has(half)) continue
+      logged.add(half)
+      const side = role(half) === 'second' ? 'right' : role(half) === 'first' ? 'left' : 'board'
+      half.client.onLog = (level, text) => {
+        radioLog.push(`${new Date().toLocaleTimeString()} ${side} ${level} ${text}`)
+        if (radioLog.length > 600) radioLog.shift()
+      }
+      half.client.watchLog(true).catch(() => {})
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  for (const half of logged) {
+    half.client.onLog = () => {}
+    if (!half.closed) half.client.watchLog(false).catch(() => {})
+  }
+})
+
+/**
+ * Halves that no longer find each other: one of them lost the other's keys
+ * (it was erased or set up anew alone), and the one that kept them turns it
+ * away. Both forget, and pair anew the moment they meet. Both have to be on
+ * USB: a half that is only reached through the other cannot be told once
+ * the two do not talk.
+ */
+const canRepair = computed(
+  () => !!partner.value && [props.session, partner.value].every((half) => half.transport.kind === 'usb' && !half.closed && half.info.protocol >= RADIO_LIGHTS_PROTOCOL),
+)
+const repairing = ref<'idle' | 'busy' | 'failed'>('idle')
+async function pairHalvesAgain() {
+  const far = partner.value
+  if (!far) return
+  repairing.value = 'busy'
+  const joined = await attempt(async () => {
+    for (const half of [props.session, far]) await half.client.forgetOtherHalf()
+    for (let waited = 0; waited < 25_000; waited += 500) {
+      await new Promise((done) => setTimeout(done, 500))
+      props.session.split = await props.session.client.splitStatus()
+      far.split = await far.client.splitStatus()
+      // Not the old connection on its way out: give the forgetting a moment first.
+      if (waited >= 2000 && cabled(props.session, far) && cabled(far, props.session)) return true
+    }
+    return false
+  })
+  repairing.value = joined ? 'idle' : 'failed'
+  if (joined) toast('The halves found each other again')
+}
+/** A half reached only through the cable cannot be erased and then sent on: erased, it no longer listens on the cable. */
+const eraseNeedsUsb = computed(() => !!otherHalf.value && [props.session, otherHalf.value].some((half) => half.transport.kind === 'cable'))
+/** With `erase`, wiring, layout and keymap go first: after the next install the keyboard is a new one. */
+async function toBootloader(erase = false) {
+  const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
+  const done = await attempt(async () => {
+    for (const half of halves) {
+      if (erase) await half.client.factoryReset()
+      await half.client.reboot(true)
+    }
+    return true
+  })
+  if (!done) return
+  // They are no keyboards for now: off the list, and on to where boards without firmware show up.
+  await closeSession(props.session)
+  app.currentId = undefined
+  toast(halves.length > 1 ? 'Both halves are in update mode' : 'The keyboard is in update mode')
 }
 </script>
 
@@ -301,6 +414,24 @@ async function updateFirmware() {
         <p v-else class="muted small" data-test="swap-needs-both">
           To swap them, both halves have to be on and talking to each other.
         </p>
+        <div v-if="!session.split.connected || repairing !== 'idle'" class="col" data-test="halves-apart">
+          <p v-if="repairing === 'failed'" class="note warn">
+            They did not find each other within half a minute. Check that both are switched on and close together, then try again.
+          </p>
+          <p v-else>
+            <strong>The halves are not talking to each other.</strong> If both are on and near, one of them has
+            forgotten the other, and the other one turns it away.
+          </p>
+          <div v-if="canRepair" class="row wrap">
+            <button class="btn primary" :disabled="repairing === 'busy'" data-test="pair-halves" @click="pairHalvesAgain">
+              {{ repairing === 'busy' ? 'Pairing the halves…' : 'Pair the halves again' }}
+            </button>
+            <span class="muted small">Nothing else changes: keymap, wiring and paired computers stay.</span>
+          </div>
+          <p v-else class="muted small" data-test="pair-halves-needs-usb">
+            To pair them again, plug both halves into this computer{{ partner && partner.info.protocol < RADIO_LIGHTS_PROTOCOL ? ' and update their firmware' : '' }}.
+          </p>
+        </div>
         <p class="muted small">
           Computers pair with the main half only, so after a swap pair them with the new main half. Each half keeps
           its own pairings, for when you swap back.
@@ -440,6 +571,11 @@ async function updateFirmware() {
         <p class="muted small">If one click registers twice or only every second click, try another knob type.</p>
       </div>
 
+      <BluetoothCard v-if="radioHalf" :key="radioHalf.id" :session="radioHalf" />
+      <div v-else-if="radioElsewhere" class="card col" data-test="bluetooth-elsewhere">
+        <h2>Bluetooth</h2>
+        <p class="muted">Computers pair with the main half, which is not plugged in. Plug it into this computer to see and change what it is paired with.</p>
+      </div>
 
       <div class="card col">
         <h2>Firmware</h2>
@@ -463,6 +599,25 @@ async function updateFirmware() {
             {{ outdated || !desktop || isVirtual ? 'Update firmware' : 'Install the firmware again' }}
           </button>
         </Transition>
+        <div v-if="!isVirtual && flashing === 'idle'" class="row wrap">
+          <button v-if="!confirmBoot" class="btn ghost" title="Restart into update mode and stay there, without pressing the BOOT button" data-test="to-bootloader" @click="confirmBoot = true">Put into update mode</button>
+          <template v-else>
+            <span>
+              {{ otherHalf ? 'Both halves stop' : 'The keyboard stops' }} typing and {{ otherHalf ? 'wait' : 'waits' }} as a drive until firmware is installed again. Settings are kept.
+            </span>
+            <button class="btn primary" data-test="to-bootloader-confirm" @click="toBootloader()">Put into update mode</button>
+            <button
+              class="btn danger"
+              :disabled="eraseNeedsUsb"
+              :title="eraseNeedsUsb ? 'Plug the other half into the computer too: erased, it can no longer be reached through the cable between the halves' : 'Wiring, layout and keymap are erased first, so the keyboard is a new one after the next install'"
+              data-test="to-bootloader-erase"
+              @click="toBootloader(true)"
+            >
+              Erase everything, then update mode
+            </button>
+            <button class="btn ghost" @click="confirmBoot = false">Cancel</button>
+          </template>
+        </div>
       </div>
 
       <div class="card col">
@@ -481,7 +636,11 @@ async function updateFirmware() {
         <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmReset" class="btn danger" data-test="factory-reset" @click="confirmReset = true">Erase everything</button>
           <template v-else>
-            <span>Wiring, layout and keymap are erased from the keyboard.</span>
+            <span v-if="erasesOneHalf" data-test="factory-reset-one-half">
+              Only this half is here, so only it is erased. The other half keeps waiting for it until it is erased too: plug it in
+              first to erase both.
+            </span>
+            <span v-else>Wiring, layout and keymap are erased from {{ otherHalf ? 'both halves' : 'the keyboard' }}.</span>
             <button class="btn danger" data-test="factory-reset-confirm" @click="factoryReset">Erase</button>
             <button class="btn ghost" @click="confirmReset = false">Cancel</button>
           </template>

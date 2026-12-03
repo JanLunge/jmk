@@ -117,21 +117,16 @@ struct RoutedOutput<'a> {
     usb: &'a HidQueues,
     ble: &'a HidQueues,
     over_usb: bool,
-    /// Send over Bluetooth while a host is connected there, even with a
-    /// computer on USB ([`Wireless::PreferBluetooth`]).
-    prefer_bluetooth: bool,
 }
 
 impl<'a> RoutedOutput<'a> {
     fn new(usb: &'a HidQueues, ble: &'a HidQueues) -> Self {
-        // The bring-up build is for trying Bluetooth on a board that gets
-        // its power from the computer's USB port.
-        Self { usb, ble, over_usb: false, prefer_bluetooth: cfg!(feature = "bringup") }
+        Self { usb, ble, over_usb: false }
     }
 
     fn route(&mut self) -> &'a HidQueues {
         let queues = |over_usb| if over_usb { self.usb } else { self.ble };
-        let over_usb = jmk_embassy::usb::configured() && !(self.prefer_bluetooth && ble::connected());
+        let over_usb = jmk_embassy::usb::configured() && !(ble::prefers_bluetooth() && ble::connected());
         if over_usb != self.over_usb {
             // Keys held on the transport being left would stay down there.
             let mut left = queues(self.over_usb);
@@ -159,9 +154,9 @@ impl Output for RoutedOutput<'_> {
 
     fn wireless(&mut self, command: Wireless) {
         match command {
-            Wireless::PreferUsb => self.prefer_bluetooth = false,
-            Wireless::PreferBluetooth => self.prefer_bluetooth = true,
-            Wireless::ToggleOutput => self.prefer_bluetooth = !self.prefer_bluetooth,
+            Wireless::PreferUsb => ble::prefer_bluetooth(false),
+            Wireless::PreferBluetooth => ble::prefer_bluetooth(true),
+            Wireless::ToggleOutput => ble::prefer_bluetooth(!ble::prefers_bluetooth()),
             Wireless::Profile(_) | Wireless::NextProfile | Wireless::PreviousProfile | Wireless::ForgetProfile => {
                 ble::command(command)
             }
@@ -283,7 +278,16 @@ async fn main(_spawner: Spawner) {
         if let Ok(controller) = controller(controller_peripherals, &mut rng, mpsl, &mut memory) {
             #[cfg(feature = "bringup")]
             bringup::reached(17);
-            ble::run(controller, bluetooth_address(), bonds::Bonds::load(flash), &ble_reports, &link_queues).await;
+            ble::run(
+                controller,
+                bluetooth_address(),
+                bonds::Bonds::load(flash),
+                &ble_reports,
+                &config_queues,
+                &link_queues,
+                &radio_name(board.uid),
+            )
+            .await;
         }
         // Without Bluetooth the keyboard still works over USB.
         core::future::pending::<()>().await;
@@ -368,6 +372,17 @@ fn start_watchdog(wdt: embassy_nrf::Peri<'static, WDT>, seconds: u32) -> [Watchd
 }
 
 /// The identifier the chip was given in the factory.
+/// The name the keyboard goes by over Bluetooth: the product's, then the
+/// last four digits of its serial number, which the configurator shows
+/// too. Two keyboards in a room can be told apart by it when pairing.
+fn radio_name(uid: [u8; 8]) -> heapless::String<24> {
+    use core::fmt::Write;
+    let mut name = heapless::String::new();
+    // Twelve letters, a space and four digits always fit.
+    let _ = write!(name, "{} {:02x}{:02x}", jmk_embassy::usb::PRODUCT, uid[6], uid[7]);
+    name
+}
+
 fn device_id() -> [u8; 8] {
     let mut id = [0u8; 8];
     id[..4].copy_from_slice(&pac::FICR.deviceid(0).read().to_le_bytes());

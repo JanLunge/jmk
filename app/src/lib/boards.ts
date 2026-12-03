@@ -88,7 +88,13 @@ export const BOARDS: Board[] = [
     left: [gp(0), gp(1), gnd, gnd, gp(2), gp(3), gp(4), gp(5), gp(6), gp(7), gp(8), gp(9)],
     right: [pwr('RAW'), gnd, other('RST'), pwr('3V3'), gp(29), gp(28), gp(27), gp(26), gp(22), gp(20), gp(23), gp(21)],
     bottom: [gp(12), gp(13), gp(14), gp(15), gp(16)],
-    internal: [{ pin: 17, use: 'on-board LED' }],
+    // The Helios and the Sea-Picro tell on pin 19 whether USB power is there: with a cable in, it reads as
+    // connected to supply, and is no key.
+    internal: [
+      { pin: 17, use: 'on-board LED' },
+      { pin: 19, use: 'USB power sense' },
+      { pin: 25, use: 'on-board RGB light' },
+    ],
   },
   {
     id: 'rp2040-zero',

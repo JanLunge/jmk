@@ -13,6 +13,7 @@ use jmk_proto::{
     BatteryLevel,
     LinkConfig,
     Pin,
+    WirelessStatus,
 };
 
 /// P0.00 to P0.31 are pins 0 to 31, P1.00 to P1.15 are pins 32 to 47.
@@ -99,6 +100,16 @@ impl Pins for NrfPins {
 
     fn other_battery(&mut self, level: Option<BatteryLevel>) {
         crate::battery::set_other(level);
+    }
+
+    fn wireless(&self) -> Option<WirelessStatus> {
+        // The other half of a split has no hosts of its own.
+        (!crate::ble::is_other_half()).then(crate::ble::status)
+    }
+
+    fn forget_other_half(&mut self) -> bool {
+        crate::ble::forget_other_half();
+        true
     }
 
     fn supports_lights(&self, pin: Pin) -> bool {

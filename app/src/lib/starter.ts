@@ -17,11 +17,15 @@ export const ALPHAS: Alphas[] = [
   { id: 'dvorak', name: 'Dvorak', rows: ["',.pyfgcrl", 'aoeuidhtns', ';qjkxbmwvz'] },
 ]
 export const ALPHA_ROW_NAMES = ['Top row', 'Home row', 'Bottom row']
+/** The row of digits above the letters, which a keyboard may have: placed like a letter row, as a fourth one. */
+export const NUMBER_ROW = '1234567890'
+export const NUMBER_ROW_NAME = 'Number row'
 export const ALPHA_ROW_LENGTH = 10
 
 const PUNCTUATION: Record<string, number> = { ';': 0x33, "'": 0x34, ',': 0x36, '.': 0x37, '/': 0x38 }
 /** The key code that types this character on a computer set to US English. */
-export const usageOf = (char: string): number => PUNCTUATION[char] ?? 0x04 + char.charCodeAt(0) - 97
+export const usageOf = (char: string): number =>
+  PUNCTUATION[char] ?? (char === '0' ? 0x27 : char >= '1' && char <= '9' ? 0x1e + Number(char) - 1 : 0x04 + char.charCodeAt(0) - 97)
 
 /** Keys in press order, cut into rows after each key that ends one. */
 export function splitRows(count: number, ends: number[]): number[][] {
@@ -62,11 +66,12 @@ export function rowFrom(layout: KeyGeometry[], pos: number, limit = ALPHA_ROW_LE
     .map((key) => key.index)
 }
 
-/** The letters of an arrangement on the keys chosen for its rows. */
+/** The letters of an arrangement on the keys chosen for its rows, and the digits on a fourth row if one is chosen. */
 export function letterActions(rows: number[][], alphas: Alphas): Map<number, Action> {
   const actions = new Map<number, Action>()
-  rows.slice(0, 3).forEach((row, line) =>
-    row.slice(0, ALPHA_ROW_LENGTH).forEach((pos, index) => actions.set(pos, { Basic: { Key: usageOf(alphas.rows[line][index]) } })),
+  const texts = [...alphas.rows, NUMBER_ROW]
+  rows.slice(0, 4).forEach((row, line) =>
+    row.slice(0, ALPHA_ROW_LENGTH).forEach((pos, index) => actions.set(pos, { Basic: { Key: usageOf(texts[line][index]) } })),
   )
   return actions
 }

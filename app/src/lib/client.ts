@@ -8,6 +8,8 @@ import type {
   DeviceEvent,
   DeviceMessage,
   FoundSensor,
+  Wireless,
+  WirelessStatus,
   HardwareConfig,
   HoldTapProfile,
   Info,
@@ -37,6 +39,8 @@ type ResponseKey = Response extends infer R ? (R extends object ? keyof R : neve
 type ResponseOf<K extends ResponseKey> = Extract<Response, Record<K, unknown>>[K]
 
 const REPLY_TIMEOUT_MS = 3000
+/** See `KeyboardClient.silence`. */
+const SILENT_MEANS_GONE = 2
 /** Protocol version from which a board can mix wiring styles and scan a duplex matrix. */
 export const MORE_WIRING_PROTOCOL = 9
 /** Protocol version from which a combo can be a sequence, be limited to layers and have more than four keys. */
@@ -61,6 +65,10 @@ export const KEY_PARTS_PROTOCOL = 20
 export const RADIO_PROTOCOL = 22
 /** Firmware with keys for Bluetooth profiles and for choosing USB or Bluetooth, and the battery. */
 export const WIRELESS_PROTOCOL = 23
+/** Firmware that tells which hosts it is paired with, and takes the Bluetooth keys' commands from the configurator. */
+export const PAIRING_PROTOCOL = 29
+/** Firmware with lights that show Bluetooth, and halves that can be told to pair anew. */
+export const RADIO_LIGHTS_PROTOCOL = 30
 /** Firmware with the ripple effect and a pin that switches the lights' power. */
 export const LIGHT_POWER_PROTOCOL = 24
 /** Firmware with 16 indicators, a brightness for each, and ones that show the top layer's colour. */
@@ -87,6 +95,8 @@ export class KeyboardClient {
   onPeer: (bytes: number[]) => void = () => {}
   /** Trackball scrolling, in sensor counts with right and down positive, while the app scrolls for it. */
   onScroll: (x: number, y: number) => void = () => {}
+  /** A line of the firmware's log, while it is watched (see `watchLog`). */
+  onLog: (level: string, text: string) => void = () => {}
   private readonly channel = nextChannel++
   private queue: Promise<unknown> = Promise.resolve()
   private waiting: ((response: Response) => void) | undefined
@@ -119,7 +129,11 @@ export class KeyboardClient {
     else if ('Layers' in event) this.onLayers(event.Layers)
     else if ('Peer' in event) this.onPeer(event.Peer)
     else if ('Scroll' in event) this.onScroll(event.Scroll.x, event.Scroll.y)
+    else if ('Log' in event) this.onLog(event.Log.level, event.Log.text)
   }
+
+  /** Requests in a row that got no answer. */
+  private unanswered = 0
 
   /** Send a request and wait for its reply. Requests run one after another. */
   request(request: Request): Promise<Response> {
@@ -128,19 +142,40 @@ export class KeyboardClient {
       const reply = new Promise<Response>((resolve, reject) => {
         const timer = setTimeout(() => {
           this.waiting = undefined
+          this.silence()
           reject(new KeyboardError('The keyboard did not answer.'))
         }, REPLY_TIMEOUT_MS)
         this.waiting = (response) => {
           clearTimeout(timer)
+          this.unanswered = 0
           resolve(response)
         }
       })
-      for (const report of reports) await this.transport.send(report)
+      // A keyboard that is gone without the computer having said so never
+      // takes what is sent to it: the wait for its reply must end all the same.
+      const sent = (async () => {
+        for (const report of reports) await this.transport.send(report)
+      })()
+      await Promise.race([sent, reply])
       return reply
     }
     const result = this.queue.then(run, run)
     this.queue = result.catch(() => {})
     return result
+  }
+
+  /**
+   * No answer. Once can be a keyboard busy writing its flash. Twice in a
+   * row, on a keyboard plugged into this computer, it is gone: its cable
+   * was pulled and the computer never said so. It is closed then, so that
+   * nothing else waits for it.
+   */
+  private silence() {
+    this.unanswered++
+    if (this.unanswered < SILENT_MEANS_GONE || (this.transport.kind !== 'usb' && this.transport.kind !== 'bluetooth')) return
+    this.unanswered = 0
+    this.transport.close().catch(() => {})
+    this.transport.onClose()
   }
 
   private async expect<K extends ResponseKey>(request: Request, key: K): Promise<ResponseOf<K>> {
@@ -293,6 +328,11 @@ export class KeyboardClient {
   lightPower = (): Promise<Pin | null> => this.expect('GetLightPower', 'LightPower')
   setLightPower = (pin: Pin | null) => this.ok({ SetLightPower: pin })
   findSensors = (): Promise<FoundSensor[]> => this.expect('FindSensors', 'Sensors')
+  /** Have the firmware send its log: what it still keeps, then new lines as they come. */
+  watchLog = (on: boolean) => this.ok({ WatchLog: on })
+  wireless = (): Promise<WirelessStatus> => this.expect('GetWireless', 'Wireless')
+  sendWireless = (command: Wireless) => this.ok({ Wireless: command })
+  forgetOtherHalf = () => this.ok('ForgetOtherHalf')
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })

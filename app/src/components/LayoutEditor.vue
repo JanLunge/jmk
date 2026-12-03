@@ -8,6 +8,7 @@ import { attempt, toast } from '../lib/app'
 import { bounds, gridLayout, hasKey, knobKey, NO_KEY, normalised, parseKle, SHAPES, tidySecond, UNIT } from '../lib/layout'
 import type { KeyGeometry, KeyRect } from '../lib/protocol'
 import { knobPositions, knobSpot, setLayout, type Session } from '../lib/session'
+import { fitKeyboard } from '../lib/suggest'
 import BottomSheet from './BottomSheet.vue'
 
 const props = defineProps<{ session: Session }>()
@@ -335,6 +336,29 @@ function importKle() {
   }
 }
 
+// --- The shapes keyboards with these keys usually have ----------------------------
+/** The ways this keyboard is usually drawn: one per suggestion that fits its keys, and the same keys in plain rows. */
+const usual = computed(() => {
+  const fits = fitKeyboard(draft.value, switches.value)
+  const shapes = fits.map((fit) => ({ id: fit.suggestion.id, name: fit.suggestion.name, known: fit.suggestion.known, layout: fit.layout }))
+  // The same keyboard on a plain grid, for each shape that has columns set lower or keys turned.
+  for (const fit of fits) if (fit.plain) shapes.push({ id: 'plain-' + fit.suggestion.id, name: fit.suggestion.name + ', no column stagger', known: [], layout: fit.plain })
+  // The same picture, wherever on the page it sits: the keyboard keeps its picture with its top left key at the corner.
+  const placed = (layout: KeyGeometry[]) => {
+    const keys = switches.value.map((pos) => layout[pos])
+    const [left, top] = [Math.min(...keys.map((key) => key.x)), Math.min(...keys.map((key) => key.y))]
+    return JSON.stringify(keys.map((key) => ({ ...key, x: key.x - left, y: key.y - top })))
+  }
+  const now = placed(draft.value)
+  const same = (layout: KeyGeometry[]) => placed(layout) === now
+  return shapes.map((shape) => ({ ...shape, on: same(shape.layout) }))
+})
+/** Draw the keyboard in one of its usual shapes. */
+function useShape(layout: KeyGeometry[]) {
+  switches.value.forEach((pos) => (draft.value[pos] = { ...layout[pos] }))
+  commit()
+}
+
 defineExpose({
   draft,
   frame,
@@ -356,9 +380,20 @@ defineExpose({
           <input v-model="followPresses" type="checkbox" />
           <span>Pressing a key on the keyboard selects it here</span>
         </label>
+        <span v-if="!minimized" class="muted small how" data-test="layout-hint">Drag keys to where they sit. Drag across the grid to select several; arrow keys nudge, R turns.</span>
       </div>
 
       <div v-show="!minimized" class="tools scroll">
+        <section v-if="usual.length" class="col usual" data-test="usual-shapes">
+          <h3>Usual shapes</h3>
+          <p class="muted small">How keyboards with these keys are usually built. Pick one, then move what is different on yours.</p>
+          <div class="col shapes">
+            <button v-for="shape in usual" :key="shape.id" class="shape col" :class="{ on: shape.on }" :data-test="'usual-' + shape.id" @click="useShape(shape.layout)">
+              <span>{{ shape.name }}</span>
+              <span v-if="shape.known.length" class="like">like the {{ shape.known.join(', ') }}</span>
+            </button>
+          </div>
+        </section>
         <section class="col">
           <h3>Size and place</h3>
           <div class="fields">
@@ -518,5 +553,47 @@ textarea {
   resize: none;
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 0.8rem;
+}
+
+/* The usual shapes: one chip each. */
+.shapes {
+  gap: 6px;
+}
+
+.shape {
+  gap: 1px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.2s var(--ease),
+    color 0.2s var(--ease);
+}
+
+.shape:hover {
+  color: var(--text);
+}
+
+.shape.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.like {
+  font-size: 0.74rem;
+  opacity: 0.8;
+}
+
+/* How to arrange, said once in the bar and not over the keyboard. */
+.how {
+  margin-left: auto;
+  padding-right: var(--fold-room, 34px);
+  text-align: right;
 }
 </style>

@@ -38,6 +38,11 @@ const props = withDefaults(
     frame?: Bounds
     /** Draw the keys on a grid of key units, for arranging them. It thins out a couple of units past the keys, beyond the edge of the picture. */
     grid?: boolean
+    /**
+     * The keys as in the setup: one rounded face with a lip under it and a
+     * shadow, and a soft light on the desk under each cluster of keys.
+     */
+    stage?: boolean
   }>(),
   { maxUnit: 62 },
 )
@@ -137,6 +142,47 @@ const underKnob = computed(() => new Set(presses.value.values()))
 const TOP = { top: 6, right: 9, bottom: 14, left: 9 }
 const STEP = { top: 12, right: 7, bottom: 8, left: 7 }
 
+const FACE_RADIUS = 19
+/** How far the edge of a cap shows under its face. */
+const LIP = 5
+
+/**
+ * Where the light on the desk goes: one pool under each cluster of keys.
+ * Keys belong to one cluster when they nearly touch, so the halves of a
+ * split and a thumb cluster set apart each get their own, and a few keys
+ * on their own get none.
+ */
+const pools = computed(() => {
+  if (!props.stage) return []
+  const all = props.layout.filter(hasKey)
+  const NEAR = UNIT * 0.45
+  const touch = (a: KeyGeometry, b: KeyGeometry) => a.x < b.x + b.w + NEAR && b.x < a.x + a.w + NEAR && a.y < b.y + b.h + NEAR && b.y < a.y + a.h + NEAR
+  const left = new Set(all)
+  const clusters: KeyGeometry[][] = []
+  while (left.size) {
+    const [seed] = left
+    left.delete(seed)
+    const cluster = [seed]
+    for (const key of cluster) {
+      for (const other of left) {
+        if (!touch(key, other)) continue
+        left.delete(other)
+        cluster.push(other)
+      }
+    }
+    clusters.push(cluster)
+  }
+  return clusters
+    .filter((cluster) => cluster.length >= 4)
+    .map((cluster) => {
+      const area = bounds(cluster)
+      // Around where most of its keys are, not the middle of its outline: a row sticking out pulls it only a little.
+      const cx = cluster.reduce((sum, key) => sum + key.x + key.w / 2, 0) / cluster.length
+      const cy = cluster.reduce((sum, key) => sum + key.y + key.h / 2, 0) / cluster.length
+      return { cx, cy, rx: area.w * 0.72 + UNIT * 0.6, ry: area.h * 0.72 + UNIT * 0.6 }
+    })
+})
+
 const keys = computed(() =>
   props.layout
     .map((key, pos) => ({ key, pos }))
@@ -154,9 +200,12 @@ const keys = computed(() =>
         fontSize: fontSize(legend?.main ?? '', label.w),
         // The cap's edge and its top face, each one outline around both parts of the key.
         // A stepped key's top face is its raised part only; the rest is a lower step.
-        base: outline(key, 3, 13),
-        top: outline(stepped ? parts(key)[0] : key, TOP, 9),
-        step: stepped ? outline(parts(key)[1], STEP, 9) : undefined,
+        base: outline(key, 3, props.stage ? FACE_RADIUS : 13),
+        // On the stage the face covers the whole key, and its edge shows under it as a lip.
+        top: props.stage ? outline(stepped ? parts(key)[0] : key, 3, FACE_RADIUS) : outline(stepped ? parts(key)[0] : key, TOP, 9),
+        // Around the whole key, its lip included: what marks it as selected.
+        ring: props.stage ? outline(key, { top: 1, right: 1, bottom: 1 - LIP, left: 1 }, FACE_RADIUS + 2) : undefined,
+        step: stepped ? (props.stage ? outline(parts(key)[1], 3, FACE_RADIUS) : outline(parts(key)[1], STEP, 9)) : undefined,
         label: { x: label.x + label.w / 2, y: label.y + label.h / 2 },
       }
     }),
@@ -213,11 +262,23 @@ function fontSize(text: string, width: number): number {
 </script>
 
 <template>
-  <svg ref="svg" class="keyboard" :viewBox="viewBox" :style="{ maxWidth: maxWidth + 'px' }" role="img">
+  <svg ref="svg" class="keyboard" :class="{ stage }" :viewBox="viewBox" :style="{ maxWidth: maxWidth + 'px' }" role="img">
     <defs>
       <filter id="jmk-glow" x="-150%" y="-150%" width="400%" height="400%">
         <feGaussianBlur stdDeviation="16" />
       </filter>
+      <template v-if="stage">
+        <radialGradient id="jmk-pool">
+          <stop offset="0" class="pool-in" />
+          <stop offset="0.55" class="pool-mid" />
+          <stop offset="1" class="pool-out" />
+        </radialGradient>
+        <!-- Light from above on every face: it darkens evenly towards the bottom. -->
+        <linearGradient id="jmk-sheen" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#000" stop-opacity="0" />
+          <stop offset="1" stop-color="#000" stop-opacity="0.2" />
+        </linearGradient>
+      </template>
       <template v-if="grid">
         <pattern id="jmk-grid" :width="UNIT" :height="UNIT" patternUnits="userSpaceOnUse">
           <path :d="`M ${UNIT} 0 H 0 V ${UNIT}`" class="grid-line" />
@@ -239,13 +300,16 @@ function fontSize(text: string, width: number): number {
     <g v-if="grid" class="grid" mask="url(#jmk-mask-x)">
       <rect v-bind="FIELD" fill="url(#jmk-grid)" mask="url(#jmk-mask-y)" />
     </g>
+    <g v-if="pools.length" class="pools">
+      <ellipse v-for="(pool, index) in pools" :key="index" class="pool" :cx="pool.cx" :cy="pool.cy" :rx="pool.rx" :ry="pool.ry" fill="url(#jmk-pool)" />
+    </g>
     <g v-if="lights" class="glows">
       <template v-for="(light, index) in shownLights" :key="index">
         <circle v-if="light.under && light.color !== '#000000'" :cx="light.x" :cy="light.y" r="46" :fill="light.color" filter="url(#jmk-glow)" />
       </template>
     </g>
     <g
-      v-for="{ pos, legend, tint, transform, fontSize, base, step, top, label } in keys"
+      v-for="{ pos, legend, tint, transform, fontSize, base, step, top, ring, label } in keys"
       :key="pos"
       class="key"
       :class="[
@@ -273,6 +337,8 @@ function fontSize(text: string, width: number): number {
         <path class="base" :d="base" />
         <path v-if="step" class="step" :d="step" />
         <path class="top" :d="top" />
+        <path v-if="stage" class="sheen" :d="base" fill="url(#jmk-sheen)" />
+        <path v-if="ring" class="ring" :d="ring" />
         <text v-if="legend?.main" class="main" :x="label.x" :y="label.y + (legend.sub ? -8 : -3)" :font-size="fontSize">
           {{ legend.main }}
         </text>
@@ -565,5 +631,123 @@ text {
 .half.target path {
   stroke: var(--accent);
   stroke-dasharray: 5 4;
+}
+
+/* --- The keys as in the setup ------------------------------------------------------ */
+.pool {
+  pointer-events: none;
+  transition:
+    cx 0.4s var(--ease),
+    cy 0.4s var(--ease),
+    rx 0.4s var(--ease),
+    ry 0.4s var(--ease);
+}
+
+.pool-in {
+  stop-color: var(--accent);
+  stop-opacity: 0.26;
+}
+
+.pool-mid {
+  stop-color: var(--accent);
+  stop-opacity: 0.09;
+}
+
+.pool-out {
+  stop-color: var(--accent);
+  stop-opacity: 0;
+}
+
+.sheen {
+  pointer-events: none;
+}
+
+/* The edge of the cap shows under its face as a lip, and the key casts a shadow on the desk. */
+.stage .key:not(.kind-through, .kind-empty) .cap {
+  filter: drop-shadow(0 7px 7px rgb(0 0 0 / 0.32));
+}
+
+.stage .base {
+  transform: translateY(5px);
+}
+
+/* The lip is never outlined: hovering lights the face, and the ring marks a key. */
+.stage .key:not(.kind-through, .kind-empty) .base {
+  stroke: none;
+}
+
+.stage .step {
+  fill: color-mix(in srgb, var(--cap-top) 70%, var(--cap));
+}
+
+/* Pointed at, the face of a key lights up; nothing is drawn around it. */
+.stage .top {
+  transition:
+    fill 0.12s,
+    filter 0.12s;
+}
+
+.stage .interactive:hover .top {
+  filter: brightness(1.22);
+}
+
+/* One line around the whole key, lip and all, marks it. */
+.ring {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 3;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: stroke 0.15s;
+}
+
+.stage .selected .ring,
+.stage .target .ring {
+  stroke: var(--accent);
+}
+
+.stage .target .ring {
+  stroke-dasharray: 5 4;
+}
+
+.stage .elsewhere .ring {
+  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
+  stroke-dasharray: 4 5;
+}
+
+/* A selected key glows, like the key pressed last in the setup. */
+.stage .key.selected:not(.kind-through, .kind-empty) .cap {
+  filter: drop-shadow(0 0 9px color-mix(in srgb, var(--accent) 70%, transparent)) drop-shadow(0 7px 7px rgb(0 0 0 / 0.32));
+}
+
+.stage .pressed .cap {
+  transform: translateY(4px) scale(0.97);
+}
+
+/* Nothing and see-through stay an outline lying flat on the desk. */
+.stage .kind-through .base,
+.stage .kind-empty .base {
+  transform: none;
+  stroke: var(--line);
+  stroke-dasharray: 6 6;
+}
+
+.stage .kind-through .sheen,
+.stage .kind-empty .sheen,
+.stage .kind-through .ring,
+.stage .kind-empty .ring {
+  display: none;
+}
+
+.stage .kind-through.interactive:hover .base,
+.stage .kind-empty.interactive:hover .base {
+  stroke: var(--muted);
+  stroke-dasharray: none;
+}
+
+.stage .kind-through.selected .base,
+.stage .kind-empty.selected .base {
+  stroke: var(--accent);
+  stroke-dasharray: none;
 }
 </style>
