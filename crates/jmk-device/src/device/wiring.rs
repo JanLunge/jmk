@@ -13,6 +13,7 @@ use jmk_proto::{
     MoreWiring,
     Pin,
     Pointer,
+    PointingConfig,
     PowerConfig,
     Response,
     ScanConfig,
@@ -109,6 +110,23 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.check_pointers(&pointers)?;
         self.config.pointers = pointers;
         Ok(Response::Ok)
+    }
+
+    /// [`jmk_proto::Request::SetPointing`]: the one trackball of an older
+    /// app takes the place of the first trackball in the list, or goes to
+    /// its end; without a sensor the first trackball is removed.
+    pub(super) fn set_first_ball(&mut self, pointing: PointingConfig) -> Result<Response, Error> {
+        let mut pointers = self.config.pointers.clone();
+        let at = pointers.iter().position(|pointer| pointer.pointing().is_some());
+        match (at, pointing.pointer()) {
+            (Some(at), Some(ball)) => pointers[at] = ball,
+            (Some(at), None) => {
+                pointers.remove(at);
+            }
+            (None, Some(ball)) => pointers.push(ball).map_err(|_| Error::Full)?,
+            (None, None) => {}
+        }
+        self.set_pointers(pointers)
     }
 
     /// Check new pointing devices' pins against the rest of the

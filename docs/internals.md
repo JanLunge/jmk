@@ -162,8 +162,10 @@ not know that yet, nor does it carry that image.
 A board (each half of a split) keeps a list of up to four pointers,
 `Request::SetPointers`: trackballs and Cirque trackpads, each with its own
 settings (direction, pointing or scrolling, sensitivity). Firmware before
-protocol 27 kept one trackball (`Request::SetPointing`, retired then); a
-save from it becomes the first entry of the list. Each kind has a
+protocol 27 kept one trackball (`Request::SetPointing`); a
+save from it becomes the first entry of the list, and the old requests still
+read and set the first trackball, so that an app from before the list opens
+the keyboard. Each kind has a
 driver of its own behind one trait, `PointingDevice`
 (`crates/jmk-embassy/src/pointers.rs`), which runs every pointer of the list
 and shares an I2C bus between the devices on the same two pins. The app finds

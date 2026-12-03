@@ -35,8 +35,8 @@ use serde::{
 /// [`Request::GetBattery`]; 24 [`Effect::Ripple`] and [`Request::SetLightPower`];
 /// 25 [`Shows::TopLayer`], [`Request::SetIndicatorLevels`] and 16 indicators;
 /// 26 [`Request::FindSensors`]; 27 a list of pointers,
-/// [`Request::SetPointers`], which retired [`Request::GetPointing`] and
-/// [`Request::SetPointing`].
+/// [`Request::SetPointers`], which replaced [`Request::GetPointing`] and
+/// [`Request::SetPointing`]; those still work on the first trackball.
 pub const PROTOCOL_VERSION: u16 = 27;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
@@ -46,7 +46,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 13, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -310,7 +310,7 @@ pub const MAX_FOUND_SENSORS: usize = 16;
 
 /// The one trackball of a board, as firmware before the list of pointers
 /// kept it. Still read from old saves (each becomes a [`Pointer`]) and
-/// still in the retired [`Request::SetPointing`].
+/// still in [`Request::SetPointing`], which older apps send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointingConfig {
     /// `None` for a board without one.
@@ -445,6 +445,16 @@ impl Pointer {
             scroll: false,
             scroll_counts: PointingConfig::DEFAULT_SCROLL_COUNTS,
         }
+    }
+}
+
+impl Pointer {
+    /// A trackball as firmware before the list of pointers kept its one;
+    /// `None` for a pointing device that is not a trackball.
+    pub fn pointing(&self) -> Option<PointingConfig> {
+        let Self { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = *self;
+        let PointerWiring::Pmw33xx(sensor) = wiring else { return None };
+        Some(PointingConfig { sensor: Some(sensor), cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts })
     }
 }
 
@@ -940,11 +950,13 @@ pub enum Request {
     /// both would stop it talking over the cable, and a restart into its
     /// bootloader, which only a USB cable reaches.
     Peer(Vec<u8, MAX_PEER_MESSAGE>),
-    /// Retired with protocol 27, which refuses it with
-    /// [`Error::Unsupported`]; see [`Request::GetPointers`]. Its number
-    /// stays taken.
+    /// The first trackball of the board, as apps from before the list of
+    /// pointers ask for it, so that they still open the keyboard; see
+    /// [`Request::GetPointers`]. The answer does not say which sensor was
+    /// found.
     GetPointing,
-    /// One trackball for the board. Retired like [`Request::GetPointing`];
+    /// Set, change or (without a sensor) remove the first trackball of the
+    /// board; its other pointers stay. Kept like [`Request::GetPointing`];
     /// see [`Request::SetPointers`].
     SetPointing(PointingConfig),
     /// The configurator scrolls for the trackball (`true`), or leaves it to

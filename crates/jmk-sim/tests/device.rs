@@ -2109,10 +2109,24 @@ fn the_sensor_is_turned_and_its_pins_are_its_own() {
 }
 
 #[test]
-fn the_requests_for_one_trackball_are_retired() {
+fn an_older_app_still_reads_and_sets_the_first_trackball() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
-    rig.refused(Request::GetPointing, Error::Unsupported);
-    rig.refused(Request::SetPointing(PointingConfig::NONE), Error::Unsupported);
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let pointing = |rig: &mut Rig| match rig.kb.request(Request::GetPointing) {
+        Response::Pointing(status) => status.config,
+        other => panic!("expected the trackball, got {other:?}"),
+    };
+    assert_eq!(pointing(&mut rig), PointingConfig::NONE);
+    // The trackpad stays where it is; the trackball joins it, changes, and goes.
+    rig.ok(pointers(&[pad(false)]));
+    let one = ball(false).pointing().unwrap();
+    rig.ok(Request::SetPointing(one.clone()));
+    assert_eq!(pointers_of(&mut rig), [pad(false), ball(false)]);
+    assert_eq!(pointing(&mut rig), one);
+    rig.ok(Request::SetPointing(PointingConfig { scroll: true, ..one }));
+    assert_eq!(pointers_of(&mut rig), [pad(false), ball(true)]);
+    rig.ok(Request::SetPointing(PointingConfig::NONE));
+    assert_eq!(pointers_of(&mut rig), [pad(false)]);
 }
 
 /// A Cirque trackpad on pins 14 and 15, turning the wheel or not.

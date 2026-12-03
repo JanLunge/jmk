@@ -6,7 +6,10 @@ use jmk_core::Output;
 use jmk_proto::{
     Error,
     Info,
+    Pointer,
     PointerStatus,
+    PointingConfig,
+    PointingStatus,
     Request,
     Response,
     HOST_SCROLL_MS,
@@ -54,8 +57,13 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Request::SetPower(power) => self.set_power(power),
             Request::GetLightPower => Ok(Response::LightPower(self.config.light_power)),
             Request::SetLightPower(pin) => self.set_light_power(pin),
-            // Retired with protocol 27: one trackball became a list of pointers.
-            Request::GetPointing | Request::SetPointing(_) => Err(Error::Unsupported),
+            // For apps from before the list of pointers (protocol 27): the
+            // first trackball, without the sensor's model, which is no longer kept.
+            Request::GetPointing => {
+                let config = self.config.pointers.iter().find_map(Pointer::pointing).unwrap_or(PointingConfig::NONE);
+                Ok(Response::Pointing(PointingStatus { config, found: None }))
+            }
+            Request::SetPointing(pointing) => self.set_first_ball(pointing),
             Request::GetPointers => {
                 let list = self
                     .config
