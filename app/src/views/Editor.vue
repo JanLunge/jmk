@@ -275,6 +275,8 @@ async function keep(which: 'this' | 'other') {
   toast('Both halves hold the same keymap now')
 }
 
+/** How a half that is open in the app by itself reaches the computer. */
+const plugged = (half: Session) => (half.transport.kind === 'bluetooth' ? 'on Bluetooth' : 'on USB')
 /** How the half without USB is reached. */
 const across = computed(() => (radioLink(props.session.hardware) ? 'by Bluetooth' : 'through the cable'))
 /** One line on how the two halves are joined and which of them types. */
@@ -283,7 +285,7 @@ const joined = computed(() => {
   const mine = sideOf(props.session)
   if (split.connected) {
     if (partnerOpen.value && cabled(props.session, partner.value!)) return `the ${split.leading ? mine : other.value} half types for both`
-    return `${mine} half on USB · ${other.value} half ${across.value}`
+    return `${mine} half ${plugged(props.session)} · ${other.value} half ${across.value}`
   }
   return partnerOpen.value ? 'halves apart · each types its own keys' : `the ${other.value} half is not connected · its keys can still be edited`
 })
@@ -302,7 +304,7 @@ const facts = computed(() => {
   const { split, info } = props.session
   const mine = sideOf(props.session)
   const typing = (side: string) => (!split.connected ? ' · types its own keys' : (split.leading ? mine : other.value) === side ? ' · types for both' : '')
-  const where = (side: string) => (side === mine || partnerOpen.value ? 'on USB' : split.connected ? across.value : 'not connected')
+  const where = (side: string) => (side === mine ? plugged(props.session) : partnerOpen.value ? plugged(partner.value!) : split.connected ? across.value : 'not connected')
   const describe = (side: string) => (where(side) === 'not connected' ? 'not connected · its keys can still be edited' : where(side) + typing(side))
   const keymap =
     `revision ${split.revision}` +
