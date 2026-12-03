@@ -648,7 +648,8 @@ export async function setController(session: Session, controller: string): Promi
   const boardOf = (id: string) => findBoard(id, session.info.mcu, session.info.usable_pins)
   const before = new Set(boardOf(session.meta.controller).internal.map((part) => part.pin))
   const kept = session.hardware.reserved_pins.filter((pin) => !before.has(pin))
-  const reserved_pins = reserveBoardPins(kept, boardOf(controller), pinsInUse(session))
+  // The old board's own pins count as free: the new board may keep one of them for itself.
+  const reserved_pins = reserveBoardPins(kept, boardOf(controller), pinsInUse(session, [...before]))
   if (JSON.stringify(reserved_pins) !== JSON.stringify(session.hardware.reserved_pins)) await setHardware(session, { ...session.hardware, reserved_pins })
   await setMeta(session, { ...session.meta, controller })
 }
