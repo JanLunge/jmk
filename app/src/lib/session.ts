@@ -633,6 +633,32 @@ export function setLayout(session: Session, layout: KeyGeometry[]): Promise<void
   })
 }
 
+/**
+ * Take these positions out of the picture and give them no action on any
+ * layer. The matrix still has the positions, but they are drawn nowhere and
+ * type nothing, so a key pressed by mistake can be taken out again.
+ */
+export async function removeKeys(session: Session, positions: number[]): Promise<void> {
+  const gone = new Set(positions)
+  if (!gone.size) return
+  for (const [layer, actions] of session.layers.entries()) {
+    const next = actions.map((action, pos) => (gone.has(pos) ? { Basic: 'None' as const } : action))
+    await session.client.setActions(layer, 0, next)
+    session.layers[layer] = next
+  }
+  const rows = session.letterRows.map((row) => row.filter((pos) => !gone.has(pos)))
+  if (rows.some((row, index) => row.length !== session.letterRows[index].length)) await setLetterRows(session, rows)
+  if (session.combos.some((combo) => combo.keys.some((pos) => gone.has(pos)))) {
+    session.combos = session.combos.filter((combo) => !combo.keys.some((pos) => gone.has(pos)))
+    await session.client.setCombos(session.combos)
+    touch(session)
+  }
+  await setLayout(
+    session,
+    session.layout.map((key, pos) => (gone.has(pos) ? { ...NO_KEY } : key)),
+  )
+}
+
 export async function setMeta(session: Session, meta: Meta): Promise<void> {
   await session.client.setMeta(meta)
   session.meta = meta
