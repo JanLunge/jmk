@@ -6,8 +6,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { bounds, gridLayout, hasKey, knobKey, NO_KEY, normalised, parseKle, SHAPES, tidySecond, UNIT } from '../lib/layout'
-import type { KeyGeometry, KeyRect } from '../lib/protocol'
-import { knobPositions, knobSpot, setLayout, type Session } from '../lib/session'
+import type { KeyGeometry, KeyRect, KnobConfig } from '../lib/protocol'
+import { knobPositions, knobSpot, setKnobs, setLayout, splitOffset, type Session } from '../lib/session'
 import { fitKeyboard } from '../lib/suggest'
 import BottomSheet from './BottomSheet.vue'
 
@@ -30,6 +30,19 @@ const kleText = ref('')
 /** Knobs have a place in the picture too; it lives at the first of their two positions. */
 const knobs = computed(() => knobPositions(props.session))
 const isKnob = (pos: number) => knobs.value.includes(pos)
+/** Knobs whose signals are ordinary switches of the matrix. */
+const matrixKnobs = computed(() => props.session.hardware.knobs ?? [])
+
+/** Adding a knob by doing each action once. */
+const KNOB_FIELDS = [
+  { key: 'click', label: 'Click it' },
+  { key: 'cw', label: 'Turn clockwise' },
+  { key: 'ccw', label: 'Turn counterclockwise' },
+] as const
+type KnobField = (typeof KNOB_FIELDS)[number]['key']
+const knobOpen = ref(false)
+const capturing = ref<KnobField | undefined>()
+const knobKeys = reactive<{ click?: number; cw?: number; ccw?: number }>({ click: undefined, cw: undefined, ccw: undefined })
 /** Knobs that sit on a switch, which is then their press: knob position to key position. */
 const carried = reactive(new Map<number, number>())
 function findCarried() {
@@ -98,6 +111,56 @@ function placeKnob(pos: number) {
   selection.value = [pos]
   commit()
 }
+
+function openKnob() {
+  knobOpen.value = true
+  capturing.value = undefined
+  knobKeys.click = undefined
+  knobKeys.cw = undefined
+  knobKeys.ccw = undefined
+}
+
+function capture(field: KnobField) {
+  capturing.value = capturing.value === field ? undefined : field
+}
+
+async function addKnob() {
+  const { click, cw, ccw } = knobKeys
+  if (click === undefined || cw === undefined || ccw === undefined) {
+    toast('Show all three actions first.', 'error')
+    return
+  }
+  if (new Set([click, cw, ccw]).size < 3) {
+    toast('Each action must be a different key.', 'error')
+    return
+  }
+  const offset = splitOffset(props.session.hardware)
+  const a_pos = cw - offset
+  const b_pos = ccw - offset
+  const click_pos = click - offset
+  if ([a_pos, b_pos, click_pos].some((pos) => pos < 0)) {
+    toast('Those keys are not on this half.', 'error')
+    return
+  }
+  const knob: KnobConfig = { a_pos, b_pos, click_pos }
+  const target = [a_pos, b_pos, click_pos].sort((a, b) => a - b)
+  const existing = matrixKnobs.value.findIndex((old) => {
+    const had = [old.a_pos, old.b_pos, old.click_pos].filter((pos): pos is number => pos !== undefined).sort((a, b) => a - b)
+    return had.length === target.length && had.every((pos, index) => pos === target[index])
+  })
+  const next = existing < 0 ? [...matrixKnobs.value, knob] : matrixKnobs.value.map((old, index) => (index === existing ? knob : old))
+  const done = await attempt(() => setKnobs(props.session, next).then(() => true))
+  if (done) {
+    knobOpen.value = false
+    toast('Knob added. Give its three keys their actions in the keymap.')
+  }
+}
+
+async function forgetKnob(index: number) {
+  await attempt(() => setKnobs(props.session, matrixKnobs.value.filter((_, at) => at !== index)))
+}
+
+const shownPos = (pos: number) => pos + splitOffset(props.session.hardware)
 
 // --- Dragging ----------------------------------------------------------------
 let dragging: { move: (event: PointerEvent) => void } | undefined
@@ -180,13 +243,22 @@ onBeforeUnmount(() => {
   if (dragging) window.removeEventListener('pointermove', dragging.move)
 })
 
-// Pressing a key on the real keyboard selects it here.
+// Pressing a key on the real keyboard selects it here, or answers a knob field.
 watch(
   () => [...props.session.pressed],
   (now, before) => {
+    const fresh = now.filter((pos) => !before.includes(pos) && hasKey(draft.value[pos]))
+    if (!fresh.length) return
+    if (capturing.value) {
+      const used = [knobKeys.click, knobKeys.cw, knobKeys.ccw].filter((pos): pos is number => pos !== undefined)
+      const pos = fresh.find((each) => !used.includes(each)) ?? fresh[0]
+      knobKeys[capturing.value] = pos
+      capturing.value = undefined
+      selection.value = [pos]
+      return
+    }
     if (!followPresses.value) return
-    const fresh = now.find((pos) => !before.includes(pos) && hasKey(draft.value[pos]))
-    if (fresh !== undefined) selection.value = [fresh]
+    selection.value = [fresh[0]]
   },
 )
 
@@ -447,6 +519,52 @@ defineExpose({
         </section>
 
         <section class="col">
+          <h3>Knobs</h3>
+          <button v-if="!knobOpen" class="btn small primary" data-test="add-knob" @click="openKnob">Add a knob</button>
+          <div v-else class="card col knob-form">
+            <div class="row">
+              <strong>Add a knob</strong>
+              <span class="grow" />
+              <button class="link" @click="knobOpen = false">Cancel</button>
+            </div>
+            <label class="field">
+              Type
+              <select class="input" disabled>
+                <option>Wired into the matrix</option>
+              </select>
+            </label>
+            <p class="muted small">Click a row, then do what it says. The key it uses becomes that action.</p>
+            <button
+              v-for="field in KNOB_FIELDS"
+              :key="field.key"
+              class="row knob-step"
+              :class="{ on: capturing === field.key }"
+              :data-test="'listen-' + field.key"
+              @click="capture(field.key)"
+            >
+              <span class="grow">{{ field.label }}</span>
+              <span class="btn small">{{ capturing === field.key ? 'Press it…' : knobKeys[field.key] !== undefined ? 'Key ' + knobKeys[field.key] : 'Show me' }}</span>
+            </button>
+            <button
+              class="btn small primary"
+              :disabled="knobKeys.click === undefined || knobKeys.cw === undefined || knobKeys.ccw === undefined"
+              data-test="add-knob-confirm"
+              @click="addKnob"
+            >
+              Add knob
+            </button>
+            <p class="muted small">If an old knob is listed below, forget it first.</p>
+          </div>
+          <div v-for="(knob, index) in matrixKnobs" :key="index" class="row knob-row">
+            <span class="muted small">
+              Knob {{ index + 1 }}: {{ shownPos(knob.a_pos) }} / {{ shownPos(knob.b_pos) }}<template v-if="knob.click_pos !== undefined"> / {{ shownPos(knob.click_pos) }}</template>
+            </span>
+            <span class="grow" />
+            <button class="btn small ghost" :data-test="'forget-knob-' + index" @click="forgetKnob(index)">Forget</button>
+          </div>
+        </section>
+
+        <section class="col">
           <h3>From keyboard-layout-editor</h3>
           <textarea v-model="kleText" class="input" placeholder='Paste the "Raw data" here' data-test="kle-text" />
           <button class="btn small primary" :disabled="!kleText.trim()" data-test="kle-apply" @click="importKle">Use this layout</button>
@@ -536,6 +654,36 @@ section {
 
 .turns {
   gap: 6px;
+}
+
+.knob-row {
+  gap: 8px;
+  align-items: center;
+}
+
+.knob-form {
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.knob-step {
+  gap: 8px;
+  align-items: center;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.knob-step.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .turns .btn {

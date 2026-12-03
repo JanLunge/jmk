@@ -6,7 +6,7 @@ import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, KNOBS_PROTOCOL, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, partPins, pointersOf, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -21,6 +21,7 @@ import type {
   Info,
   Pin,
   KeyGeometry,
+  KnobConfig,
   Indicators,
   LightingConfig,
   MacroStep,
@@ -540,6 +541,13 @@ export async function setHardware(session: Session, hardware: HardwareConfig): P
   touch(session, 'reset')
 }
 
+/** Mark two switches of the matrix as a knob's turns, with an optional click key. */
+export function setKnobs(session: Session, knobs: KnobConfig[]): Promise<void> {
+  if (knobs.length && session.info.protocol < KNOBS_PROTOCOL) throw new Error("This keyboard's firmware is too old for knobs wired into the matrix. Update the firmware first.")
+  session.hardware = { ...session.hardware, knobs: knobs.length ? knobs : undefined }
+  return sendNewest(session, 'knobs', () => session.client.setKnobs(knobs))
+}
+
 /**
  * Set up this board's trackballs and trackpads. It takes effect at once;
  * whether each answers is asked again shortly after, as setting them up
@@ -696,8 +704,16 @@ export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true
     return moved
   })
   const combos = session.combos.map((combo) => ({ ...combo, keys: combo.keys.map(plan.move) }))
+  // A knob's actions are keymap positions too, so they move with the rest.
+  const knobs = (plan.hardware.knobs ?? []).map((knob) => ({
+    ...knob,
+    a_pos: plan.move(knob.a_pos),
+    b_pos: plan.move(knob.b_pos),
+    click_pos: knob.click_pos === undefined ? undefined : plan.move(knob.click_pos),
+  }))
+  const hardware = knobs.length ? { ...plan.hardware, knobs } : plan.hardware
   try {
-    if (plan.rewired || plan.hardware !== session.hardware) await client.setHardware(plan.hardware)
+    if (plan.rewired || hardware !== session.hardware) await client.setHardware(hardware)
     await client.setLayout(layout)
     for (const [index, layer] of layers.entries()) await client.setActions(index, 0, layer)
     if (plan.rewired && combos.length) await client.setCombos(combos)
@@ -706,7 +722,7 @@ export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true
     await refresh(session).catch(() => {})
     throw error
   }
-  session.hardware = plan.hardware
+  session.hardware = hardware
   session.layout = layout
   session.layers = layers
   session.combos = combos
