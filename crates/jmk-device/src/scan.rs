@@ -5,6 +5,7 @@ use jmk_proto::{
     DiodeDirection,
     EncoderConfig,
     HardwareConfig,
+    KnobConfig,
     MatrixConfig,
     Pin,
     ScanConfig,
@@ -35,6 +36,16 @@ struct Encoder {
     steps: i8,
 }
 
+#[derive(Clone, Copy, Default)]
+struct KnobState {
+    /// Both turn signals were held together; the way one lets go is a step.
+    both: bool,
+    /// The click line is held.
+    click: bool,
+    /// Scans the click line has been open, for debouncing its release.
+    click_open: u8,
+}
+
 pub(crate) struct Scanner {
     pressed: [bool; MAX_KEYS],
     /// Scans left during which a key stays down after its press, whatever it reads.
@@ -44,6 +55,7 @@ pub(crate) struct Scanner {
     /// Positions that read a switch a second time and are never reported.
     skip: [bool; MAX_KEYS],
     encoders: [Encoder; MAX_ENCODERS],
+    knobs: [KnobState; MAX_ENCODERS],
     /// Bit n set: position n reads closed at rest and open while pressed.
     inverted: u128,
     /// Wait after each change of a matrix line, 0 for the port's usual.
@@ -60,6 +72,7 @@ impl Scanner {
             open: [0; MAX_KEYS],
             skip: [false; MAX_KEYS],
             encoders: [Encoder { last: 0, steps: 0 }; MAX_ENCODERS],
+            knobs: [KnobState { both: false, click: false, click_open: 0 }; MAX_ENCODERS],
             inverted: 0,
             settle_us: 0,
             drive_high: false,
@@ -106,63 +119,106 @@ impl Scanner {
         &mut self,
         hardware: &HardwareConfig,
         more: &[MatrixConfig],
+        knobs: &[KnobConfig],
         pins: &mut impl Pins,
         mut on_change: impl FnMut(Change),
     ) {
         let debounce = hardware.debounce_ms;
+        let mut taps: Vec<u16, 8> = Vec::new();
+        // Raw levels of each knob's three switches from this pass.
+        let mut levels = [[false; 3]; MAX_ENCODERS];
         let (inverted, settle_us) = (self.inverted, self.settle_us);
         let lines = Lines { settle_us, drive_high: self.drive_high };
-        let mut update = |pos: usize, raw: bool| {
-            if pos >= MAX_KEYS || self.skip[pos] {
-                return;
-            }
-            let raw = raw != (inverted >> pos & 1 != 0);
-            if !self.pressed[pos] {
-                if raw {
-                    self.pressed[pos] = true;
-                    self.lockout[pos] = debounce;
+        {
+            let mut update = |pos: usize, raw: bool| {
+                if pos >= MAX_KEYS {
+                    return;
+                }
+                let raw = raw != (inverted >> pos & 1 != 0);
+                if let Some((index, field)) = knob_field(knobs, pos) {
+                    levels[index][field] = raw;
+                    return;
+                }
+                if self.skip[pos] {
+                    return;
+                }
+                if !self.pressed[pos] {
+                    if raw {
+                        self.pressed[pos] = true;
+                        self.lockout[pos] = debounce;
+                        self.open[pos] = 0;
+                        on_change(Change::Key { pos: pos as u16, pressed: true });
+                    }
+                } else if self.lockout[pos] > 0 {
+                    self.lockout[pos] -= 1;
+                } else if raw {
                     self.open[pos] = 0;
-                    on_change(Change::Key { pos: pos as u16, pressed: true });
+                } else if self.open[pos] >= debounce {
+                    self.pressed[pos] = false;
+                    on_change(Change::Key { pos: pos as u16, pressed: false });
+                } else {
+                    self.open[pos] += 1;
                 }
-            } else if self.lockout[pos] > 0 {
-                self.lockout[pos] -= 1;
-            } else if raw {
-                self.open[pos] = 0;
-            } else if self.open[pos] >= debounce {
-                self.pressed[pos] = false;
-                on_change(Change::Key { pos: pos as u16, pressed: false });
-            } else {
-                self.open[pos] += 1;
+            };
+            // Each group of switches takes the positions after the group before it.
+            let mut base = 0;
+            for part in hardware.wiring(more) {
+                match part {
+                    MatrixConfig::None => {}
+                    MatrixConfig::Direct { pins: keys, active_high } => {
+                        for (index, pin) in keys.iter().enumerate() {
+                            update(base + index, pins.read(*pin) == *active_high);
+                        }
+                    }
+                    MatrixConfig::Matrix { rows, cols, diodes } => {
+                        let crossings = rows.len() * cols.len();
+                        // Lines held high could not be read in a matrix read both ways.
+                        let lines = Lines { drive_high: lines.drive_high && *diodes != DiodeDirection::Both, ..lines };
+                        if *diodes != DiodeDirection::Row2Col {
+                            lines.scan(rows, cols, pins, |row, col, down| update(base + row * cols.len() + col, down));
+                        }
+                        if *diodes != DiodeDirection::Col2Row {
+                            // The second switch of each crossing in a duplex matrix comes after all the first ones.
+                            let start = if *diodes == DiodeDirection::Both { base + crossings } else { base };
+                            lines.scan(cols, rows, pins, |col, row, down| update(start + row * cols.len() + col, down));
+                        }
+                    }
+                }
+                base += part.key_count();
             }
-        };
-        // Each group of switches takes the positions after the group before it.
-        let mut base = 0;
-        for part in hardware.wiring(more) {
-            match part {
-                MatrixConfig::None => {}
-                MatrixConfig::Direct { pins: keys, active_high } => {
-                    for (index, pin) in keys.iter().enumerate() {
-                        update(base + index, pins.read(*pin) == *active_high);
+        }
+        for (index, (state, knob)) in self.knobs.iter_mut().zip(knobs).enumerate() {
+            let [a, b, click] = levels[index];
+            if a && b {
+                state.both = true;
+            } else if state.both && (a || b) {
+                state.both = false;
+                // The switch that let go first names the direction, which is
+                // the one the setup learned when it saw that step.
+                let _ = taps.push(if a { knob.b_pos } else { knob.a_pos });
+            } else if !a && !b {
+                state.both = false;
+            }
+            if let Some(pos) = knob.click_pos {
+                if click {
+                    state.click_open = 0;
+                    if !state.click {
+                        state.click = true;
+                        let _ = taps.push(pos);
                     }
-                }
-                MatrixConfig::Matrix { rows, cols, diodes } => {
-                    let crossings = rows.len() * cols.len();
-                    // Lines held high could not be read in a matrix read both ways.
-                    let lines = Lines { drive_high: lines.drive_high && *diodes != DiodeDirection::Both, ..lines };
-                    if *diodes != DiodeDirection::Row2Col {
-                        lines.scan(rows, cols, pins, |row, col, down| update(base + row * cols.len() + col, down));
-                    }
-                    if *diodes != DiodeDirection::Col2Row {
-                        // The second switch of each crossing in a duplex matrix comes after all the first ones.
-                        let start = if *diodes == DiodeDirection::Both { base + crossings } else { base };
-                        lines.scan(cols, rows, pins, |col, row, down| update(start + row * cols.len() + col, down));
+                } else if state.click {
+                    state.click_open = state.click_open.saturating_add(1);
+                    if state.click_open >= debounce {
+                        state.click = false;
                     }
                 }
             }
-            base += part.key_count();
+        }
+        for tap in taps {
+            on_change(Change::Tap(tap));
         }
 
-        let first = base;
+        let first = hardware.switch_count(more);
         for (index, (state, encoder)) in self.encoders.iter_mut().zip(&hardware.encoders).enumerate() {
             // Quadrature decoding: which way each valid signal change turns.
             const TURN: [i8; 16] = [0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0];
@@ -243,6 +299,21 @@ pub fn idle_pins(hardware: &HardwareConfig, more: &[MatrixConfig], pins: &mut im
         pins.input(encoder.a, Pull::Up);
         pins.input(encoder.b, Pull::Up);
     }
+}
+
+/// Which knob and which of its three switches a position is.
+fn knob_field(knobs: &[KnobConfig], pos: usize) -> Option<(usize, usize)> {
+    knobs.iter().enumerate().find_map(|(index, knob)| {
+        if knob.a_pos as usize == pos {
+            Some((index, 0))
+        } else if knob.b_pos as usize == pos {
+            Some((index, 1))
+        } else if knob.click_pos == Some(pos as u16) {
+            Some((index, 2))
+        } else {
+            None
+        }
+    })
 }
 
 fn read_encoder(encoder: &EncoderConfig, pins: &mut impl Pins) -> u8 {

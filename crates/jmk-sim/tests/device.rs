@@ -22,6 +22,7 @@ use jmk_proto::{
     Indicators,
     KeyGeometry,
     KeyPart,
+    KnobConfig,
     Led,
     LightZone,
     LightingConfig,
@@ -158,6 +159,81 @@ fn direct_wiring_types_keys() {
     rig.run(10);
     assert_eq!(rig.out(), ["00:05", "00:"]);
     assert_eq!(rig.kb.pins().touched(), [7, 9]);
+}
+
+#[test]
+fn a_knob_on_the_matrix_turns_by_release_order() {
+    let mut rig = Rig::new(Wiring::direct(&[7, 8, 9]));
+    rig.ok(Request::SetHardware(direct(&[7, 8, 9])));
+    rig.ok(Request::SetKnobs([KnobConfig { a_pos: 0, b_pos: 1, click_pos: Some(2) }].into_iter().collect()));
+    rig.set_keys(0, &[kc::A, kc::B, kc::C]);
+
+    // Both turn signals held, B lets go first: B is the action.
+    rig.kb.set_key(0, true);
+    rig.run(2);
+    rig.kb.set_key(1, true);
+    rig.run(2);
+    rig.kb.set_key(1, false);
+    rig.run(2);
+    rig.kb.set_key(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["00:05", "00:"]);
+
+    // The other way round: A is the action.
+    rig.kb.set_key(0, true);
+    rig.run(2);
+    rig.kb.set_key(1, true);
+    rig.run(2);
+    rig.kb.set_key(0, false);
+    rig.run(2);
+    rig.kb.set_key(1, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["00:04", "00:"]);
+
+    // The click is still an ordinary key.
+    rig.kb.set_key(2, true);
+    rig.run(2);
+    rig.kb.set_key(2, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["00:06", "00:"]);
+}
+
+#[test]
+fn a_knob_on_matrix_switches_does_not_type_their_keys() {
+    let mut rig = Rig::new(Wiring::matrix(&[2], &[5, 6, 7], true));
+    rig.ok(Request::SetHardware(HardwareConfig {
+        matrix: MatrixConfig::Matrix { rows: [2].into_iter().collect(), cols: [5, 6, 7].into_iter().collect(), diodes: DiodeDirection::Col2Row },
+        ..direct(&[5, 6, 7])
+    }));
+    rig.ok(Request::SetKnobs([KnobConfig { a_pos: 0, b_pos: 1, click_pos: Some(2) }].into_iter().collect()));
+    rig.set_keys(0, &[kc::A, kc::B, kc::C]);
+
+    // Turning the two switch positions moves one step; neither key types itself.
+    rig.kb.set_key(0, true);
+    rig.run(2);
+    rig.kb.set_key(1, true);
+    rig.run(2);
+    rig.kb.set_key(1, false);
+    rig.run(2);
+    rig.kb.set_key(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["00:05", "00:"]);
+
+    rig.kb.set_key(0, true);
+    rig.run(2);
+    rig.kb.set_key(1, true);
+    rig.run(2);
+    rig.kb.set_key(0, false);
+    rig.run(2);
+    rig.kb.set_key(1, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["00:04", "00:"]);
+
+    rig.kb.set_key(2, true);
+    rig.run(2);
+    rig.kb.set_key(2, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["00:06", "00:"]);
 }
 
 #[test]

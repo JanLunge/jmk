@@ -17,6 +17,7 @@ use jmk_proto::{
     Indicators,
     KeyGeometry,
     KeyParts,
+    Knobs,
     LetterRows,
     LightingConfig,
     MatrixConfig,
@@ -70,6 +71,8 @@ pub struct Config {
     pub more_wiring: MoreWiring,
     /// Positions that read a switch a second time and are not reported.
     pub doubles: Doubles,
+    /// Knobs whose rotation signals are switches of the matrix.
+    pub knobs: Knobs,
     pub indicators: Indicators,
     /// How bright each indicator is, by its place in `indicators.list`; the
     /// rest are at full.
@@ -211,6 +214,7 @@ impl Config {
             letter_rows: Self::NO_ROWS,
             more_wiring: Vec::new(),
             doubles: Vec::new(),
+            knobs: Vec::new(),
             indicators: Indicators { pin: None, active_low: false, list: Vec::new() },
             indicator_levels: Vec::new(),
             layers_with: [0; MAX_LAYERS],
@@ -243,6 +247,7 @@ impl Config {
             letter_rows,
             more_wiring,
             doubles,
+            knobs,
             indicators,
             indicator_levels,
             layers_with,
@@ -270,6 +275,7 @@ impl Config {
         *letter_rows = Self::NO_ROWS;
         more_wiring.clear();
         doubles.clear();
+        knobs.clear();
         *indicators = Self::new().indicators;
         indicator_levels.clear();
         *layers_with = [0; MAX_LAYERS];

@@ -41,8 +41,9 @@ use serde::{
 /// 28 [`Request::GetWireless`] and [`Request::Wireless`];
 /// 29 where the keys go, in [`WirelessStatus`];
 /// 30 lights that show Bluetooth, [`Shows::Profile`] and after, and
-/// [`Request::ForgetOtherHalf`].
-pub const PROTOCOL_VERSION: u16 = 30;
+/// [`Request::ForgetOtherHalf`]; 31 knobs whose signals are switches of the
+/// matrix, [`Request::SetKnobs`].
+pub const PROTOCOL_VERSION: u16 = 31;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -51,7 +52,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 4);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 15, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -161,6 +162,22 @@ pub struct EncoderConfig {
     /// Signal changes per click, usually 4 (sometimes 2).
     pub steps_per_detent: u8,
 }
+
+/// A knob whose two rotation signals are switches of the matrix instead of
+/// pins of their own, as on the Cheapino. The keyboard reads those switches
+/// and turns their release order into steps; the click switch, if any,
+/// becomes a tap. The three actions are ordinary key positions, which the
+/// configurator groups as one knob. Positions count from 0 on this board,
+/// before [`SplitConfig::Half::offset`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnobConfig {
+    pub a_pos: u16,
+    pub b_pos: u16,
+    pub click_pos: Option<u16>,
+}
+
+/// Knobs whose signals are switches of the matrix.
+pub type Knobs = Vec<KnobConfig, MAX_ENCODERS>;
 
 /// How two halves talk to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1071,6 +1088,11 @@ pub enum Request {
     /// told: one that still holds the old keys turns the other away.
     /// Refused with [`Error::Unsupported`] by a board without a radio.
     ForgetOtherHalf,
+    GetKnobs,
+    /// Knobs whose rotation signals are two switches of the matrix; their
+    /// release order makes the steps. Setting the wiring empties the list, so
+    /// send it after the wiring. The click position is a normal key.
+    SetKnobs(Knobs),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1139,6 +1161,7 @@ pub enum Response {
     Sensors(Vec<FoundSensor, MAX_FOUND_SENSORS>),
     Pointers(Vec<PointerStatus, MAX_POINTERS>),
     Wireless(WirelessStatus),
+    Knobs(Knobs),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

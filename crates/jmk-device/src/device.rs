@@ -422,7 +422,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 let mut changes: Vec<Change, 16> = Vec::new();
                 // More than 16 changes in one millisecond wait for the next
                 // scan; by hand this is unreachable.
-                scanner.scan(hardware, &config.more_wiring, pins, |change| {
+                scanner.scan(hardware, &config.more_wiring, &config.knobs, pins, |change| {
                     let _ = changes.push(change);
                 });
 
