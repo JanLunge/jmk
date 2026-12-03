@@ -276,16 +276,16 @@ async function keep(which: 'this' | 'other') {
 }
 
 /** How the half without a connection of its own to the computer is reached. */
-const across = computed(() => (radioLink(props.session.hardware) ? 'by Bluetooth' : 'through the cable'))
+const across = (side: string) => (radioLink(props.session.hardware) ? `wireless, by Bluetooth to the ${side === 'left' ? 'right' : 'left'} half` : 'through the cable')
 /** How a half that is open in the app reaches the computer: by itself, or through the other half. */
-const plugged = (half: Session) => (half.transport.kind === 'cable' ? across.value : half.transport.kind === 'bluetooth' ? 'on Bluetooth' : 'on USB')
+const plugged = (half: Session) => (half.transport.kind === 'cable' ? across(sideOf(half)) : half.transport.kind === 'bluetooth' ? 'on Bluetooth' : 'on USB')
 /** One line on how the two halves are joined and which of them types. */
 const joined = computed(() => {
   const { split } = props.session
   const mine = sideOf(props.session)
   if (split.connected) {
     if (partnerOpen.value && cabled(props.session, partner.value!)) return `the ${split.leading ? mine : other.value} half types for both`
-    return `${mine} half ${plugged(props.session)} · ${other.value} half ${across.value}`
+    return `${mine} half ${plugged(props.session)} · ${other.value} half ${across(other.value)}`
   }
   return partnerOpen.value ? 'halves apart · each types its own keys' : `the ${other.value} half is not connected · its keys can still be edited`
 })
@@ -304,7 +304,7 @@ const facts = computed(() => {
   const { split, info } = props.session
   const mine = sideOf(props.session)
   const typing = (side: string) => (!split.connected ? ' · types its own keys' : (split.leading ? mine : other.value) === side ? ' · types for both' : '')
-  const where = (side: string) => (side === mine ? plugged(props.session) : partnerOpen.value ? plugged(partner.value!) : split.connected ? across.value : 'not connected')
+  const where = (side: string) => (side === mine ? plugged(props.session) : partnerOpen.value ? plugged(partner.value!) : split.connected ? across(side) : 'not connected')
   const describe = (side: string) => (where(side) === 'not connected' ? 'not connected · its keys can still be edited' : where(side) + typing(side))
   const keymap =
     `revision ${split.revision}` +
