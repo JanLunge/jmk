@@ -139,7 +139,7 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   // With the left half's USB out it runs on its battery, and its keys still
   // arrive, through the right half, once the halves have found each other again.
   await page.click('[data-test=usb-0]')
-  await expect(splitStatus(page)).toHaveAttribute('title', /right half on USB · left half by Bluetooth/, { timeout: 15_000 })
+  await expect(splitStatus(page)).toHaveAttribute('title', /right half on USB · left half wireless, by Bluetooth to the right half/, { timeout: 15_000 })
   await tap(page, 0)
   await tap(page, 17)
   await expect(typed(page)).toHaveText('ar')
