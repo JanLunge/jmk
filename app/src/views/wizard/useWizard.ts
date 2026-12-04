@@ -201,7 +201,7 @@ export function createWizard(props: { session: Session }) {
   /** This is the setup of a split keyboard, whether or not both halves are here right now. */
   const intended = computed(() => !!secondId.value)
   /** The user said this board is to be set up alone, whatever it was before. */
-  const alone = ref(false)
+  const alone = ref(mine.oneController?.active ?? false)
   const cable = reactive({ state: 'idle' as 'idle' | 'searching' | 'found' | 'none' | 'failed', progress: 0, problem: '' })
   const halves = computed<Session[]>(() => (second.value ? [props.session, second.value] : [props.session]))
   const isSplit = computed(() => halves.value.length === 2)
@@ -564,9 +564,8 @@ export function createWizard(props: { session: Session }) {
     splitAt.value = undefined
     swapped.value = false
     splitProblem.value = ''
-    // No second board is coming, so do not look for a cable on this one.
-    alone.value = true
-    cable.state = 'idle'
+    // No second board is coming: let go of one that was paired before.
+    setUpAlone()
     shownId.value = `${props.session.id}:first`
     go('keys')
   }
@@ -652,7 +651,10 @@ export function createWizard(props: { session: Session }) {
         const keys = setup.collector.keys
         for (let i = keys.length - 1; i >= 0; i--) {
           const key = keys[i]
-          if (key.kind !== 'link' && pins.includes(key.pin)) setup.collector.remove(i)
+          if (key.kind !== 'link' && pins.includes(key.pin)) {
+            setup.collector.remove(i)
+            if (half === props.session && splitAt.value !== undefined && i < splitAt.value) splitAt.value--
+          }
         }
         halves.value.forEach((each) => (setupOf(each).finder = undefined))
       }
@@ -740,14 +742,21 @@ export function createWizard(props: { session: Session }) {
     const key = setupOf(bank.session).collector.keys[bank.from + n]
     if (!key) return undefined
     const pins = key.kind === 'link' ? `l${key.driven}-${key.sensed}` : `${key.kind[0]}${key.pin}`
-    return `${bank.id}:${pins}${key.inverted ? 'i' : ''}`
+    // The pins, not the bank: a key dragged across the cut keeps its name.
+    return `${bank.session.id}:${pins}${key.inverted ? 'i' : ''}`
   }
-  /** Drag a key to another place in the order it was pressed in, within its side. */
-  function moveKey(bank: Bank, from: number, to: number) {
-    const end = bank.to ?? setupOf(bank.session).collector.keys.length
-    const last = Math.max(bank.from, end - 1)
-    setupOf(bank.session).collector.move(bank.from + from, Math.min(last, Math.max(bank.from, bank.from + to)))
-    shownId.value = bank.id
+  /** Drag a key to another place in the order it was pressed in, across the cut too. */
+  function moveKey(session: Session, from: number, to: number) {
+    const total = setupOf(session).collector.keys.length
+    if (from === to || from < 0 || to < 0 || from >= total || to >= total) return
+    setupOf(session).collector.move(from, to)
+    if (oneControllerSplit.value && splitAt.value !== undefined) {
+      // A key that changes sides takes the cut with it, so the number of keys on each side stays right.
+      if (from < splitAt.value && to >= splitAt.value) splitAt.value--
+      else if (from >= splitAt.value && to < splitAt.value) splitAt.value++
+    }
+    const bank = bankForIndex(session, to)
+    if (bank) shownId.value = bank.id
     bump.value++
   }
   /** A click on a key of the rows screen: it ends its row, or stops ending it. */
@@ -818,7 +827,11 @@ export function createWizard(props: { session: Session }) {
         for (let index = collector.keys.length - 1; index >= 0; index--) {
           const key = collector.keys[index]
           const used = key.kind === 'link' ? [key.driven, key.sensed] : [key.pin]
-          if (!used.every((pin) => looked.has(pin))) collector.remove(index)
+          if (!used.every((pin) => looked.has(pin))) {
+            collector.remove(index)
+            // The cut counts keys in press order; taking one out before it moves it along.
+            if (half === props.session && splitAt.value !== undefined && index < splitAt.value) splitAt.value--
+          }
         }
       }
       for (const id of [...setups.keys()]) if (id !== props.session.id && id !== secondId.value) setups.delete(id)
@@ -1106,8 +1119,9 @@ export function createWizard(props: { session: Session }) {
         own = Array.from({ length: count }, () => ({ ...NO_KEY }))
         positions.forEach((pos, n) => (own[pos] = part.layout[n] ?? { ...NO_KEY }))
         hardware.encoders.forEach(() => own.push(knobSpot(own), { ...NO_KEY }))
-      } else if (splitBanks && withRows) {
+      } else if (splitBanks) {
         // Two banks on one board: each gets its own block, with a gap between them.
+        // A bank with one row needs no marks; it still sits in its own block.
         own = Array.from({ length: count }, () => ({ ...NO_KEY }))
         let across = 0
         for (const bank of planBanks) {
@@ -1120,7 +1134,7 @@ export function createWizard(props: { session: Session }) {
           across += Math.round(width + 2 * UNIT)
         }
         hardware.encoders.forEach(() => own.push(knobSpot(own), { ...NO_KEY }))
-      } else if (!splitBanks && withRows) {
+      } else if (withRows) {
         const bank = planBanks[0]
         // Rows as they were pressed. The left half of a split keeps its short rows at the inner edge.
         const rows = rowsOf(bank).map((row) => row.map((n) => positions[bank.from + n]))

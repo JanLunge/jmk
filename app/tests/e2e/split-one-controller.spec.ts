@@ -74,6 +74,35 @@ test('one controller split: two banks, rows and letters across the gap', async (
   await expect(typed(page)).toHaveText('qy')
 })
 
+test('one controller split: a key missed at first is dragged back to its half', async ({ page }) => {
+  await openDemo(page, 'split-one-controller')
+  await expect(page.locator('[data-test=found]')).toBeVisible()
+  await probingSettled(page)
+  await page.click('[data-test=split-one-controller]')
+
+  // The fifth key of the left half is missed before the cut is made.
+  for (const key of [0, 1, 2, 3, 4, ...Array.from({ length: 12 }, (_, at) => at + 6)]) await tap(page, key)
+  await expect(page.locator('[data-test=count]')).toContainText('17 keys')
+  await page.click('[data-test=left-half-done]')
+  for (let key = 18; key < 36; key++) await tap(page, key)
+  await page.click('[data-test=next]')
+
+  // Pressed on the rows screen, it goes to the end, after the cut.
+  await tap(page, 5)
+  await expect(page.locator('[data-test=row-key-2-18]')).toBeVisible()
+  await expect(page.locator('[data-test^=row-key-1-]')).toHaveCount(17)
+  await expect(page.locator('[data-test^=row-key-2-]')).toHaveCount(19)
+
+  // Dragged back across the cut: the cut moves so both halves keep their keys.
+  const [from, to] = [await page.locator('[data-test=row-key-2-18]').boundingBox(), await page.locator('[data-test=row-key-1-2]').boundingBox()]
+  await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 8 })
+  await page.mouse.up()
+  await expect(page.locator('[data-test^=row-key-1-]')).toHaveCount(18)
+  await expect(page.locator('[data-test^=row-key-2-]')).toHaveCount(18)
+})
+
 test('one controller split: the wiring says where the halves meet', async ({ page }) => {
   await openDemo(page, 'split-one-controller')
   await expect(page.locator('[data-test=found]')).toBeVisible()

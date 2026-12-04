@@ -191,13 +191,13 @@ const isLast = (cap: Cap) => !drawn.value && shown.value?.id === cap.bank.id && 
 const isEnd = (cap: Cap) => mode.value === 'rows' && endsOf(cap.bank).includes(cap.n)
 
 const reorder = useReorder((id, from, to) => {
-  const bank = banks.value.find((each) => each.id === id)
-  if (bank) moveKey(bank, from, to)
+  const session = banks.value.find((bank) => bank.session.id === id)?.session
+  if (session) moveKey(session, from, to)
 })
 function down(event: PointerEvent, cap: Cap) {
   if (mode.value === 'letters') {
     if (cap.pos !== undefined) paintFrom(cap.pos)
-  } else if (mode.value !== 'shape') reorder.down(event, cap.bank.id, cap.n)
+  } else if (mode.value !== 'shape') reorder.down(event, cap.bank.session.id, cap.bank.from + cap.n)
 }
 function click(cap: Cap) {
   if (mode.value === 'rows') toggleRowEnd(cap.bank, cap.n)
@@ -274,12 +274,12 @@ watch(pressed, (now, before) => {
         v-for="(cap, index) in scene.caps"
         :key="cap.id"
         class="cap"
-        :class="[legendOf(cap)?.kind, { last: isLast(cap), end: isEnd(cap), guessed: isEnd(cap) && isGuessedEnd(cap.bank, cap.n), through: through(cap), stroke: inStroke(cap), blank: mode === 'letters' && !legendOf(cap), 'drag-from': reorder.isDragged(cap.bank.id, cap.n), movable: !drawn, paintable: mode === 'letters' }]"
+        :class="[legendOf(cap)?.kind, { last: isLast(cap), end: isEnd(cap), guessed: isEnd(cap) && isGuessedEnd(cap.bank, cap.n), through: through(cap), stroke: inStroke(cap), blank: mode === 'letters' && !legendOf(cap), 'drag-from': reorder.isDragged(cap.bank.session.id, cap.bank.from + cap.n), movable: !drawn, paintable: mode === 'letters' }]"
         :style="capStyle(cap, index)"
         :title="title(cap)"
         :data-morph="cap.id"
         :data-pos="cap.pos"
-        :data-reorder="drawn ? undefined : cap.bank.id + ':' + cap.n"
+        :data-reorder="drawn ? undefined : cap.bank.session.id + ':' + (cap.bank.from + cap.n)"
         :data-test="capTest(cap)"
         @pointerdown="down($event, cap)"
         @click="click(cap)"
