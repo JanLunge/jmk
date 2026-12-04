@@ -83,6 +83,22 @@ describe('inferWiring', () => {
     // The matrix comes first, then the keys to ground, then the one to supply.
     expect(result.wiring.positions).toEqual([2, 0, 4, 1, 3])
   })
+
+  // The keyboard refuses a pin that is in two groups ("Pin 29 is used twice"), so such wiring is not offered.
+  it('explains a matrix pin that a key also connects to ground', () => {
+    const matrix = [link(2, 28), link(2, 29), link(3, 28), link(3, 29)]
+    const result = inferWiring([...matrix, { kind: 'ground', pin: 29 }, { kind: 'ground', pin: 28 }])
+    expect(result).toMatchObject({ ok: false, problem: expect.stringMatching(/^Pin 29 is a row or column of a matrix, and a key connects it straight to ground as well\..*ground pad/) })
+    // Without that key the next one is named, and without both the matrix is fine.
+    expect(inferWiring([...matrix, { kind: 'ground', pin: 28 }])).toMatchObject({ ok: false, problem: expect.stringMatching(/^Pin 28 /) })
+    expect(inferWiring([...matrix, { kind: 'supply', pin: 28 }])).toMatchObject({ ok: false, problem: expect.stringMatching(/supply voltage as well.*supply pad/) })
+    expect(inferWiring(matrix).ok).toBe(true)
+  })
+
+  it('explains a pin with a key to ground and a key to supply', () => {
+    const result = inferWiring([{ kind: 'ground', pin: 29 }, { kind: 'supply', pin: 29 }, { kind: 'ground', pin: 28 }])
+    expect(result).toMatchObject({ ok: false, problem: expect.stringMatching(/^On pin 29, one key connects it straight to ground and another to supply voltage/) })
+  })
 })
 
 describe('a board that mixes keys with and without a diode', () => {
@@ -293,6 +309,13 @@ describe('adding one key to existing wiring', () => {
     // Row2Col: the columns are switched, the rows are read.
     const plan = planAddedKey(matrix, { kind: 'link', driven: 11, sensed: 2, diode: true })
     expect(plan).toMatchObject({ ok: true, rewired: false, pos: 3 })
+  })
+
+  it('refuses a key to ground on a pin of the matrix, or on the pin of a key to supply', () => {
+    expect(planAddedKey(matrix, { kind: 'ground', pin: 10 })).toMatchObject({ ok: false, problem: expect.stringMatching(/^Pin 10 is a row or column/) })
+    const direct = { ...base, matrix: { Direct: { pins: [4, 5], active_high: true } } }
+    expect(planAddedKey(direct, { kind: 'ground', pin: 5 })).toMatchObject({ ok: false, problem: expect.stringMatching(/^On pin 5,/) })
+    expect(planAddedKey(direct, { kind: 'ground', pin: 6 }).ok).toBe(true)
   })
 
   it('adds a row and renumbers nothing, adds a column and renumbers the rows below', () => {

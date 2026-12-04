@@ -1,7 +1,7 @@
 // Fits one more key into wiring that is already set up, for a switch that
 // was missed during setup or soldered in later.
 
-import type { KeySignature } from './infer'
+import { sharedPinProblem, type KeySignature } from './infer'
 import { keyCount, wiringParts } from './definition'
 import { LIMITS, NO_SCAN, type HardwareConfig, type MatrixConfig, type Pin } from './protocol'
 
@@ -27,6 +27,8 @@ export type AddPlan =
 export function planAddedKey(hardware: HardwareConfig, key: KeySignature, maxMore: number = LIMITS.moreWiring): AddPlan {
   const plan = planDoubles(hardware, key, maxMore)
   if (!plan.ok) return plan
+  const clash = sharedPinProblem(wiringParts(plan.hardware))
+  if (clash) return { ok: false, problem: clash }
   const before = hardware.scan?.inverted ?? []
   const inverted = [...new Set([...before.map(plan.move), ...(key.inverted ? [plan.pos] : [])])].sort((a, b) => a - b)
   if (inverted.length === before.length && inverted.every((pos, i) => pos === before[i])) return plan

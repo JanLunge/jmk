@@ -157,8 +157,49 @@ export function inferWiring(keys: KeySignature[], groups: number = LIMITS.moreWi
         'That is how light-beam sensor keys work; on mechanical switches it means a stuck key.',
     )
   }
+  const clash = sharedPinProblem(parts.map((part) => part.config))
+  if (clash) return { ok: false, problem: clash }
   const wiring = { matrix: parts[0].config, more: parts.slice(1).map((part) => part.config), positions, inverted: [...inverted].sort((a, b) => a - b), doubles, notes }
   return { ok: true, wiring }
+}
+
+/**
+ * The keyboard reads each pin in one group only and refuses wiring with a
+ * pin in two. What the keys showed can still put one there: a row or column
+ * whose wire ends on ground makes its keys look like keys to ground on the
+ * pins of the lines that cross it. Says which pin and which two readings,
+ * since either may be the mistake, or the board may be built that way.
+ */
+export function sharedPinProblem(parts: MatrixConfig[]): string | undefined {
+  const reading = (part: MatrixConfig, pin: Pin) => {
+    if (part === 'None') return undefined
+    if ('Direct' in part) return part.Direct.pins.includes(pin) ? (part.Direct.active_high ? 'supply' : 'ground') : undefined
+    return part.Matrix.rows.includes(pin) || part.Matrix.cols.includes(pin) ? 'matrix' : undefined
+  }
+  const direct = (kind: string) => `a key connects it straight to ${kind === 'supply' ? 'supply voltage' : 'ground'}`
+  for (const [index, part] of parts.entries()) {
+    if (part === 'None') continue
+    const pins = 'Direct' in part ? part.Direct.pins : [...part.Matrix.rows, ...part.Matrix.cols]
+    for (const pin of pins) {
+      const mine = reading(part, pin)!
+      for (const other of parts.slice(0, index)) {
+        const theirs = reading(other, pin)
+        if (!theirs) continue
+        const kinds = [theirs, mine]
+        if (kinds.includes('matrix')) {
+          const plain = kinds.find((kind) => kind !== 'matrix')
+          if (!plain) return `Pin ${pin} is part of two groups of keys that are read apart from each other. A keyboard cannot read one pin in two ways.`
+          return (
+            `Pin ${pin} is a row or column of a matrix, and ${direct(plain)} as well. A keyboard cannot read one pin in both ways yet. ` +
+            'If yours is not built like that, check where the wires of that key end: a row or column wire may sit on ' +
+            `${plain === 'supply' ? 'a supply' : 'a ground'} pad, or on a pin that is not looked at.`
+          )
+        }
+        return `On pin ${pin}, one key connects it straight to ground and another to supply voltage. A keyboard cannot read one pin in both ways. Check the wires of those keys.`
+      }
+    }
+  }
+  return undefined
 }
 
 const count = (keys: number) => (keys === 1 ? 'One key connects' : `${keys} keys each connect`)
