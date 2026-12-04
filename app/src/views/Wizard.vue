@@ -37,6 +37,9 @@ const {
   keyTotal,
   undoLast,
   isSplit,
+  oneControllerSplit,
+  startOneControllerSplit,
+  canSwap,
   firstId,
   swapSides,
   radioOf,
@@ -131,7 +134,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
     <footer class="setup-bar row">
       <template v-if="view === 'keys'">
         <button class="btn ghost" :disabled="!keyTotal" data-test="undo-key" @click="undoLast">Undo</button>
-        <button v-if="isSplit" class="btn ghost" :disabled="!firstId" data-test="swap-sides" @click="swapSides">Swap sides</button>
+        <button v-if="canSwap" class="btn ghost" :disabled="!keyTotal" data-test="swap-sides" @click="swapSides">Swap sides</button>
         <button
           v-if="isSplit && radioOf(session) && mainHalf"
           class="btn ghost"
@@ -146,14 +149,17 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
           <button class="btn ghost" :class="{ on: menu }" data-test="special" @click="menu = !menu">Something special ▾</button>
           <Transition name="rise">
             <div v-if="menu" class="menu card col" @click="menu = false">
-              <button v-if="!findingKnob && setupOf(shown).encoders.length < LIMITS.encoders" class="aside" data-test="find-knob" @click="findKnob">
+              <button v-if="!findingKnob && setupOf(shown.session).encoders.length < LIMITS.encoders" class="aside" data-test="find-knob" @click="findKnob">
                 <span class="plus">+</span> It has a rotary knob
               </button>
               <button class="aside" data-test="open-board" @click="go('board')">
                 <span class="plus">›</span> Another controller, or pins to protect
               </button>
-              <button class="aside" data-test="open-shape" @click="go('shape')">
-                <span class="plus">›</span> {{ isSplit ? 'The two halves and their cable' : 'It is one half of a split keyboard' }}
+              <button v-if="!oneControllerSplit && !isSplit" class="aside" data-test="one-controller-split" @click="startOneControllerSplit">
+                <span class="plus">›</span> It is split, with one controller
+              </button>
+              <button v-if="!oneControllerSplit" class="aside" data-test="open-shape" @click="go('shape')">
+                <span class="plus">›</span> {{ isSplit ? 'The two halves and their cable' : 'It is split, with two controllers' }}
               </button>
               <button class="aside" data-test="restore" @click="backupInput?.click()">
                 <span class="plus">↺</span> Restore from a keyboard file
@@ -201,7 +207,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
         <div class="sheet card col">
           <div class="row">
             <strong>{{ boardName }}</strong>
-            <span v-if="isSplit && firstId" class="chip accent">{{ sideName(shown) }}</span>
+            <span v-if="canSwap && firstId" class="chip accent">{{ sideName(shown) }}</span>
             <span class="grow" />
             <button class="btn small ghost" data-test="explain-toggle" @click="explaining = !explaining">{{ explaining ? 'Back to the board' : 'How does this work?' }}</button>
             <button class="btn small" data-test="close-pins" @click="pins = false">Close</button>
@@ -212,7 +218,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
               A controller has fewer pins than a keyboard has keys, which is why keys are wired in a grid like this.
             </p>
           </div>
-          <BoardDiagram v-else :board="boardOf(shown)" :roles="roles" :active="setupOf(shown).collector.active" data-test="pins-diagram" />
+          <BoardDiagram v-else :board="boardOf(shown.session)" :roles="roles" :active="setupOf(shown.session).collector.active" data-test="pins-diagram" />
           <p class="muted small">
             While you press keys, only weak test currents are used, and only on the yellow pins.
             <button class="link" data-test="not-this-board" @click="pins = false; go('board')">Not this board, or pins to protect?</button>

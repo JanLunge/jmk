@@ -9,11 +9,10 @@ import { useReorder } from '../../composables/useReorder'
 import { legend, type Legend } from '../../lib/keycodes'
 import { hasKey } from '../../lib/layout'
 import type { KeyRect } from '../../lib/protocol'
-import type { Session } from '../../lib/session'
 import { splitRows } from '../../lib/starter'
-import { useWizard } from './useWizard'
+import { useWizard, type Bank } from './useWizard'
 
-const { session, isSplit, ordered, setupOf, shown, sideName, firstId, keyTotal, bump, view, endsOf, likelyEnds, isGuessedEnd, toggleRowEnd, morphId, moveKey, drafted, suggestLayer, celebrating, letterRows, rowTexts, stroke, paintFrom } =
+const { session, isSplit, oneControllerSplit, banks, bankKeys, bankCount, bankLast, removeKey, shown, sideName, firstId, keyTotal, bump, view, endsOf, likelyEnds, isGuessedEnd, toggleRowEnd, morphId, moveKey, setupOf, drafted, suggestLayer, celebrating, letterRows, rowTexts, stroke, paintFrom } =
   useWizard()
 
 /** What the stage shows: keys as they are pressed, their rows, the finished keyboard, or the keyboard to place letters on. */
@@ -27,10 +26,10 @@ const drawn = computed(() => mode.value === 'shape' || mode.value === 'letters')
 
 interface Cap {
   id: string
-  half: Session
-  /** Which half, counted from the left. */
+  bank: Bank
+  /** Which side, counted from the left. */
   side: number
-  /** The key's place in the order it was pressed in. */
+  /** The key's place in the order it was pressed in, on its side. */
   n: number
   /** In key units. */
   x: number
@@ -43,7 +42,7 @@ interface Cap {
   pos?: number
 }
 interface Area {
-  half: Session
+  bank: Bank
   x: number
   y: number
   w: number
@@ -71,27 +70,28 @@ function inRows() {
   const caps: Cap[] = []
   const areas: Area[] = []
   const ghosts: Ghost[] = []
+  const two = isSplit.value || oneControllerSplit.value
   let left = 0
-  ordered.value.forEach((half, side) => {
-    const count = setupOf(half).collector.keys.length
-    const ends = mode.value === 'rows' ? endsOf(half) : likelyEnds(half)
+  banks.value.forEach((bank, side) => {
+    const count = bankCount(bank)
+    const ends = mode.value === 'rows' ? endsOf(bank) : likelyEnds(bank)
     const rows = splitRows(count, ends).flatMap((row) => (ends.length ? [row] : [...Array(Math.ceil(row.length / LONGEST_ROW)).keys()].map((at) => row.slice(at * LONGEST_ROW, (at + 1) * LONGEST_ROW))))
-    const width = Math.max(isSplit.value ? HALF_WIDTH : count ? 1 : 2 * HALF_WIDTH, ...rows.map((row) => row.length))
+    const width = Math.max(two ? HALF_WIDTH : count ? 1 : 2 * HALF_WIDTH, ...rows.map((row) => row.length))
     // The left half of a split keeps its short rows at the inner edge, where its thumb keys are. Not while
     // the keys are still being pressed: a row is pressed from the left, and fills from the left.
-    const inner = isSplit.value && side === 0 && mode.value === 'rows'
+    const inner = two && side === 0 && mode.value === 'rows'
     rows.forEach((row, line) =>
       row.forEach((n, column) => {
-        const id = morphId(half, n)
-        if (id) caps.push({ id, half, side, n, x: left + (inner ? width - row.length + column : column), y: line, w: 1, h: 1, r: 0 })
+        const id = morphId(bank, n)
+        if (id) caps.push({ id, bank, side, n, x: left + (inner ? width - row.length + column : column), y: line, w: 1, h: 1, r: 0 })
       }),
     )
-    areas.push({ half, x: left, y: 0, w: width, h: Math.max(1, rows.length), rows: rows.length })
+    areas.push({ bank, x: left, y: 0, w: width, h: Math.max(1, rows.length), rows: rows.length })
     // Nothing pressed yet: a faint keyboard where the keys will come, as large as they will be.
     if (!count) for (let at = 0; at < GHOST_ROWS * width; at++) ghosts.push({ x: left + (at % width), y: Math.floor(at / width), first: at === 0 })
     left += width + BETWEEN
   })
-  const height = Math.max(isSplit.value || ghosts.length ? GHOST_ROWS : 1, ...areas.map((area) => area.h))
+  const height = Math.max(isSplit.value || oneControllerSplit.value || ghosts.length ? GHOST_ROWS : 1, ...areas.map((area) => area.h))
   return { caps, ghosts, areas: areas.map((area) => ({ ...area, h: height })), width: Math.max(1, left - BETWEEN), height }
 }
 
@@ -99,12 +99,12 @@ function inRows() {
 function inShape() {
   const draft = drafted.value!
   const caps: Cap[] = []
-  ordered.value.forEach((half, side) => {
-    setupOf(half).collector.keys.forEach((_, n) => {
-      const id = morphId(half, n)
+  banks.value.forEach((bank, side) => {
+    bankKeys(bank).forEach((_, n) => {
+      const id = morphId(bank, n)
       const pos = id === undefined ? -1 : draft.ids.indexOf(id)
       const key = draft.layout[pos]
-      if (id && hasKey(key)) caps.push({ id, half, side, n, pos, x: key.x / 100, y: key.y / 100, w: key.w / 100, h: key.h / 100, r: key.r, second: key.second && { x: key.second.x / 100, y: key.second.y / 100, w: key.second.w / 100, h: key.second.h / 100 } })
+      if (id && hasKey(key)) caps.push({ id, bank, side, n, pos, x: key.x / 100, y: key.y / 100, w: key.w / 100, h: key.h / 100, r: key.r, second: key.second && { x: key.second.x / 100, y: key.second.y / 100, w: key.second.w / 100, h: key.second.h / 100 } })
     })
   })
   // A turned key reaches a little past its own square.
@@ -117,10 +117,10 @@ function inShape() {
   }
   const width = Math.max(...caps.map((cap) => cap.x + Math.max(cap.w, (cap.second?.x ?? 0) + (cap.second?.w ?? 0)) + reach(cap)))
   const height = Math.max(...caps.map((cap) => cap.y + cap.h + reach(cap)))
-  const areas = ordered.value.map((half, side) => {
+  const areas = banks.value.map((bank, side) => {
     const own = caps.filter((cap) => cap.side === side)
     const x = Math.min(...own.map((cap) => cap.x))
-    return { half, x, y: 0, w: Math.max(...own.map((cap) => cap.x + cap.w)) - x, h: height, rows: 0 }
+    return { bank, x, y: 0, w: Math.max(...own.map((cap) => cap.x + cap.w)) - x, h: height, rows: 0 }
   })
   return { caps, ghosts: [] as Ghost[], areas, width, height }
 }
@@ -187,38 +187,38 @@ function legendOf(cap: Cap): Legend | undefined {
 const inStroke = (cap: Cap) => mode.value === 'letters' && cap.pos !== undefined && stroke.value.includes(cap.pos)
 /** A key that does nothing of its own on the layer shown. */
 const through = (cap: Cap) => mode.value === 'shape' && suggestLayer.value > 0 && actionAt(cap) === 'Transparent'
-const isLast = (cap: Cap) => !drawn.value && shown.value === cap.half && setupOf(cap.half).collector.last === cap.n
-const isEnd = (cap: Cap) => mode.value === 'rows' && endsOf(cap.half).includes(cap.n)
+const isLast = (cap: Cap) => !drawn.value && shown.value?.id === cap.bank.id && bankLast(cap.bank) === cap.n
+const isEnd = (cap: Cap) => mode.value === 'rows' && endsOf(cap.bank).includes(cap.n)
 
 const reorder = useReorder((id, from, to) => {
-  const half = ordered.value.find((each) => each.id === id)
-  if (half) moveKey(half, from, to)
+  const bank = banks.value.find((each) => each.id === id)
+  if (bank) moveKey(bank, from, to)
 })
 function down(event: PointerEvent, cap: Cap) {
   if (mode.value === 'letters') {
     if (cap.pos !== undefined) paintFrom(cap.pos)
-  } else if (mode.value !== 'shape') reorder.down(event, cap.half.id, cap.n)
+  } else if (mode.value !== 'shape') reorder.down(event, cap.bank.id, cap.n)
 }
 function click(cap: Cap) {
-  if (mode.value === 'rows') toggleRowEnd(cap.half, cap.n)
+  if (mode.value === 'rows') toggleRowEnd(cap.bank, cap.n)
 }
 const title = (cap: Cap) => {
   if (mode.value === 'keys') return 'Drag to put it where it belongs'
   if (mode.value !== 'rows') return undefined
-  if (isGuessedEnd(cap.half, cap.n)) return 'A guess: this key probably ends its row. Click if it does not.'
+  if (isGuessedEnd(cap.bank, cap.n)) return 'A guess: this key probably ends its row. Click if it does not.'
   return isEnd(cap) ? 'Ends its row. Click to take that back. Drag to move it.' : 'Click if this is the last key of its row. Drag to move it.'
 }
 const capTest = (cap: Cap) => (mode.value === 'keys' ? `found-key-${cap.side + 1}-${cap.n}` : mode.value === 'rows' ? `row-key-${cap.side + 1}-${cap.n}` : undefined)
-const sideLabel = (area: Area, side: number) => (firstId.value ? sideName(area.half) : side ? 'the other half' : 'one half')
-const keysOn = (half: Session) => setupOf(half).collector.keys.length
+const sideLabel = (area: Area, side: number) => (firstId.value || oneControllerSplit.value ? sideName(area.bank) : side ? 'the other half' : 'one half')
+const keysOn = (bank: Bank) => bankCount(bank)
 // A key that is there already dips when it is pressed again: once for each press, whatever else the
 // keyboard reports meanwhile. A new key drops in instead, and that is its one movement.
-const pressed = computed(() => (bump.value, ordered.value.map((half) => ({ half, presses: setupOf(half).collector.presses, keys: keysOn(half), last: setupOf(half).collector.last }))))
+const pressed = computed(() => (bump.value, banks.value.map((bank) => ({ bank, presses: setupOf(bank.session).collector.presses, keys: keysOn(bank), last: bankLast(bank) }))))
 watch(pressed, (now, before) => {
   for (const [index, each] of now.entries()) {
     const was = before?.[index]
-    if (!was || was.half !== each.half || each.presses <= was.presses || each.keys !== was.keys || each.last === undefined) continue
-    const id = morphId(each.half, each.last)
+    if (!was || was.bank.id !== each.bank.id || each.presses <= was.presses || each.keys !== was.keys || each.last === undefined) continue
+    const id = morphId(each.bank, each.last)
     const face = id && root.value?.querySelector(`[data-morph="${CSS.escape(id)}"] .face`)
     if (face) face.animate([{ transform: 'none' }, { transform: 'translateY(3px) scale(0.94)', offset: 0.35 }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' })
   }
@@ -229,26 +229,26 @@ watch(pressed, (now, before) => {
   <div
     ref="root"
     class="stage"
-    :class="[mode, { travelling, celebrating, split: isSplit }]"
+    :class="[mode, { travelling, celebrating, split: isSplit || oneControllerSplit }]"
     :style="{ width: px(scene.width), height: px(scene.height) }"
     :data-test="mode === 'shape' ? 'suggested-board' : mode === 'letters' ? 'letters-board' : 'key-stage'"
   >
     <!-- Where each half's keys go; the names tests and screen readers find a half by. -->
     <div
       v-for="(area, side) in scene.areas"
-      :key="area.half.id"
+      :key="area.bank.id"
       class="area"
-      :class="{ live: isSplit && !drawn && keyTotal > 0 && (mode === 'rows' || shown === area.half) }"
+      :class="{ live: (isSplit || oneControllerSplit) && !drawn && keyTotal > 0 && (mode === 'rows' || shown?.id === area.bank.id) }"
       :style="{ left: px(area.x), top: px(area.y), width: px(area.w), height: px(area.h) }"
       :data-test="mode === 'rows' ? 'rows-' + (side + 1) : 'found-' + (side + 1)"
       :data-rows="mode === 'rows' ? area.rows : undefined"
     >
-      <div class="area-name" :data-test="mode === 'keys' ? (area.half === session ? 'found' : 'found-other') : undefined">
-        <template v-if="isSplit && !drawn">
-          <span class="side" :class="{ on: shown === area.half && keyTotal > 0 }">{{ sideLabel(area, side) }}</span>
+      <div class="area-name" :data-test="mode === 'keys' ? (area.bank.session === session ? 'found' : 'found-other') : undefined">
+        <template v-if="(isSplit || oneControllerSplit) && !drawn">
+          <span class="side" :class="{ on: shown?.id === area.bank.id && keyTotal > 0 }">{{ sideLabel(area, side) }}</span>
           <span class="muted">
             <template v-if="mode === 'rows'">{{ area.rows }} {{ area.rows === 1 ? 'row' : 'rows' }}</template>
-            <template v-else-if="keysOn(area.half)">{{ keysOn(area.half) }} keys</template>
+            <template v-else-if="keysOn(area.bank)">{{ keysOn(area.bank) }} keys</template>
             <template v-else>no key pressed on this half yet</template>
           </span>
         </template>
@@ -274,12 +274,12 @@ watch(pressed, (now, before) => {
         v-for="(cap, index) in scene.caps"
         :key="cap.id"
         class="cap"
-        :class="[legendOf(cap)?.kind, { last: isLast(cap), end: isEnd(cap), guessed: isEnd(cap) && isGuessedEnd(cap.half, cap.n), through: through(cap), stroke: inStroke(cap), blank: mode === 'letters' && !legendOf(cap), 'drag-from': reorder.isDragged(cap.half.id, cap.n), movable: !drawn, paintable: mode === 'letters' }]"
+        :class="[legendOf(cap)?.kind, { last: isLast(cap), end: isEnd(cap), guessed: isEnd(cap) && isGuessedEnd(cap.bank, cap.n), through: through(cap), stroke: inStroke(cap), blank: mode === 'letters' && !legendOf(cap), 'drag-from': reorder.isDragged(cap.bank.id, cap.n), movable: !drawn, paintable: mode === 'letters' }]"
         :style="capStyle(cap, index)"
         :title="title(cap)"
         :data-morph="cap.id"
         :data-pos="cap.pos"
-        :data-reorder="drawn ? undefined : cap.half.id + ':' + cap.n"
+        :data-reorder="drawn ? undefined : cap.bank.id + ':' + cap.n"
         :data-test="capTest(cap)"
         @pointerdown="down($event, cap)"
         @click="click(cap)"
@@ -294,7 +294,7 @@ watch(pressed, (now, before) => {
           </Transition>
         </span>
         <span v-if="isEnd(cap)" class="end-mark" aria-hidden="true">↵</span>
-        <button v-if="mode === 'keys'" class="remove" title="Not a key" data-no-drag @click.stop="setupOf(cap.half).collector.remove(cap.n)">×</button>
+        <button v-if="mode === 'keys'" class="remove" title="Not a key" data-no-drag @click.stop="removeKey(cap.bank, cap.n)">×</button>
       </div>
     </TransitionGroup>
   </div>
