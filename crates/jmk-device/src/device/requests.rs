@@ -54,7 +54,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Request::SetDoubles(doubles) => self.set_doubles(doubles, out),
             Request::GetScan => Ok(Response::Scan(self.config.scan.clone())),
             Request::GetKnobs => Ok(Response::Knobs(self.config.knobs.clone())),
-            Request::SetKnobs(knobs) => self.set_knobs(knobs),
+            Request::SetKnobs(knobs) => self.set_knobs(knobs, out),
             Request::GetPower => Ok(Response::Power(self.config.power.clone())),
             Request::SetPower(power) => self.set_power(power),
             Request::GetLightPower => Ok(Response::LightPower(self.config.light_power)),

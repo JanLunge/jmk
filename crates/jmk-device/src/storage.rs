@@ -273,7 +273,8 @@ pub(crate) fn knobs_fit(knobs: &[KnobConfig], switches: usize) -> bool {
             && knob.click_pos != Some(knob.b_pos)
             && [Some(knob.a_pos), Some(knob.b_pos), knob.click_pos].into_iter().flatten().all(|pos| {
                 let pos = pos as usize;
-                pos < switches && {
+                // The saved bitset has room for MAX_KEYS; the wiring may say more before it is validated.
+                pos < switches && pos < MAX_KEYS && {
                     let free = seen & (1 << pos) == 0;
                     seen |= 1 << pos;
                     free
@@ -384,6 +385,21 @@ mod tests {
         assert!(decode(&buf[..len], &mut loaded).is_some());
         assert_eq!(loaded.knobs, config.knobs);
         assert!(decode(&buf[..len - 1], &mut Box::new(Config::new())).is_none());
+    }
+
+    #[test]
+    fn a_knob_position_the_bitset_cannot_hold_is_no_save() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = Box::new(Config::new());
+        // More switches than the knob bitset holds: the saved position may name one of them.
+        config.hardware.matrix = jmk_proto::MatrixConfig::Matrix {
+            rows: (1..=16).collect(),
+            cols: (20..=28).collect(),
+            diodes: jmk_proto::DiodeDirection::Col2Row,
+        };
+        config.knobs.push(jmk_proto::KnobConfig { a_pos: MAX_KEYS as u16, b_pos: 0, click_pos: None }).unwrap();
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(decode(&buf[..len], &mut Box::new(Config::new())).is_none());
     }
 
     /// Flash in memory, erased to 0xFF.

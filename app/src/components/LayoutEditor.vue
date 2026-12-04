@@ -33,9 +33,9 @@ const isKnob = (pos: number) => knobs.value.includes(pos)
 /** Knobs whose signals are ordinary switches of the matrix. */
 const matrixKnobs = computed(() => props.session.hardware.knobs ?? [])
 
-/** Adding a knob by doing each action once. */
+/** Adding a knob by doing each action once. A click switch is optional. */
 const KNOB_FIELDS = [
-  { key: 'click', label: 'Click it' },
+  { key: 'click', label: 'Click it (optional)' },
   { key: 'cw', label: 'Turn clockwise' },
   { key: 'ccw', label: 'Turn counterclockwise' },
 ] as const
@@ -43,6 +43,10 @@ type KnobField = (typeof KNOB_FIELDS)[number]['key']
 const knobOpen = ref(false)
 const capturing = ref<KnobField | undefined>()
 const knobKeys = reactive<{ click?: number; cw?: number; ccw?: number }>({ click: undefined, cw: undefined, ccw: undefined })
+/** The click switch is left out: a knob may have none. */
+const noClick = ref(false)
+/** Keys pressed since the turn being learned began, in this board's positions. */
+const turning = ref<number[]>([])
 /** Knobs that sit on a switch, which is then their press: knob position to key position. */
 const carried = reactive(new Map<number, number>())
 function findCarried() {
@@ -118,32 +122,45 @@ function openKnob() {
   knobKeys.click = undefined
   knobKeys.cw = undefined
   knobKeys.ccw = undefined
+  noClick.value = false
+  turning.value = []
 }
 
 function capture(field: KnobField) {
   capturing.value = capturing.value === field ? undefined : field
+  turning.value = []
+  if (field === 'click') noClick.value = false
+}
+
+function skipClick(on: boolean) {
+  noClick.value = on
+  if (on) {
+    knobKeys.click = undefined
+    if (capturing.value === 'click') capturing.value = undefined
+  }
 }
 
 async function addKnob() {
   const { click, cw, ccw } = knobKeys
-  if (click === undefined || cw === undefined || ccw === undefined) {
-    toast('Show all three actions first.', 'error')
+  const press = noClick.value ? undefined : click
+  if (cw === undefined || ccw === undefined) {
+    toast('Show both turns first.', 'error')
     return
   }
-  if (new Set([click, cw, ccw]).size < 3) {
+  if (cw === ccw || (press !== undefined && (press === cw || press === ccw))) {
     toast('Each action must be a different key.', 'error')
     return
   }
   const offset = splitOffset(props.session.hardware)
   const a_pos = cw - offset
   const b_pos = ccw - offset
-  const click_pos = click - offset
-  if ([a_pos, b_pos, click_pos].some((pos) => pos < 0)) {
+  const click_pos = press === undefined ? undefined : press - offset
+  if ([a_pos, b_pos, click_pos].some((pos) => pos !== undefined && pos < 0)) {
     toast('Those keys are not on this half.', 'error')
     return
   }
   const knob: KnobConfig = { a_pos, b_pos, click_pos }
-  const target = [a_pos, b_pos, click_pos].sort((a, b) => a - b)
+  const target = [a_pos, b_pos, click_pos].filter((pos): pos is number => pos !== undefined).sort((a, b) => a - b)
   const existing = matrixKnobs.value.findIndex((old) => {
     const had = [old.a_pos, old.b_pos, old.click_pos].filter((pos): pos is number => pos !== undefined).sort((a, b) => a - b)
     return had.length === target.length && had.every((pos, index) => pos === target[index])
@@ -152,7 +169,7 @@ async function addKnob() {
   const done = await attempt(() => setKnobs(props.session, next).then(() => true))
   if (done) {
     knobOpen.value = false
-    toast('Knob added. Give its three keys their actions in the keymap.')
+    toast(`Knob added. Give its ${click_pos === undefined ? 'two' : 'three'} keys their actions in the keymap.`)
   }
 }
 
@@ -248,15 +265,34 @@ watch(
   () => [...props.session.pressed],
   (now, before) => {
     const fresh = now.filter((pos) => !before.includes(pos) && hasKey(draft.value[pos]))
-    if (!fresh.length) return
-    if (capturing.value) {
-      const used = [knobKeys.click, knobKeys.cw, knobKeys.ccw].filter((pos): pos is number => pos !== undefined)
+    const gone = before.filter((pos) => !now.includes(pos) && hasKey(draft.value[pos]))
+    if (capturing.value === 'click') {
+      if (!fresh.length) return
+      const used = [knobKeys.cw, knobKeys.ccw, noClick.value ? undefined : knobKeys.click].filter((pos): pos is number => pos !== undefined)
       const pos = fresh.find((each) => !used.includes(each)) ?? fresh[0]
-      knobKeys[capturing.value] = pos
+      knobKeys.click = pos
       capturing.value = undefined
       selection.value = [pos]
       return
     }
+    if (capturing.value) {
+      turning.value = [...new Set([...turning.value, ...fresh])]
+      // The scanner makes a step from the switch that lets go first while the
+      // other is still held; learn that one, not the one pressed first.
+      const released = gone.find((pos) => turning.value.includes(pos))
+      const held = now.filter((pos) => turning.value.includes(pos))
+      if (released !== undefined && held.length) {
+        knobKeys[capturing.value] = released
+        capturing.value = undefined
+        turning.value = []
+        selection.value = [released]
+      } else if (!held.length) {
+        // Both let go without overlapping: no step there, try the turn again.
+        turning.value = []
+      }
+      return
+    }
+    if (!fresh.length) return
     if (!followPresses.value) return
     selection.value = [fresh[0]]
   },
@@ -543,11 +579,15 @@ defineExpose({
               @click="capture(field.key)"
             >
               <span class="grow">{{ field.label }}</span>
-              <span class="btn small">{{ capturing === field.key ? 'Press it…' : knobKeys[field.key] !== undefined ? 'Key ' + knobKeys[field.key] : 'Show me' }}</span>
+              <span class="btn small">{{ capturing === field.key ? (field.key === 'click' ? 'Press it…' : 'Turn it…') : field.key === 'click' && noClick ? 'Skipped' : knobKeys[field.key] !== undefined ? 'Key ' + knobKeys[field.key] : 'Show me' }}</span>
             </button>
+            <label class="row muted small">
+              <input type="checkbox" :checked="noClick" data-test="knob-no-click" @change="skipClick(($event.target as HTMLInputElement).checked)" />
+              No click switch
+            </label>
             <button
               class="btn small primary"
-              :disabled="knobKeys.click === undefined || knobKeys.cw === undefined || knobKeys.ccw === undefined"
+              :disabled="knobKeys.cw === undefined || knobKeys.ccw === undefined"
               data-test="add-knob-confirm"
               @click="addKnob"
             >
