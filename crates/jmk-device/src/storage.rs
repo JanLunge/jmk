@@ -22,6 +22,8 @@ use jmk_proto::{
     HardwareConfig,
     Indicators,
     KeyParts,
+    KnobConfig,
+    Knobs,
     LayersWith,
     LightingConfig,
     Pin,
@@ -178,6 +180,7 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     put(buf, &mut used, &config.indicator_levels)?;
     put(buf, &mut used, &config.power)?;
     put(buf, &mut used, &config.pointers)?;
+    put(buf, &mut used, &config.knobs)?;
     Some(used)
 }
 
@@ -217,11 +220,15 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     let indicator_levels: Vec<u8, MAX_INDICATORS> = take(&mut bytes)?;
     let power: PowerConfig = take(&mut bytes)?;
     let pointers: Vec<Pointer, MAX_POINTERS> = take(&mut bytes)?;
+    // Added after the pointers: a save from before knobs ends here.
+    let knobs: Knobs = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
+    let switches = hardware.switch_count(&config.more_wiring);
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
         && power_fits(&power)
-        && pointers_fit(&pointers);
+        && pointers_fit(&pointers)
+        && knobs_fit(&knobs, switches);
     if !fits || !bytes.is_empty() {
         return None;
     }
@@ -240,6 +247,7 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     config.indicator_levels = indicator_levels;
     config.power = power;
     config.pointers = pointers;
+    config.knobs = knobs;
     Some(())
 }
 
@@ -254,6 +262,25 @@ pub(super) fn scan_fits(scan: &ScanConfig) -> bool {
     let ascending = scan.inverted.windows(2).all(|pair| pair[0] < pair[1]);
     let fits = scan.inverted.last().is_none_or(|pos| (*pos as usize) < MAX_KEYS);
     ascending && fits && scan.settle_us <= ScanConfig::MAX_SETTLE_US
+}
+
+/// Whether these knobs name positions the wiring has, each once.
+pub(crate) fn knobs_fit(knobs: &[KnobConfig], switches: usize) -> bool {
+    let mut seen = 0u128;
+    knobs.iter().all(|knob| {
+        knob.a_pos != knob.b_pos
+            && knob.click_pos != Some(knob.a_pos)
+            && knob.click_pos != Some(knob.b_pos)
+            && [Some(knob.a_pos), Some(knob.b_pos), knob.click_pos].into_iter().flatten().all(|pos| {
+                let pos = pos as usize;
+                // The saved bitset has room for MAX_KEYS; the wiring may say more before it is validated.
+                pos < switches && pos < MAX_KEYS && {
+                    let free = seen & (1 << pos) == 0;
+                    seen |= 1 << pos;
+                    free
+                }
+            })
+    })
 }
 
 /// Whether the firmware would accept these pointing devices' settings over USB.
@@ -330,6 +357,7 @@ mod tests {
             (&b.scan, &b.doubles, b.light_power, &b.indicator_levels, &b.power)
         );
         assert_eq!(a.pointers, b.pointers);
+        assert_eq!(a.knobs, b.knobs);
     }
 
     #[test]
@@ -341,7 +369,37 @@ mod tests {
         assert!(decode(&buf[..len], &mut loaded).is_some());
         same(&loaded, &config);
         // Cut short, or with something the firmware would refuse, it is no save.
+        // The save ends with an empty knobs list; losing that empty default is
+        // the same as a save made before knobs existed, so cut one byte deeper.
+        assert!(decode(&buf[..len - 2], &mut Box::new(Config::new())).is_none());
+    }
+
+    #[test]
+    fn matrix_knobs_read_back_and_a_cut_save_is_no_save() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = Box::new(Config::new());
+        config.hardware.matrix = jmk_proto::MatrixConfig::Direct { pins: [1, 2, 3].into_iter().collect(), active_high: false };
+        config.knobs.push(jmk_proto::KnobConfig { a_pos: 0, b_pos: 1, click_pos: Some(2) }).unwrap();
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert_eq!(loaded.knobs, config.knobs);
         assert!(decode(&buf[..len - 1], &mut Box::new(Config::new())).is_none());
+    }
+
+    #[test]
+    fn a_knob_position_the_bitset_cannot_hold_is_no_save() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = Box::new(Config::new());
+        // More switches than the knob bitset holds: the saved position may name one of them.
+        config.hardware.matrix = jmk_proto::MatrixConfig::Matrix {
+            rows: (1..=16).collect(),
+            cols: (20..=28).collect(),
+            diodes: jmk_proto::DiodeDirection::Col2Row,
+        };
+        config.knobs.push(jmk_proto::KnobConfig { a_pos: MAX_KEYS as u16, b_pos: 0, click_pos: None }).unwrap();
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(decode(&buf[..len], &mut Box::new(Config::new())).is_none());
     }
 
     /// Flash in memory, erased to 0xFF.

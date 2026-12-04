@@ -1,6 +1,6 @@
 // Arranging the picture of the keys: dragging, exact values, keys of two rectangles and keyboard-layout-editor.
 import { expect, test } from '@playwright/test'
-import { openDemo, runWizard, saved } from './helpers'
+import { openDemo, runWizard, saved, hold, tap } from './helpers'
 
 /** Forty keys as keyboard-layout-editor writes them, with an ISO Enter as the eleventh. */
 const WITH_ISO_ENTER = `["Q","W","E","R","T","Y","U","I","O","P",{x:0.25,w:1.25,h:2,w2:1.5,h2:1,x2:-0.25},"Enter"],
@@ -182,3 +182,54 @@ test('layout editor: a rectangle selects several keys to move and resize togethe
   await page.mouse.click(frame.x + 6, frame.y + 6)
   await expect(canvas.locator('.key.selected')).toHaveCount(0)
 })
+
+test('layout editor: add a knob by showing each action', async ({ page }) => {
+  await openDemo(page, 'macropad')
+  await runWizard(page, { empty: true })
+  await page.click('[data-test=edit-layout]')
+  await page.click('[data-test=add-knob]')
+  await page.click('[data-test=listen-click]')
+  await tap(page, 0)
+  await expect(page.locator('[data-test=listen-click]')).toContainText('Key 0')
+  // A turn is two switches overlapping; the one that lets go first is the direction.
+  await page.click('[data-test=listen-cw]')
+  await hold(page, 1)
+  await tap(page, 2)
+  await expect(page.locator('[data-test=listen-cw]')).toContainText('Key 2')
+  await hold(page, 1)
+  await page.click('[data-test=listen-ccw]')
+  await hold(page, 2)
+  await tap(page, 1)
+  await expect(page.locator('[data-test=listen-ccw]')).toContainText('Key 1')
+  await hold(page, 2)
+  await page.click('[data-test=add-knob-confirm]')
+  await expect(page.locator('[data-test=forget-knob-0]')).toBeVisible()
+  await saved(page)
+  await page.click('[data-test=forget-knob-0]')
+  await expect(page.locator('[data-test=forget-knob-0]')).toHaveCount(0)
+})
+
+test('layout editor: a knob can have no click switch', async ({ page }) => {
+  await openDemo(page, 'macropad')
+  await runWizard(page, { empty: true })
+  await page.click('[data-test=edit-layout]')
+  await page.click('[data-test=add-knob]')
+  await page.check('[data-test=knob-no-click]')
+  await expect(page.locator('[data-test=listen-click]')).toContainText('Skipped')
+
+  await page.click('[data-test=listen-cw]')
+  await hold(page, 0)
+  await tap(page, 1)
+  await expect(page.locator('[data-test=listen-cw]')).toContainText('Key 1')
+  await hold(page, 0)
+  await page.click('[data-test=listen-ccw]')
+  await hold(page, 1)
+  await tap(page, 0)
+  await expect(page.locator('[data-test=listen-ccw]')).toContainText('Key 0')
+  await hold(page, 1)
+
+  await page.click('[data-test=add-knob-confirm]')
+  await expect(page.locator('[data-test=forget-knob-0]')).toBeVisible()
+  await saved(page)
+})
+

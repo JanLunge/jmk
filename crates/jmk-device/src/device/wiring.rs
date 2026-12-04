@@ -8,6 +8,7 @@ use jmk_proto::{
     Error,
     HardwareConfig,
     Indicators,
+    Knobs,
     LightingConfig,
     MatrixConfig,
     MoreWiring,
@@ -47,6 +48,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.config.hardware = hardware;
         // They were counted in the old wiring's positions.
         self.config.doubles.clear();
+        self.config.knobs.clear();
         self.restart_scanning(out);
         Ok(Response::Ok)
     }
@@ -67,6 +69,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.release_matrix_pins();
         self.config.more_wiring = more;
         self.config.doubles.clear();
+        self.config.knobs.clear();
         self.restart_scanning(out);
         Ok(Response::Ok)
     }
@@ -79,6 +82,16 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.stop_probe();
         self.release_matrix_pins();
         self.config.doubles = doubles;
+        self.restart_scanning(out);
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_knobs(&mut self, knobs: Knobs, out: &mut impl Output) -> Result<Response, Error> {
+        let switches = self.config.hardware.switch_count(&self.config.more_wiring);
+        if !crate::storage::knobs_fit(&knobs, switches) {
+            return Err(Error::OutOfRange);
+        }
+        self.config.knobs = knobs;
         self.restart_scanning(out);
         Ok(Response::Ok)
     }

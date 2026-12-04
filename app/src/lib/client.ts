@@ -15,6 +15,7 @@ import type {
   Info,
   KeyGeometry,
   KeyPart,
+  KnobConfig,
   Indicators,
   LightingConfig,
   MacroStep,
@@ -75,6 +76,8 @@ export const LIGHT_POWER_PROTOCOL = 24
 export const INDICATOR_LEVELS_PROTOCOL = 25
 /** Indicators a keyboard of that protocol version holds. */
 export const indicatorLimit = (protocol: number) => (protocol < INDICATOR_LEVELS_PROTOCOL ? 8 : LIMITS.indicators)
+/** Firmware with knobs whose rotation signals are switches of the matrix. */
+export const KNOBS_PROTOCOL = 31
 /** Firmware that looks for I2C devices, such as touchpads, on its free pins. */
 export const FIND_SENSORS_PROTOCOL = 26
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
@@ -236,13 +239,20 @@ export class KeyboardClient {
     if (this.protocol < SCAN_PROTOCOL) return hardware
     const scan: ScanConfig = await this.expect('GetScan', 'Scan')
     if (!isUsualScan(scan)) hardware.scan = scan
+    if (this.protocol >= KNOBS_PROTOCOL) {
+      const knobs: KnobConfig[] = await this.expect('GetKnobs', 'Knobs')
+      if (knobs.length) hardware.knobs = knobs
+    }
     return hardware
   }
 
   async setHardware(hardware: HardwareConfig): Promise<void> {
-    const { more = [], doubles = [], scan = NO_SCAN, ...first } = hardware
+    const { more = [], doubles = [], scan = NO_SCAN, knobs = [], ...first } = hardware
     if (this.protocol < SCAN_PROTOCOL && !isUsualScan(scan)) {
       throw new KeyboardError("This keyboard's firmware is too old for keys that open when pressed. Update the firmware first.")
+    }
+    if (knobs.length && this.protocol < KNOBS_PROTOCOL) {
+      throw new KeyboardError("This keyboard's firmware is too old for knobs wired into the matrix. Update the firmware first.")
     }
     const matrix = first.matrix
     const duplex = [matrix, ...more].some((part) => part !== 'None' && 'Matrix' in part && part.Matrix.diodes === 'Both')
@@ -256,6 +266,7 @@ export class KeyboardClient {
     // groups go first: their pins may be wanted elsewhere now.
     const before: MatrixConfig[] = await this.expect('GetMoreWiring', 'MoreWiring')
     const doublesBefore: number[] = this.protocol < MANY_GROUPS_PROTOCOL ? [] : await this.expect('GetDoubles', 'Doubles')
+    const knobsBefore: KnobConfig[] = this.protocol < KNOBS_PROTOCOL ? [] : await this.expect('GetKnobs', 'Knobs')
     if (before.length) await this.ok({ SetMoreWiring: [] })
     try {
       await this.ok({ SetHardware: first })
@@ -263,9 +274,11 @@ export class KeyboardClient {
       // Last: the keyboard forgets them whenever the wiring is set.
       if (doubles.length) await this.ok({ SetDoubles: doubles })
       if (this.protocol >= SCAN_PROTOCOL) await this.ok({ SetScan: scan })
+      if (knobs.length) await this.ok({ SetKnobs: knobs })
     } catch (error) {
       if (before.length) await this.ok({ SetMoreWiring: before }).catch(() => {})
       if (doublesBefore.length) await this.ok({ SetDoubles: doublesBefore }).catch(() => {})
+      if (knobsBefore.length) await this.ok({ SetKnobs: knobsBefore }).catch(() => {})
       throw error
     }
   }
@@ -346,6 +359,10 @@ export class KeyboardClient {
   /** Pass a whole request on to the other half; its answer comes through `onPeer`. */
   peer = (bytes: number[]) => this.ok({ Peer: bytes })
   /** This board's trackballs and trackpads, and whether each answers (see pointers.ts). */
+  knobs = (): Promise<KnobConfig[]> => this.expect('GetKnobs', 'Knobs')
+
+  setKnobs = (knobs: KnobConfig[]) => this.ok({ SetKnobs: knobs })
+
   pointers = (): Promise<PointerStatus[]> => this.expect('GetPointers', 'Pointers')
   /** Set up this board's trackballs and trackpads; takes effect at once, kept by `save`. */
   setPointers = (pointers: Pointer[]) => this.ok({ SetPointers: pointers })

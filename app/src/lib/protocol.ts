@@ -124,10 +124,23 @@ export interface HardwareConfig {
   doubles?: number[]
   /** How the switches are read; kept apart by the keyboard like `more`. Missing means the usual. */
   scan?: ScanConfig
+  /**
+   * Knobs whose rotation signals are switches of the matrix; kept apart like
+   * `more`. A click position is a normal key and is only grouped with the
+   * knob in the app.
+   */
+  knobs?: KnobConfig[]
   reserved_pins: Pin[]
   debounce_ms: number
   encoders: EncoderConfig[]
   split: SplitConfig
+}
+
+/** A knob whose three signals are ordinary switches of the matrix, as on the Cheapino. */
+export interface KnobConfig {
+  a_pos: number
+  b_pos: number
+  click_pos?: number
 }
 
 /**
@@ -398,6 +411,9 @@ export type Request =
   | { SplitAgreed: { digest: number; revision: number } }
   | 'GetScan'
   | { SetScan: ScanConfig }
+  | 'GetKnobs'
+  /** Knobs whose rotation signals are switches of the matrix; the click is a normal key. */
+  | { SetKnobs: KnobConfig[] }
   | 'GetPower'
   | 'GetBattery'
   | { SetPower: PowerConfig }
@@ -468,6 +484,7 @@ export type Response =
   | { Sensors: FoundSensor[] }
   | { Pointers: PointerStatus[] }
   | { Wireless: WirelessStatus }
+  | { Knobs: KnobConfig[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
