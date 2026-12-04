@@ -58,6 +58,48 @@ function splitHalf(label: string, mirrored: boolean): DemoHalf {
 /** The same half on a controller with a radio and a battery instead of a cable. */
 const wireless = ({ link: _, ...half }: DemoHalf): DemoHalf => ({ ...half, radio: true })
 
+/**
+ * Two halves on one controller, like the Cheapino: eighteen keys per half in
+ * a 3x6 Japanese duplex matrix, with each half on its own column pins and
+ * both sharing the rows. The picture is two blocks with a gap, and there is
+ * one knob on the right.
+ */
+function oneControllerSplit(): DemoHalf {
+  const rows = [2, 3, 4]
+  const leftPins = [5, 6, 7]
+  const rightPins = [8, 9, 10]
+  const stagger = [0.25, 0.125, 0, 0.125, 0.25]
+  const wires: Wire[] = []
+  const keys: KeyGeometry[] = []
+
+  const add = (pins: Pin[], row: number, logicalCol: number, x: number, y: number, r: number) => {
+    // The two columns on one pin have their diodes the other way round.
+    const pin = pins[Math.floor(logicalCol / 2)]
+    wires.push(logicalCol % 2 === 0 ? { Diode: { anode: pin, cathode: rows[row] } } : { Diode: { anode: rows[row], cathode: pin } })
+    keys.push({ x: x * UNIT, y: y * UNIT, w: UNIT, h: UNIT, r })
+  }
+
+  for (const mirrored of [false, true]) {
+    const pins = mirrored ? rightPins : leftPins
+    const firstCol = mirrored ? 7 : 0
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 5; col++) {
+        const x = firstCol + col
+        const y = row + stagger[mirrored ? 4 - col : col]
+        add(pins, row, col, x, y, 0)
+      }
+    }
+    // Three thumbs under the inner edge, on the last logical column.
+    for (let thumb = 0; thumb < 3; thumb++) {
+      const x = mirrored ? 6.5 + thumb : 2.5 + thumb
+      const y = mirrored ? 3.75 - thumb * 0.25 : 3.25 + thumb * 0.25
+      add(pins, 2 - thumb, 5, x, y, mirrored ? -120 : 120)
+    }
+  }
+
+  return { label: 'Split, one controller', wiring: { switches: wires, encoders: [[16, 17]] }, keys }
+}
+
 export const DEMOS: Demo[] = [
   {
     id: 'macropad',
@@ -106,6 +148,12 @@ export const DEMOS: Demo[] = [
       keys.push(unit(1.5, 2.25), unit(2.5, 2.25), unit(3.5, 2.25))
       return { label: 'Duplex pad', wiring: { switches: wires, encoders: [] }, keys }
     })()],
+  },
+  {
+    id: 'split-one-controller',
+    name: 'Split, one controller',
+    blurb: 'Two halves on one board, wired as one duplex matrix and joined by a cable. One USB cable, one controller, one knob.',
+    halves: [oneControllerSplit()],
   },
   {
     id: 'split',
