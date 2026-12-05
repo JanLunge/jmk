@@ -5,7 +5,8 @@
 //! of its own that holds its bus and settings, and runs by reading the bus
 //! and handing what it reads to its [`Report`]. [`Pmw33xx`] is a trackball,
 //! [`Cirque`] a trackpad. A new kind gets its file, a place in
-//! [`jmk_proto::PointerWiring`], and a line in each `match` below.
+//! [`jmk_proto::Chip`], and a line in each `match` below for each bus it
+//! talks over.
 //!
 //! I2C buses are opened when the first device on their two pins needs one,
 //! and shared by every other device on the same pins; each transfer takes
@@ -25,18 +26,25 @@ use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
 use heapless::Vec;
+use jmk_device::tap::TapConfig;
 use jmk_proto::{
+    Bus,
+    Chip,
+    I2cPins,
     Pin,
     Pointer,
-    PointerWiring,
-    SensorWiring,
+    SpiPins,
     MAX_POINTERS,
 };
 
 use crate::cirque::Cirque;
 use crate::pmw33xx::{
+    self,
     Pmw33xx,
-    SensorBus,
+};
+use crate::spi::{
+    Mode,
+    Spi,
 };
 use crate::wiring::{
     Report,
@@ -57,8 +65,8 @@ pub trait PointingDevice {
 /// transfer that never ends.
 pub struct BusStuck;
 
-/// One pointing device of any kind, with `S` the bus of a trackball's
-/// sensor and `B` an I2C bus.
+/// One pointing device of any kind, with `S` an SPI device and `B` an I2C
+/// bus.
 ///
 /// Without a heap there is no list of "any `PointingDevice`" as in other
 /// languages: each kind is listed here, and the `match` in `run` hands over
@@ -68,7 +76,7 @@ enum Driver<S, B> {
     Cirque(Cirque<B>),
 }
 
-impl<S: SensorBus, B: I2c> PointingDevice for Driver<S, B> {
+impl<S: Spi, B: I2c> PointingDevice for Driver<S, B> {
     async fn run(&mut self, report: Report<'_>) -> BusStuck {
         match self {
             Driver::Pmw33xx(ball) => ball.run(report).await,
@@ -80,10 +88,10 @@ impl<S: SensorBus, B: I2c> PointingDevice for Driver<S, B> {
 /// What the port opens for the pointing devices. Dropping what it returns
 /// lets the pins go again.
 pub trait PointerPort {
-    type Sensor: SensorBus;
+    type SpiDevice: Spi;
     type I2c: I2c;
-    /// The four wires to a trackball's sensor.
-    fn open_sensor(&mut self, wiring: SensorWiring) -> Self::Sensor;
+    /// The four wires of an SPI device, its clock run in `mode`.
+    fn open_spi(&mut self, pins: SpiPins, mode: Mode) -> Self::SpiDevice;
     /// An I2C bus on these two pins, or none if the chip has no I2C block
     /// left that reaches both.
     fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<Self::I2c>;
@@ -107,13 +115,13 @@ pub async fn run(wiring: &Wiring, port: &mut impl PointerPort) -> ! {
 }
 
 /// One I2C bus and the two pins it is on.
-type Bus<P> = ((Pin, Pin), Mutex<NoopRawMutex, <P as PointerPort>::I2c>);
+type I2cBus<P> = ((Pin, Pin), Mutex<NoopRawMutex, <P as PointerPort>::I2c>);
 
 /// Ends when a driver finds its bus stuck.
 async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Pointer]) -> BusStuck {
     wiring.forget_reports();
     // The I2C buses first: the devices on them borrow them.
-    let mut buses: Vec<Bus<P>, MAX_POINTERS> = Vec::new();
+    let mut buses: Vec<I2cBus<P>, MAX_POINTERS> = Vec::new();
     for (sda, scl) in pointers.iter().filter_map(|pointer| pointer.wiring.i2c()) {
         if buses.iter().any(|(pins, _)| *pins == (sda, scl)) {
             continue;
@@ -127,11 +135,17 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Po
     }
     let shared =
         |sda: Pin, scl: Pin| buses.iter().find(|(pins, _)| *pins == (sda, scl)).map(|(_, bus)| I2cDevice::new(bus));
-    let mut drivers: [Option<Driver<P::Sensor, _>>; MAX_POINTERS] = core::array::from_fn(|index| {
+    let mut drivers: [Option<Driver<P::SpiDevice, _>>; MAX_POINTERS] = core::array::from_fn(|index| {
         let pointer = pointers.get(index)?;
-        match pointer.wiring {
-            PointerWiring::Pmw33xx(pins) => Some(Driver::Pmw33xx(Pmw33xx::new(port.open_sensor(pins), pointer.cpi))),
-            PointerWiring::Cirque { sda, scl } => Some(Driver::Cirque(Cirque::new(shared(sda, scl)?))),
+        // A chip on a bus it does not talk over was refused with the configuration.
+        match (pointer.wiring.chip, pointer.wiring.bus) {
+            (Chip::Pmw33xx, Bus::Spi(pins)) => {
+                Some(Driver::Pmw33xx(Pmw33xx::new(port.open_spi(pins, pmw33xx::MODE), pointer.cpi)))
+            }
+            (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => {
+                Some(Driver::Cirque(Cirque::new(shared(sda, scl)?, TapConfig::of(pointer))))
+            }
+            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Cirque, Bus::Spi(_)) => None,
         }
     });
     let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));

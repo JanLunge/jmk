@@ -16,5 +16,6 @@ pub mod pmw33xx;
 pub mod pointers;
 pub mod queue;
 pub mod run;
+pub mod spi;
 pub mod usb;
 pub mod wiring;

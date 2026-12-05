@@ -8,10 +8,11 @@
 import { computed, ref } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel } from '../lib/boards'
-import { isTrackpad } from '../lib/pointers'
+import { i2cPins, isTrackpad } from '../lib/pointers'
 import type { Pin, Pointer } from '../lib/protocol'
 import { addFoundTrackpads, changePointer, removePointer, type Session } from '../lib/session'
 import PointerSettings from './PointerSettings.vue'
+import TouchSettings from './TouchSettings.vue'
 
 const props = defineProps<{ session: Session }>()
 
@@ -24,7 +25,7 @@ const part = computed(() => (props.session.split.connected || props.session.hard
 const pads = computed(() =>
   props.session.pointers.flatMap((status, index) => (isTrackpad(status.pointer) ? [{ index, pointer: status.pointer, found: status.found }] : [])),
 )
-const pinsOf = (pointer: Pointer) => ('Cirque' in pointer.wiring ? pointer.wiring.Cirque : null)
+const pinsOf = (pointer: Pointer) => i2cPins(pointer)
 
 const searching = ref(false)
 async function look() {
@@ -66,6 +67,7 @@ const remove = (index: number) => attempt(() => removePointer(props.session, ind
       <p class="muted small">On {{ name(pinsOf(pad.pointer)!.sda) }} (SDA) and {{ name(pinsOf(pad.pointer)!.scl) }} (SCL).</p>
 
       <PointerSettings :pointer="pad.pointer" :id="'trackpad-' + at" move-up="slide a finger up" @change="change(pad.index, $event)" />
+      <TouchSettings :pointer="pad.pointer" :id="'trackpad-' + at" @change="change(pad.index, $event)" />
 
       <div class="row">
         <button class="btn" :data-test="'trackpad-' + at + '-remove'" @click="remove(pad.index)">Remove this trackpad</button>

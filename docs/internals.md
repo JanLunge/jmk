@@ -161,11 +161,18 @@ not know that yet, nor does it carry that image.
 
 A board (each half of a split) keeps a list of up to four pointers,
 `Request::SetPointers`: trackballs and Cirque trackpads, each with its own
-settings (direction, pointing or scrolling, sensitivity). Firmware before
-protocol 27 kept one trackball (`Request::SetPointing`); a
+settings (direction, pointing or scrolling, sensitivity). Each is a chip on a
+bus (`PointerWiring`): a trackball's sensor on SPI, a Cirque on I2C, with an
+optional ready pin that counts as used but that the drivers do not read yet.
+Tuning beyond the fields (glide, taps) is a list of `PointerSetting`s, only
+those changed from their defaults: a new setting is a new variant at the end
+of that enum, so it needs no new format.
+Firmware before protocol 27 kept one trackball (`Request::SetPointing`); a
 save from it becomes the first entry of the list, and the old requests still
 read and set the first trackball, so that an app from before the list opens
-the keyboard. Each kind has a
+the keyboard. Protocol 27 to 30 kept chip and bus in one enum; protocol 31
+changed `SetPointers` in place, so an app for 27 to 30 must not set pointers
+on newer firmware. Its saves carry over (`storage/jmk2.rs`). Each kind has a
 driver of its own behind one trait, `PointingDevice`
 (`crates/jmk-embassy/src/pointers.rs`), which runs every pointer of the list
 and shares an I2C bus between the devices on the same two pins. The app finds
@@ -173,10 +180,12 @@ trackpads with `Request::FindSensors` (the setup does that by itself) and
 shows a card per kind in the Hardware tab; what every kind can be set to is
 one component, `PointerSettings.vue`.
 
-A trackball is a PixArt PMW3360 or PMW3389 on four pins of its own. The
-RP2040 port drives the sensor's SPI by hand
-(`firmware/rp2040/src/sensor.rs`), as the SPI blocks only reach fixed pins;
-the driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
+A trackball is a PixArt PMW3360 or PMW3389 on four pins of its own. Its SPI
+is clocked by hand (`crates/jmk-embassy/src/spi.rs`), as the SPI blocks only
+reach fixed pins; the port only supplies the four pins
+(`firmware/rp2040/src/spi.rs`). The clock's mode is chosen when the device
+is opened (mode 3 for the PMW), so other SPI chips can use the same code.
+The driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
 Embassy port. It wakes the sensor, tells the models apart by their product
 ID, sets the sensitivity and reads a motion burst once a millisecond. A burst
 that moves further than a hand could in the time since the last one is a
@@ -238,9 +247,11 @@ An update keeps the settings: every firmware reads what every earlier one
 saved. New settings are written after the ones already there, and a save
 that ends before them gets the defaults (`crates/jmk-device/src/storage.rs`).
 A save starts with the name of its format: "JMK1" up to protocol 27 (read by
-`storage/jmk1.rs`, frozen), "JMK2" since, which this firmware writes. Going
-back to firmware that only knows JMK1 finds no save it can read and starts
-from defaults; the JMK2 save stays in flash until that firmware saves.
+`storage/jmk1.rs`, frozen), "JMK2" up to protocol 30, "JMK3" since, which
+this firmware writes. JMK2 is JMK3 with the pointers in the shape before
+protocol 31. Going back to firmware that only knows an older format finds no
+save it can read and starts from defaults; the newer save stays in flash
+until that firmware saves.
 `crates/jmk-sim/tests/upgrade.rs` loads a save made by each earlier version's
 own code, kept in `crates/jmk-sim/tests/saves/`. A change to what is saved
 adds its version's file there before it is released; the test's header says

@@ -7,8 +7,8 @@
 import { computed } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
-import { isTrackball, MAX_POINTERS, newPointer, sensorOf } from '../lib/pointers'
-import type { Pin, Pointer, SensorWiring } from '../lib/protocol'
+import { isTrackball, MAX_POINTERS, newPointer, sensorOf, trackballWiring } from '../lib/pointers'
+import type { Pin, Pointer, SpiPins } from '../lib/protocol'
 import { changePointer, pinsInUse, removePointer, setPointers, type Session } from '../lib/session'
 import PointerSettings from './PointerSettings.vue'
 
@@ -31,8 +31,8 @@ const pins = computed(() => {
 })
 
 /** The Svalboard's trackball connector, which many RP2040 boards copy. */
-const SVALBOARD_PINS: SensorWiring = { sck: 26, mosi: 27, miso: 24, cs: 25 }
-const WIRES: { key: keyof SensorWiring; label: string }[] = [
+const SVALBOARD_PINS: SpiPins = { sck: 26, mosi: 27, miso: 24, cs: 25 }
+const WIRES: { key: keyof SpiPins; label: string }[] = [
   { key: 'sck', label: 'Clock (SCK)' },
   { key: 'mosi', label: 'Data to the sensor (MOSI)' },
   { key: 'miso', label: 'Data from the sensor (MISO)' },
@@ -45,7 +45,7 @@ const range = { min: 50, max: 16000, step: 50 }
 const SLIDER_MAX = 4000
 
 const change = (patch: Partial<Pointer>) => config.value && attempt(() => changePointer(props.session, index.value, patch))
-const changePin = (key: keyof SensorWiring, pin: number) => sensor.value && change({ wiring: { Pmw33xx: { ...sensor.value, [key]: pin } } })
+const changePin = (key: keyof SpiPins, pin: number) => sensor.value && change({ wiring: trackballWiring({ ...sensor.value, [key]: pin }) })
 function turnOn(on: boolean) {
   if (!on) return attempt(() => removePointer(props.session, index.value))
   if (pointers.value.length >= MAX_POINTERS) return toast(`This board holds ${MAX_POINTERS} trackballs and trackpads at most.`, 'error')
@@ -53,7 +53,7 @@ function turnOn(on: boolean) {
   const first = pins.value.slice(0, 4)
   if (first.length < 4) return toast(`A trackball needs 4 free pins; this board has ${first.length}.`, 'error')
   const wiring = fits ? SVALBOARD_PINS : { sck: first[0], mosi: first[1], miso: first[2], cs: first[3] }
-  return attempt(() => setPointers(props.session, [newPointer({ Pmw33xx: wiring }), ...pointers.value]))
+  return attempt(() => setPointers(props.session, [newPointer(trackballWiring(wiring)), ...pointers.value]))
 }
 const clampCpi = (cpi: number) => Math.min(range.max, Math.max(range.min, Math.round(cpi / range.step) * range.step))
 </script>

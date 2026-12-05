@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
-import { CIRQUE_ADDRESS, MAX_POINTERS, newPointer, withFoundTrackpads } from '../../src/lib/pointers'
+import { parseDefinition, pointersOf as filePointers, type Half } from '../../src/lib/definition'
+import { CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, withFoundTrackpads } from '../../src/lib/pointers'
 import type { FoundSensor, Pointer } from '../../src/lib/protocol'
-import { addFoundTrackpads, changePointer, openSession, removePointer, setPointers, type Session } from '../../src/lib/session'
+import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, removePointer, setPointers, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -36,14 +37,14 @@ function finds(session: Session, found: FoundSensor[] | Error) {
 }
 
 const PAD = { address: CIRQUE_ADDRESS, sda: 14, scl: 15 }
-const BALL: Pointer = newPointer({ Pmw33xx: { sck: 2, mosi: 3, miso: 4, cs: 5 } })
+const BALL: Pointer = newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 }))
 const pointersOf = (session: Session) => session.pointers.map((status) => status.pointer)
 
 describe('trackpads found by the keyboard', () => {
   it('are added once each, Cirques only, as far as the list has room', () => {
     const oled = { address: 0x3c, sda: 2, scl: 3 }
     const added = withFoundTrackpads([BALL], [PAD, oled])
-    expect(added).toEqual([BALL, newPointer({ Cirque: { sda: 14, scl: 15 } })])
+    expect(added).toEqual([BALL, newPointer(i2cTrackpadWiring(14, 15))])
     // Found again: already there.
     expect(withFoundTrackpads(added, [PAD])).toEqual(added)
     const many = Array.from({ length: 6 }, (_, at) => ({ address: CIRQUE_ADDRESS, sda: 2 * at, scl: 2 * at + 1 }))
@@ -54,7 +55,7 @@ describe('trackpads found by the keyboard', () => {
     const session = await macropad()
     finds(session, [PAD])
     expect(await during(addFoundTrackpads(session))).toBe(1)
-    expect(pointersOf(session)).toEqual([newPointer({ Cirque: { sda: 14, scl: 15 } })])
+    expect(pointersOf(session)).toEqual([newPointer(i2cTrackpadWiring(14, 15))])
     expect(await during(addFoundTrackpads(session))).toBe(0)
 
     finds(session, new Error('Unsupported'))
@@ -62,10 +63,56 @@ describe('trackpads found by the keyboard', () => {
   })
 })
 
+describe('a pointer\'s settings', () => {
+  const tuned = (): Pointer => ({ ...newPointer(i2cTrackpadWiring(14, 15)), settings: [{ GlideFriction: 0 }, { TapMs: 150 }] })
+
+  it('are kept by the keyboard', async () => {
+    const session = await macropad()
+    await during(setPointers(session, [tuned()]))
+    expect(pointersOf(session)).toEqual([tuned()])
+  })
+
+  it('go into a keyboard file and come back from it', async () => {
+    const session = await macropad()
+    await during(setPointers(session, [tuned()]))
+    const file = parseDefinition(JSON.stringify(exportDefinition(session)))
+    const other = await macropad()
+    await during(applyDefinition(other, file))
+    expect(pointersOf(other)).toEqual([tuned()])
+  })
+
+  it('are refused when one comes twice', async () => {
+    const session = await macropad()
+    const twice = { ...tuned(), settings: [{ TapMs: 150 }, { TapMs: 100 }] }
+    await expect(during(setPointers(session, [twice]))).rejects.toThrow()
+  })
+
+  it('start empty, and each new pointer has a list of its own', () => {
+    const one = newPointer(i2cTrackpadWiring(14, 15))
+    const two = newPointer(i2cTrackpadWiring(16, 17))
+    expect(one.settings).toEqual([])
+    one.settings.push({ TapMs: 100 })
+    expect(two.settings).toEqual([])
+  })
+})
+
+describe('pointers in a keyboard file', () => {
+  it('in the shape before protocol 31 are left out', () => {
+    const old = { ...BALL, wiring: { Pmw33xx: { sck: 2, mosi: 3, miso: 4, cs: 5 } } }
+    const half = { hardware: { matrix: 'None' }, pointers: [old, BALL] } as unknown as Half
+    expect(filePointers(half)).toEqual([BALL])
+  })
+
+  it('count a ready pin as used', () => {
+    const ball = { ...BALL, wiring: { ...BALL.wiring, ready: 10 } }
+    expect(pointerPins(ball)).toEqual([2, 3, 4, 5, 10])
+  })
+})
+
 describe('each pointer of a board', () => {
   it('is changed or removed on its own, the others stay as they are', async () => {
     const session = await macropad()
-    const pad = newPointer({ Cirque: { sda: 14, scl: 15 } })
+    const pad = newPointer(i2cTrackpadWiring(14, 15))
     await during(setPointers(session, [BALL, pad]))
     await during(changePointer(session, 1, { scroll: true, invert_y: true }))
     expect(pointersOf(session)).toEqual([BALL, { ...pad, scroll: true, invert_y: true }])

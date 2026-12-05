@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
 import { describeBasic, legend, TRACKBALL_ACTIONS } from '../../src/lib/keycodes'
-import { newPointer } from '../../src/lib/pointers'
+import { i2cTrackpadWiring, isTrackpad, newPointer, sensorOf, trackballWiring } from '../../src/lib/pointers'
 import type { Pointer } from '../../src/lib/protocol'
 import { applyDefinition, canTrackball, exportDefinition, openSession, pinsInUse, setHardware, setLayout, setMeta, setPointers, starterLayout, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -29,17 +29,18 @@ async function macropad(): Promise<Session> {
 }
 
 const BALL: Pointer = {
-  wiring: { Pmw33xx: { sck: 20, mosi: 21, miso: 22, cs: 23 } },
+  wiring: trackballWiring({ sck: 20, mosi: 21, miso: 22, cs: 23 }),
   cpi: 1200,
   swap_xy: true,
   invert_x: false,
   invert_y: false,
   scroll: true,
   scroll_counts: 120,
+  settings: [],
 }
 
 /** A Cirque trackpad on pins the macro pad leaves free. */
-const PAD: Pointer = newPointer({ Cirque: { sda: 14, scl: 15 } })
+const PAD: Pointer = newPointer(i2cTrackpadWiring(14, 15))
 
 describe('trackballs', () => {
   it('are set up from the app and read back, sensor not found on a virtual board', async () => {
@@ -50,7 +51,7 @@ describe('trackballs', () => {
     expect(session.pointers).toEqual([{ pointer: BALL, found: false }])
     expect(session.unsaved).toBe(true)
     // A pin used twice is refused, and the setting stays as it was.
-    const clash = { ...BALL, wiring: { Pmw33xx: { sck: 21, mosi: 21, miso: 22, cs: 23 } } }
+    const clash = { ...BALL, wiring: trackballWiring({ sck: 21, mosi: 21, miso: 22, cs: 23 }) }
     await expect(during(setPointers(session, [clash]))).rejects.toThrow()
     expect(session.pointers.map((status) => status.pointer)).toEqual([BALL])
   })
@@ -66,7 +67,7 @@ describe('trackballs', () => {
     // The first four pins not in use, taken without looking as the
     // trackball card does, are accepted.
     const [sck, mosi, miso, cs] = usable.filter((pin) => !used.has(pin))
-    await during(setPointers(session, [{ ...BALL, wiring: { Pmw33xx: { sck, mosi, miso, cs } } }]))
+    await during(setPointers(session, [{ ...BALL, wiring: trackballWiring({ sck, mosi, miso, cs }) }]))
     expect(pinsInUse(session)).toEqual(new Set([...used, sck, mosi, miso, cs]))
   })
 
@@ -99,8 +100,8 @@ describe('trackballs', () => {
   it('come from a keyboard file made before the list of pointers', async () => {
     const session = await macropad()
     const file = exportDefinition(session)
-    const { wiring, ...settings } = BALL
-    file.halves[0] = { hardware: file.halves[0].hardware, pointing: { sensor: 'Pmw33xx' in wiring ? wiring.Pmw33xx : null, ...settings } }
+    const { wiring: _, ...settings } = BALL
+    file.halves[0] = { hardware: file.halves[0].hardware, pointing: { sensor: sensorOf(BALL), ...settings } }
     await during(applyDefinition(session, file))
     expect(session.pointers.map((status) => status.pointer)).toEqual([BALL])
   })
@@ -110,7 +111,7 @@ describe('trackballs', () => {
     await during(setPointers(session, [PAD, BALL]))
     expect([...pinsInUse(session)]).toEqual(expect.arrayContaining([14, 15, 20, 21, 22, 23]))
     // Turning the trackball off, as its card does, keeps the trackpad.
-    await during(setPointers(session, session.pointers.map((status) => status.pointer).filter((pointer) => 'Cirque' in pointer.wiring)))
+    await during(setPointers(session, session.pointers.map((status) => status.pointer).filter(isTrackpad)))
     expect(session.pointers.map((status) => status.pointer)).toEqual([PAD])
   })
 
