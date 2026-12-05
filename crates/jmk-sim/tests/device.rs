@@ -2266,6 +2266,39 @@ fn more_friction_glides_less_far() {
 }
 
 #[test]
+fn a_drag_does_not_glide_on_after_its_lift() {
+    // A fast drag, the button held (tap, then touch and move); the button
+    // lets go with the lift, or the pass before it.
+    for release_first in [false, true] {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[pad(false)]));
+        rig.run(10);
+        rig.kb.touch_pointer(0, Some(true));
+        rig.kb.set_sensor_buttons(1);
+        for _ in 0..5 {
+            rig.kb.move_pointer(0, 20, 0);
+            rig.run(10);
+        }
+        if release_first {
+            rig.kb.set_sensor_buttons(0);
+            rig.run(1);
+        }
+        rig.kb.touch_pointer(0, Some(false));
+        rig.kb.set_sensor_buttons(0);
+        rig.run(1);
+        mouse_total(&mut rig);
+        rig.run(500);
+        assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0), "released first: {release_first}");
+        // The next flick, without a button, glides as usual.
+        flick(&mut rig, 0, (20, 0), 5);
+        mouse_total(&mut rig);
+        rig.run(500);
+        assert!(mouse_total(&mut rig).0 > 100);
+    }
+}
+
+#[test]
 fn touching_the_trackpad_again_stops_its_glide() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));

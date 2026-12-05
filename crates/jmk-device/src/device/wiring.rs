@@ -112,7 +112,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         // Glides with the new settings, standing still: nothing glides on
         // into the new list.
         self.glides = super::glides_for(&self.config.pointers);
-        self.was_touching = [false; MAX_POINTERS];
+        self.fingers = [super::Finger::default(); MAX_POINTERS];
         Ok(Response::Ok)
     }
 

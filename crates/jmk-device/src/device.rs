@@ -167,10 +167,12 @@ pub struct Device<'a, P, F> {
     /// Which pointing devices answer, by their place in `config.pointers`.
     found: [bool; MAX_POINTERS],
     /// Whether a finger is on each pointing device, as far as its driver
-    /// says (`None`: it cannot tell, as a trackball's), and as it was on the
-    /// pass before.
+    /// says (`None`: it cannot tell, as a trackball's), and what the finger
+    /// did up to the pass before.
     touching: [Option<bool>; MAX_POINTERS],
-    was_touching: [bool; MAX_POINTERS],
+    fingers: [Finger; MAX_POINTERS],
+    /// The mouse buttons the sensors hold now, such as a trackpad's tap.
+    sensor_buttons: u8,
     /// The inertia of each pointing device. Only one whose driver says when
     /// a finger lifts glides.
     glides: [Glide; MAX_POINTERS],
@@ -253,7 +255,8 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             motion: [(0, 0); MAX_POINTERS],
             found: [false; MAX_POINTERS],
             touching: [None; MAX_POINTERS],
-            was_touching: [false; MAX_POINTERS],
+            fingers: [Finger::default(); MAX_POINTERS],
+            sensor_buttons: 0,
             glides,
             swapped: false,
             axis_lock: true,
@@ -327,6 +330,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// The mouse buttons the sensor holds now, such as a trackpad's tap.
     /// They are added to those of the mouse keys, on whichever half types.
     pub fn set_sensor_buttons(&mut self, buttons: u8) {
+        self.sensor_buttons = buttons;
         self.split.set_buttons(buttons);
     }
 
@@ -408,8 +412,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             let y = if pointer.invert_y { -y } else { y };
             // Inertia, before the movement goes to the pointer or the wheel,
             // so a pointer that scrolls glides as scrolling.
-            let (glide_x, glide_y) =
-                glide_on(&mut self.glides[index], &mut self.was_touching[index], self.touching[index], (x, y), now);
+            let (glide_x, glide_y) = glide_on(
+                &mut self.glides[index],
+                &mut self.fingers[index],
+                self.touching[index],
+                self.sensor_buttons != 0,
+                (x, y),
+                now,
+            );
             let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
             if (x, y) != (0, 0) {
                 let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -813,12 +823,29 @@ pub(crate) fn glides_for(pointers: &[Pointer]) -> [Glide; MAX_POINTERS] {
     })
 }
 
+/// What a finger on a pointing device did up to the pass before.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Finger {
+    /// It was on the device.
+    down: bool,
+    /// A sensor button was held while it was: it dragged (tap, then touch and
+    /// move), so its lift does not glide on after the button let go.
+    dragged: bool,
+}
+
 /// Tell a pointing device's [`Glide`] what the finger did this pass, and
-/// return the glide's movement, if any. `was` is whether a finger was on
-/// the device the pass before; a device that cannot tell never glides.
-fn glide_on(glide: &mut Glide, was: &mut bool, touching: Option<bool>, moved: (i32, i32), now: Millis) -> (i32, i32) {
+/// return the glide's movement, if any. A device that cannot tell whether a
+/// finger is on it never glides.
+fn glide_on(
+    glide: &mut Glide,
+    finger: &mut Finger,
+    touching: Option<bool>,
+    button_held: bool,
+    moved: (i32, i32),
+    now: Millis,
+) -> (i32, i32) {
     let Some(touching) = touching else { return (0, 0) };
-    if touching || *was {
+    if touching || finger.down {
         // A lift is seen after the movement of the same pass.
         if moved != (0, 0) {
             glide.moved(moved.0, moved.1, now);
@@ -826,10 +853,18 @@ fn glide_on(glide: &mut Glide, was: &mut bool, touching: Option<bool>, moved: (i
             glide.touched();
         }
     }
-    if *was && !touching {
-        glide.lifted(now);
+    if touching && button_held {
+        finger.dragged = true;
     }
-    *was = touching;
+    if finger.down && !touching {
+        if finger.dragged {
+            glide.touched();
+        } else {
+            glide.lifted(now);
+        }
+        finger.dragged = false;
+    }
+    finger.down = touching;
     if touching {
         (0, 0)
     } else {

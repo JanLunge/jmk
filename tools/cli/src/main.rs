@@ -87,7 +87,8 @@ usage: jmk [--device <chip id>] <command>
   pointer-setting <number> <setting> <value|default>
                                 glide-friction (1/256 counts per 10 ms, 0 cruises),
                                 glide-speed-threshold (counts per 10 ms, 65535 never),
-                                tap-ms (0: no taps), tap-travel (counts)
+                                tap-ms (0: no taps), tap-travel (counts),
+                                tap-drag-ms (0: no drags, taps click at once)
   save                          write the configuration to flash
   factory-reset                 erase the saved configuration
   reboot                        restart the firmware
@@ -326,6 +327,7 @@ fn parse_setting(name: &str, value: &str) -> Result<(PointerSetting, Option<Poin
         "glide-speed-threshold" => PointerSetting::GlideSpeedThreshold,
         "tap-ms" => PointerSetting::TapMs,
         "tap-travel" => PointerSetting::TapTravel,
+        "tap-drag-ms" => PointerSetting::TapDragMs,
         _ => return Err(format!("no setting {name}; see the usage")),
     };
     let value = if value == "default" { None } else { Some(make(number(value)?)) };
@@ -338,6 +340,7 @@ fn setting_text(setting: &PointerSetting) -> String {
         PointerSetting::GlideSpeedThreshold(speed) => format!("glide-speed-threshold {speed}"),
         PointerSetting::TapMs(ms) => format!("tap-ms {ms}"),
         PointerSetting::TapTravel(travel) => format!("tap-travel {travel}"),
+        PointerSetting::TapDragMs(ms) => format!("tap-drag-ms {ms}"),
         PointerSetting::Rotation(tenths) => format!("rotation {tenths} (tenths of a degree, not used yet)"),
     }
 }

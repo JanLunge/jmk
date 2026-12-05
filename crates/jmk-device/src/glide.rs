@@ -57,7 +57,10 @@ impl GlideConfig {
             match *setting {
                 PointerSetting::GlideFriction(friction) => config.friction = friction,
                 PointerSetting::GlideSpeedThreshold(speed) => config.glide_speed_threshold = speed,
-                PointerSetting::TapMs(_) | PointerSetting::TapTravel(_) | PointerSetting::Rotation(_) => {}
+                PointerSetting::TapMs(_)
+                | PointerSetting::TapTravel(_)
+                | PointerSetting::TapDragMs(_)
+                | PointerSetting::Rotation(_) => {}
             }
         }
         config

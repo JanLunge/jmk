@@ -30,7 +30,7 @@ struct PointingStatus: config found
 struct SpiPins: sck mosi miso cs
 enum SensorModel: Pmw3360 Pmw3389
 struct Pointer: wiring cpi swap_xy invert_x invert_y scroll scroll_counts settings
-enum PointerSetting: GlideFriction GlideSpeedThreshold TapMs TapTravel Rotation
+enum PointerSetting: GlideFriction GlideSpeedThreshold TapMs TapTravel TapDragMs Rotation
 struct PointerWiring: chip bus ready
 struct PointerStatus: pointer found
 enum Chip: Pmw33xx Cirque
