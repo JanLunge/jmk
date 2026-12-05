@@ -12,6 +12,7 @@ import { i2cPins, isTrackpad } from '../lib/pointers'
 import type { Pin, Pointer } from '../lib/protocol'
 import { addFoundTrackpads, changePointer, removePointer, type Session } from '../lib/session'
 import PointerSettings from './PointerSettings.vue'
+import TouchSettings from './TouchSettings.vue'
 
 const props = defineProps<{ session: Session }>()
 
@@ -66,6 +67,7 @@ const remove = (index: number) => attempt(() => removePointer(props.session, ind
       <p class="muted small">On {{ name(pinsOf(pad.pointer)!.sda) }} (SDA) and {{ name(pinsOf(pad.pointer)!.scl) }} (SCL).</p>
 
       <PointerSettings :pointer="pad.pointer" :id="'trackpad-' + at" move-up="slide a finger up" @change="change(pad.index, $event)" />
+      <TouchSettings :pointer="pad.pointer" :id="'trackpad-' + at" @change="change(pad.index, $event)" />
 
       <div class="row">
         <button class="btn" :data-test="'trackpad-' + at + '-remove'" @click="remove(pad.index)">Remove this trackpad</button>
