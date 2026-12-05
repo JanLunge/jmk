@@ -35,7 +35,8 @@ pub struct GlideConfig {
     /// `WINDOW_MS`. The glide itself starts at the finger's own speed.
     pub glide_speed_threshold: u16,
     /// How quickly a glide slows down: speed lost per step, in 1/256 counts
-    /// per step. Larger stops sooner.
+    /// per step. Larger stops sooner. 0 never slows: the movement cruises on
+    /// until a finger touches again.
     pub friction: u16,
 }
 
@@ -136,17 +137,27 @@ impl Glide {
         }
         glide.at = now;
         glide.steps += 1;
-        let friction = self.config.friction.max(1) as i64;
-        // Evenly slowing: distance v·t − f·t²/2, until the speed v − f·t is gone.
-        let t = glide.steps.min(glide.v / friction);
+        let friction = self.config.friction as i64;
+        // The step on which the glide comes to rest: when its speed v − f·t
+        // is gone. Without friction (dividing by 0 gives None) it never
+        // rests: it goes on and on at the speed of the flick.
+        let resting_step = glide.v.checked_div(friction);
+        // Steps that add to the distance: every one, up to the resting step.
+        let t = match resting_step {
+            Some(resting) => glide.steps.min(resting),
+            None => glide.steps,
+        };
+        // Evenly slowing: distance v·t − f·t²/2.
         let distance = glide.v * t - friction * t * t / 2;
         // Along the direction of the flick, in whole counts.
         let x = distance * glide.vx / glide.v / UNIT;
         let y = distance * glide.vy / glide.v / UNIT;
         let moved = ((x - glide.x) as i32, (y - glide.y) as i32);
         (glide.x, glide.y) = (x, y);
-        if glide.steps >= glide.v / friction {
-            self.gliding = None;
+        if let Some(resting) = resting_step {
+            if glide.steps >= resting {
+                self.gliding = None;
+            }
         }
         moved
     }
@@ -299,6 +310,19 @@ mod tests {
         let (a, _, _) = run(&mut even, lift);
         let (b, _, _) = run(&mut gappy, lift);
         assert!((a - b).abs() <= a / 10, "{a} against {b}");
+    }
+
+    #[test]
+    fn without_friction_it_cruises_on_until_a_touch() {
+        let mut glide = Glide::new(GlideConfig { friction: 0, ..GlideConfig::DEFAULT });
+        let lift = flick(&mut glide, 20, 0, 5);
+        let mut now = lift;
+        for _ in 0..10_000 {
+            now += STEP_MS;
+            assert_eq!(glide.step(now), (20, 0));
+        }
+        glide.touched();
+        assert!(!glide.is_gliding());
     }
 
     #[test]

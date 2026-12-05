@@ -1,7 +1,7 @@
 //! Tap to click, for a trackpad that says when a finger touches and lifts
 //! but does not tap by itself (a Cirque in absolute mode).
 //!
-//! A touch that lifts within [`TAP_MS`] without moving more than
+//! A touch that lifts sooner than [`TAP_MS`] without moving more than
 //! [`TAP_TRAVEL`] is a tap: the first button is held for [`CLICK_MS`]. QMK
 //! taps on time alone; the travel limit keeps a quick flick from clicking.
 //!
@@ -13,7 +13,7 @@
 
 use jmk_core::Millis;
 
-/// The longest touch that still counts as a tap.
+/// A touch this long is no tap: a tap is shorter. 0 would mean no taps.
 pub const TAP_MS: Millis = 200;
 /// Counts a finger may move during a tap.
 pub const TAP_TRAVEL: i32 = 10;
@@ -50,7 +50,7 @@ impl Tap {
             return (x, y);
         }
         self.held = (self.held.0.saturating_add(x), self.held.1.saturating_add(y));
-        if now - since > TAP_MS || travel > TAP_TRAVEL {
+        if now - since >= TAP_MS || travel > TAP_TRAVEL {
             self.moving = true;
             return core::mem::take(&mut self.held);
         }
@@ -61,7 +61,7 @@ impl Tap {
     /// moved is dropped.
     pub fn lifted(&mut self, now: Millis) {
         if let Some((since, travel)) = self.touch.take() {
-            if !self.moving && now - since <= TAP_MS && travel <= TAP_TRAVEL {
+            if !self.moving && now - since < TAP_MS && travel <= TAP_TRAVEL {
                 self.click_until = Some(now + CLICK_MS);
             }
         }
@@ -116,6 +116,9 @@ mod tests {
     fn a_long_touch_does_not_click() {
         let mut tap = Tap::new();
         let lift = touch(&mut tap, 1000, TAP_MS + 1, 0);
+        assert_eq!(tap.buttons(lift), 0);
+        // Exactly TAP_MS is no tap: a tap is shorter (so a limit of 0 means none).
+        let lift = touch(&mut tap, 2000, TAP_MS, 0);
         assert_eq!(tap.buttons(lift), 0);
     }
 
