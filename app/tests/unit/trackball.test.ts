@@ -36,6 +36,7 @@ const BALL: Pointer = {
   invert_y: false,
   scroll: true,
   scroll_counts: 120,
+  settings: [],
 }
 
 /** A Cirque trackpad on pins the macro pad leaves free. */

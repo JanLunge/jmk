@@ -33,6 +33,7 @@ use jmk_proto::{
     Meta,
     Pin,
     Pointer,
+    PointerSetting,
     PointerWiring,
     PointingConfig,
     PowerConfig,
@@ -2024,13 +2025,13 @@ fn spi(chip: Chip, first: u8) -> PointerWiring {
 
 /// The request that gives a board these pointers.
 fn pointers(list: &[Pointer]) -> Request {
-    Request::SetPointers(list.iter().copied().collect())
+    Request::SetPointers(list.iter().cloned().collect())
 }
 
 /// The pointers a board holds.
 fn pointers_of(rig: &mut Rig) -> Vec<Pointer> {
     match rig.kb.request(Request::GetPointers) {
-        Response::Pointers(list) => list.iter().map(|status| status.pointer).collect(),
+        Response::Pointers(list) => list.iter().map(|status| status.pointer.clone()).collect(),
         other => panic!("expected the pointers, got {other:?}"),
     }
 }
@@ -2294,6 +2295,24 @@ fn a_chip_on_a_bus_it_does_not_talk_over_is_refused() {
     let ball_on_i2c = Pointer::new(PointerWiring::new(Chip::Pmw33xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
     rig.refused(pointers(&[ball_on_i2c]), Error::OutOfRange);
     assert_eq!(pointers_of(&mut rig), []);
+}
+
+#[test]
+fn a_pointers_settings_are_kept_and_one_twice_is_refused() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let tuned = Pointer {
+        settings: [PointerSetting::GlideFriction(0), PointerSetting::TapMs(150)].into_iter().collect(),
+        ..pad(false)
+    };
+    rig.ok(pointers(std::slice::from_ref(&tuned)));
+    assert_eq!(pointers_of(&mut rig), std::slice::from_ref(&tuned));
+    let twice = Pointer {
+        settings: [PointerSetting::TapMs(150), PointerSetting::TapMs(100)].into_iter().collect(),
+        ..pad(false)
+    };
+    rig.refused(pointers(&[twice]), Error::OutOfRange);
+    assert_eq!(pointers_of(&mut rig), [tuned]);
 }
 
 #[test]

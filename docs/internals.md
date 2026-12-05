@@ -164,6 +164,9 @@ A board (each half of a split) keeps a list of up to four pointers,
 settings (direction, pointing or scrolling, sensitivity). Each is a chip on a
 bus (`PointerWiring`): a trackball's sensor on SPI, a Cirque on I2C, with an
 optional ready pin that counts as used but that the drivers do not read yet.
+Tuning beyond the fields (glide, taps) is a list of `PointerSetting`s, only
+those changed from their defaults: a new setting is a new variant at the end
+of that enum, so it needs no new format.
 Firmware before protocol 27 kept one trackball (`Request::SetPointing`); a
 save from it becomes the first entry of the list, and the old requests still
 read and set the first trackball, so that an app from before the list opens

@@ -405,7 +405,7 @@ impl Keyboard {
 
     /// The pointing devices as `SetPointers` takes them.
     fn pointer_list(&mut self) -> Result<jmk_proto::Vec<Pointer, { jmk_proto::MAX_POINTERS }>> {
-        Ok(self.pointers()?.iter().map(|status| status.pointer).collect())
+        Ok(self.pointers()?.iter().map(|status| status.pointer.clone()).collect())
     }
 
     fn set_matrix(&mut self, matrix: MatrixConfig) -> Result<()> {

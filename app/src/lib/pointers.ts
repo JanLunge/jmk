@@ -17,10 +17,10 @@ export const MAX_POINTERS = 4
 export const CIRQUE_ADDRESS = 0x2a
 
 /** The usual settings, as the firmware's `Pointer::new`. */
-const DEFAULTS: Omit<Pointer, 'wiring'> = { cpi: 800, swap_xy: false, invert_x: false, invert_y: false, scroll: false, scroll_counts: 40 }
+const DEFAULTS: Omit<Pointer, 'wiring' | 'settings'> = { cpi: 800, swap_xy: false, invert_x: false, invert_y: false, scroll: false, scroll_counts: 40 }
 
-/** A pointer with the usual settings. */
-export const newPointer = (wiring: PointerWiring): Pointer => ({ wiring, ...DEFAULTS })
+/** A pointer with the usual settings; its list of other settings is its own. */
+export const newPointer = (wiring: PointerWiring): Pointer => ({ wiring, ...DEFAULTS, settings: [] })
 
 /** A trackball's sensor on its four pins. */
 export const trackballWiring = (pins: SpiPins): PointerWiring => ({ chip: 'Pmw33xx', bus: { Spi: pins }, ready: null })
@@ -48,8 +48,8 @@ export function pointerPins(pointer: Pointer): Pin[] {
 
 /** A trackball as keyboard files from before the list wrote it: one per board, or none. */
 export function fromPointing(config: PointingConfig): Pointer[] {
-  const { sensor, ...settings } = config
-  return sensor ? [{ wiring: trackballWiring(sensor), ...settings }] : []
+  const { sensor, ...fields } = config
+  return sensor ? [{ wiring: trackballWiring(sensor), ...fields, settings: [] }] : []
 }
 
 /**

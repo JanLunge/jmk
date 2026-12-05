@@ -341,6 +341,20 @@ export interface PointerWiring {
   ready: Pin | null
 }
 /** A trackball or trackpad on one board (one half of a split); the settings are those of a trackball. */
+/**
+ * A setting of a pointing device beyond its fields; one of each at most.
+ * GlideFriction: speed lost per 10 ms in 1/256 counts (default 102; 0 never
+ * slows). GlideSpeedThreshold: counts per 10 ms a finger needs at the lift
+ * to glide (default 10; 65535 never). TapMs: a tap is shorter (default 200;
+ * 0 no taps). TapTravel: counts a tap may move (default 10). Rotation: tenths
+ * of a degree, -1800 to 1800, not used yet.
+ */
+export type PointerSetting =
+  | { GlideFriction: number }
+  | { GlideSpeedThreshold: number }
+  | { TapMs: number }
+  | { TapTravel: number }
+  | { Rotation: number }
 export interface Pointer {
   wiring: PointerWiring
   /** A trackball's counts per inch; a trackpad has its own. */
@@ -350,6 +364,8 @@ export interface Pointer {
   invert_y: boolean
   scroll: boolean
   scroll_counts: number
+  /** Its other settings, those changed from their defaults (jmk-proto `PointerSetting`). */
+  settings: PointerSetting[]
 }
 export interface PointerStatus {
   pointer: Pointer

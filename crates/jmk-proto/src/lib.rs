@@ -378,6 +378,7 @@ impl PointingConfig {
             invert_y,
             scroll,
             scroll_counts,
+            settings: Vec::new(),
         })
     }
 }
@@ -483,9 +484,56 @@ impl PointerWiring {
     }
 }
 
+/// Settings a pointer holds at most.
+pub const MAX_POINTER_SETTINGS: usize = 16;
+
+/// A setting of a pointing device beyond [`Pointer`]'s fields. A pointer
+/// lists only the settings it changes from their defaults, each at most once.
+///
+/// The list grows without changing the format: a new setting goes at the end.
+/// A payload never changes; a setting whose meaning or range must change gets
+/// a new variant, and the old one is still read (from saves and older apps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerSetting {
+    /// How quickly a glide slows down: speed lost per 10 ms step, in 1/256
+    /// counts. Default 102 (as QMK). 0 never slows: the movement cruises on
+    /// until a finger touches again.
+    GlideFriction(u16),
+    /// The speed a finger must have when it lifts for the movement to glide
+    /// on: counts per 10 ms, over the last 50 ms. Default 10. `u16::MAX`:
+    /// never glides.
+    GlideSpeedThreshold(u16),
+    /// A tap is a touch shorter than this, in ms. Default 200. 0: no taps.
+    TapMs(u16),
+    /// Counts a finger may move during a tap. Default 10.
+    TapTravel(u16),
+    /// Not used yet: the movement turned clockwise by this much, in tenths
+    /// of a degree (-1800 to 1800), after `swap_xy` and the inverts; for a
+    /// trackpad mounted at an angle.
+    Rotation(i16),
+}
+
+impl PointerSetting {
+    /// Whether its value is one the firmware takes.
+    pub fn fits(&self) -> bool {
+        match *self {
+            PointerSetting::Rotation(tenths) => (-1800..=1800).contains(&tenths),
+            PointerSetting::GlideFriction(_)
+            | PointerSetting::GlideSpeedThreshold(_)
+            | PointerSetting::TapMs(_)
+            | PointerSetting::TapTravel(_) => true,
+        }
+    }
+
+    /// Whether the two are the same setting, whatever their values.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        core::mem::discriminant(self) == core::mem::discriminant(other)
+    }
+}
+
 /// A pointing device of this board: a trackball, a trackpad. Each half of a
 /// split has its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pointer {
     pub wiring: PointerWiring,
     /// Counts per inch a trackball's sensor reports; rounded to what it can
@@ -501,6 +549,9 @@ pub struct Pointer {
     pub scroll: bool,
     /// Counts per step of the wheel while scrolling.
     pub scroll_counts: u8,
+    /// Its other settings, those changed from their defaults; see
+    /// [`PointerSetting`].
+    pub settings: Vec<PointerSetting, MAX_POINTER_SETTINGS>,
 }
 
 impl Pointer {
@@ -514,20 +565,31 @@ impl Pointer {
             invert_y: false,
             scroll: false,
             scroll_counts: PointingConfig::DEFAULT_SCROLL_COUNTS,
+            settings: Vec::new(),
         }
+    }
+
+    /// Whether its settings are ones the firmware takes: each in range, and
+    /// none twice.
+    pub fn settings_fit(&self) -> bool {
+        let settings = &self.settings;
+        settings
+            .iter()
+            .enumerate()
+            .all(|(at, setting)| setting.fits() && !settings[..at].iter().any(|before| before.same_kind(setting)))
     }
 
     /// A trackball as firmware before the list of pointers kept its one;
     /// `None` for a pointing device that is not a trackball.
     pub fn pointing(&self) -> Option<PointingConfig> {
-        let Self { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = *self;
+        let Self { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts, .. } = *self;
         let PointerWiring { chip: Chip::Pmw33xx, bus: Bus::Spi(sensor), ready: None } = wiring else { return None };
         Some(PointingConfig { sensor: Some(sensor), cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts })
     }
 }
 
 /// A pointing device as [`Response::Pointers`] lists it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerStatus {
     pub pointer: Pointer,
     /// It answers on its pins.
@@ -1287,6 +1349,36 @@ pub enum LogLevel {
 pub enum DeviceMessage {
     Response(Response),
     Event(Event),
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    fn with(settings: &[PointerSetting]) -> Pointer {
+        let bus = Bus::I2c(I2cPins { sda: 14, scl: 15 });
+        Pointer { settings: settings.iter().copied().collect(), ..Pointer::new(PointerWiring::new(Chip::Cirque, bus)) }
+    }
+
+    #[test]
+    fn settings_fit_in_range_and_once_each() {
+        use PointerSetting::*;
+        assert!(with(&[]).settings_fit());
+        assert!(with(&[GlideFriction(0), GlideSpeedThreshold(u16::MAX), TapMs(0), TapTravel(4)]).settings_fit());
+        assert!(with(&[Rotation(-1800), TapMs(150)]).settings_fit());
+        assert!(!with(&[Rotation(1801)]).settings_fit());
+        // The same setting twice, even with the same value.
+        assert!(!with(&[TapMs(150), GlideFriction(0), TapMs(150)]).settings_fit());
+    }
+
+    #[test]
+    fn a_setting_is_sent_as_its_place_and_its_value() {
+        // Its place in the enum, then the value; growing the enum at its end
+        // leaves these bytes as they are.
+        let mut buf = [0u8; 8];
+        assert_eq!(postcard::to_slice(&PointerSetting::GlideFriction(0), &mut buf).unwrap(), &[0, 0]);
+        assert_eq!(postcard::to_slice(&PointerSetting::TapMs(200), &mut buf).unwrap(), &[2, 200, 1]);
+    }
 }
 
 #[cfg(test)]

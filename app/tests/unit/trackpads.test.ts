@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
-import { pointersOf as filePointers, type Half } from '../../src/lib/definition'
+import { parseDefinition, pointersOf as filePointers, type Half } from '../../src/lib/definition'
 import { CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, withFoundTrackpads } from '../../src/lib/pointers'
 import type { FoundSensor, Pointer } from '../../src/lib/protocol'
-import { addFoundTrackpads, changePointer, openSession, removePointer, setPointers, type Session } from '../../src/lib/session'
+import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, removePointer, setPointers, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -60,6 +60,39 @@ describe('trackpads found by the keyboard', () => {
 
     finds(session, new Error('Unsupported'))
     expect(await during(addFoundTrackpads(session))).toBeNull()
+  })
+})
+
+describe('a pointer\'s settings', () => {
+  const tuned = (): Pointer => ({ ...newPointer(i2cTrackpadWiring(14, 15)), settings: [{ GlideFriction: 0 }, { TapMs: 150 }] })
+
+  it('are kept by the keyboard', async () => {
+    const session = await macropad()
+    await during(setPointers(session, [tuned()]))
+    expect(pointersOf(session)).toEqual([tuned()])
+  })
+
+  it('go into a keyboard file and come back from it', async () => {
+    const session = await macropad()
+    await during(setPointers(session, [tuned()]))
+    const file = parseDefinition(JSON.stringify(exportDefinition(session)))
+    const other = await macropad()
+    await during(applyDefinition(other, file))
+    expect(pointersOf(other)).toEqual([tuned()])
+  })
+
+  it('are refused when one comes twice', async () => {
+    const session = await macropad()
+    const twice = { ...tuned(), settings: [{ TapMs: 150 }, { TapMs: 100 }] }
+    await expect(during(setPointers(session, [twice]))).rejects.toThrow()
+  })
+
+  it('start empty, and each new pointer has a list of its own', () => {
+    const one = newPointer(i2cTrackpadWiring(14, 15))
+    const two = newPointer(i2cTrackpadWiring(16, 17))
+    expect(one.settings).toEqual([])
+    one.settings.push({ TapMs: 100 })
+    expect(two.settings).toEqual([])
   })
 })
 

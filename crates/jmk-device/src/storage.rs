@@ -273,11 +273,14 @@ pub(super) fn scan_fits(scan: &ScanConfig) -> bool {
 }
 
 /// Whether the firmware would accept these pointing devices' settings over USB:
-/// each chip on a bus it talks over, and settings in range.
+/// each chip on a bus it talks over, and settings in range, none twice.
 pub(crate) fn pointers_fit(pointers: &[Pointer]) -> bool {
-    pointers
-        .iter()
-        .all(|pointer| pointer.wiring.fits() && (50..=16_000).contains(&pointer.cpi) && pointer.scroll_counts > 0)
+    pointers.iter().all(|pointer| {
+        pointer.wiring.fits()
+            && (50..=16_000).contains(&pointer.cpi)
+            && pointer.scroll_counts > 0
+            && pointer.settings_fit()
+    })
 }
 
 /// Whether the firmware would accept this wait before sleeping over USB.
@@ -319,6 +322,7 @@ mod tests {
         Bus,
         Chip,
         I2cPins,
+        PointerSetting,
         PointerWiring,
         SpiPins,
     };
@@ -345,10 +349,12 @@ mod tests {
         config
     }
 
-    /// A trackball with its ready pin: only the current format can hold that.
+    /// A trackball with its ready pin and settings: only the current format
+    /// can hold those.
     fn ball_with_ready() -> Pointer {
         let bus = Bus::Spi(SpiPins { sck: 2, mosi: 3, miso: 4, cs: 5 });
-        Pointer::new(PointerWiring { ready: Some(6), ..PointerWiring::new(Chip::Pmw33xx, bus) })
+        let settings = [PointerSetting::GlideFriction(0), PointerSetting::TapMs(150)].into_iter().collect();
+        Pointer { settings, ..Pointer::new(PointerWiring { ready: Some(6), ..PointerWiring::new(Chip::Pmw33xx, bus) }) }
     }
 
     /// The payload of a JMK2 save, as firmware for protocol 27 to 30 wrote

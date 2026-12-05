@@ -3,6 +3,7 @@
 //! enum. Frozen: only read, to turn an old save's pointers into today's
 //! [`Pointer`]s; nothing else uses this shape.
 
+use heapless::Vec;
 use jmk_proto::{
     Bus,
     Chip,
@@ -43,7 +44,8 @@ impl From<OldPointer> for Pointer {
             OldPointerWiring::Pmw33xx(sensor) => PointerWiring::new(Chip::Pmw33xx, Bus::Spi(sensor)),
             OldPointerWiring::Cirque { sda, scl } => PointerWiring::new(Chip::Cirque, Bus::I2c(I2cPins { sda, scl })),
         };
-        Pointer { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts }
+        // JMK2 had no settings beyond the fields: all at their defaults.
+        Pointer { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts, settings: Vec::new() }
     }
 }
 
@@ -51,7 +53,7 @@ impl From<OldPointer> for Pointer {
 /// `None` for one that shape could not hold.
 #[cfg(test)]
 pub(super) fn old(pointer: &Pointer) -> Option<OldPointer> {
-    let Pointer { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = *pointer;
+    let Pointer { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts, .. } = *pointer;
     let wiring = match wiring {
         PointerWiring { chip: Chip::Pmw33xx, bus: Bus::Spi(sensor), ready: None } => OldPointerWiring::Pmw33xx(sensor),
         PointerWiring { chip: Chip::Cirque, bus: Bus::I2c(I2cPins { sda, scl }), ready: None } => {
