@@ -41,8 +41,11 @@ use serde::{
 /// 28 [`Request::GetWireless`] and [`Request::Wireless`];
 /// 29 where the keys go, in [`WirelessStatus`];
 /// 30 lights that show Bluetooth, [`Shows::Profile`] and after, and
-/// [`Request::ForgetOtherHalf`].
-pub const PROTOCOL_VERSION: u16 = 30;
+/// [`Request::ForgetOtherHalf`]; 31 a pointer is a chip on a bus, with a
+/// ready pin ([`PointerWiring`]), in [`Request::SetPointers`] and
+/// [`Response::Pointers`]. An app for 27 to 30 sends the shape before, which
+/// this firmware does not read: it must not set pointers.
+pub const PROTOCOL_VERSION: u16 = 31;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -265,10 +268,10 @@ impl ScanConfig {
     pub const MAX_SETTLE_US: u16 = 200;
 }
 
-/// A PixArt PMW3360 or PMW3389 motion sensor, as in most trackballs, on four
-/// pins of its own. The firmware tells the two apart by what they report.
+/// The four pins of an SPI device, such as a trackball's sensor. Called
+/// `SensorWiring` up to protocol 30; the same bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SensorWiring {
+pub struct SpiPins {
     /// Clock, data to the sensor, data from it, and chip select.
     pub sck: Pin,
     pub mosi: Pin,
@@ -276,7 +279,7 @@ pub struct SensorWiring {
     pub cs: Pin,
 }
 
-impl SensorWiring {
+impl SpiPins {
     pub fn pins(&self) -> [Pin; 4] {
         [self.sck, self.mosi, self.miso, self.cs]
     }
@@ -319,7 +322,7 @@ pub const MAX_FOUND_SENSORS: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointingConfig {
     /// `None` for a board without one.
-    pub sensor: Option<SensorWiring>,
+    pub sensor: Option<SpiPins>,
     /// Counts per inch the sensor reports; rounded to what it can do.
     pub cpi: u16,
     /// How the sensor sits: its axes are swapped first, then turned round.
@@ -368,7 +371,7 @@ impl PointingConfig {
     pub fn pointer(&self) -> Option<Pointer> {
         let Self { sensor, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = self.clone();
         Some(Pointer {
-            wiring: PointerWiring::Pmw33xx(sensor?),
+            wiring: PointerWiring::new(Chip::Pmw33xx, Bus::Spi(sensor?)),
             cpi,
             swap_xy,
             invert_x,
@@ -382,39 +385,101 @@ impl PointingConfig {
 /// Pointing devices a board (each half of a split) holds at most.
 pub const MAX_POINTERS: usize = 4;
 
+/// The chip of a pointing device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Chip {
+    /// A PixArt PMW3360 or PMW3389 trackball sensor, on SPI. The firmware
+    /// tells the two apart by what they report.
+    Pmw33xx,
+    /// A Cirque Pinnacle trackpad, on I2C at its address 0x2A.
+    Cirque,
+}
+
+impl Chip {
+    /// Whether the chip talks over this bus.
+    pub fn takes(self, bus: &Bus) -> bool {
+        match (self, bus) {
+            (Chip::Pmw33xx, Bus::Spi(_)) | (Chip::Cirque, Bus::I2c(_)) => true,
+            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Cirque, Bus::Spi(_)) => false,
+        }
+    }
+
+    /// Where it answers on I2C, for a chip that talks I2C.
+    pub fn address(self) -> Option<u8> {
+        match self {
+            Chip::Pmw33xx => None,
+            Chip::Cirque => Some(0x2A),
+        }
+    }
+}
+
+/// The two pins of an I2C bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct I2cPins {
+    pub sda: Pin,
+    pub scl: Pin,
+}
+
+/// The wires a pointing device talks over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bus {
+    /// Two pins, which other I2C devices may share at other addresses.
+    I2c(I2cPins),
+    /// Four pins of its own.
+    Spi(SpiPins),
+}
+
 /// What a pointing device is, and how it is wired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PointerWiring {
-    /// A PixArt PMW3360 or PMW3389 trackball sensor, on four pins of its own.
-    Pmw33xx(SensorWiring),
-    /// A Cirque Pinnacle trackpad on I2C, at its address 0x2A. Other I2C
-    /// devices may share its two pins.
-    Cirque { sda: Pin, scl: Pin },
+pub struct PointerWiring {
+    pub chip: Chip,
+    pub bus: Bus,
+    /// The chip's "data waiting" output (a PMW's MOTION, a Cirque's DR), if
+    /// it is wired. It counts as a used pin; the drivers do not read it yet.
+    pub ready: Option<Pin>,
 }
 
 impl PointerWiring {
+    /// A device without a ready pin.
+    pub const fn new(chip: Chip, bus: Bus) -> Self {
+        Self { chip, bus, ready: None }
+    }
+
+    /// Whether the chip talks over its bus. A wiring that does not is
+    /// refused.
+    pub fn fits(&self) -> bool {
+        self.chip.takes(&self.bus)
+    }
+
     /// The I2C bus it sits on, as (SDA, SCL), if it is an I2C device.
     pub fn i2c(&self) -> Option<(Pin, Pin)> {
-        match *self {
-            PointerWiring::Pmw33xx(_) => None,
-            PointerWiring::Cirque { sda, scl } => Some((sda, scl)),
+        match self.bus {
+            Bus::I2c(I2cPins { sda, scl }) => Some((sda, scl)),
+            Bus::Spi(_) => None,
         }
     }
 
     /// Its I2C address, if it is an I2C device. Two devices on one bus need
     /// different ones.
     pub fn address(&self) -> Option<u8> {
-        match *self {
-            PointerWiring::Pmw33xx(_) => None,
-            PointerWiring::Cirque { .. } => Some(0x2A),
+        self.i2c().and(self.chip.address())
+    }
+
+    /// The pins of its bus.
+    pub fn bus_pins(&self) -> Vec<Pin, 4> {
+        match self.bus {
+            Bus::I2c(I2cPins { sda, scl }) => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+            Bus::Spi(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
         }
     }
 
-    pub fn pins(&self) -> Vec<Pin, 4> {
-        match *self {
-            PointerWiring::Pmw33xx(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
-            PointerWiring::Cirque { sda, scl } => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+    /// Every pin it uses: its bus's and its ready pin.
+    pub fn pins(&self) -> Vec<Pin, 5> {
+        let mut pins: Vec<Pin, 5> = self.bus_pins().into_iter().collect();
+        if let Some(pin) = self.ready {
+            let _ = pins.push(pin);
         }
+        pins
     }
 }
 
@@ -451,14 +516,12 @@ impl Pointer {
             scroll_counts: PointingConfig::DEFAULT_SCROLL_COUNTS,
         }
     }
-}
 
-impl Pointer {
     /// A trackball as firmware before the list of pointers kept its one;
     /// `None` for a pointing device that is not a trackball.
     pub fn pointing(&self) -> Option<PointingConfig> {
         let Self { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = *self;
-        let PointerWiring::Pmw33xx(sensor) = wiring else { return None };
+        let PointerWiring { chip: Chip::Pmw33xx, bus: Bus::Spi(sensor), ready: None } = wiring else { return None };
         Some(PointingConfig { sensor: Some(sensor), cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts })
     }
 }
@@ -1056,7 +1119,8 @@ pub enum Request {
     /// The pointing devices of this board, trackballs and trackpads. Takes
     /// effect at once: each is set up again on its pins. Their pins must be
     /// free like those of the wiring; I2C devices may share two pins, at
-    /// different addresses.
+    /// different addresses. A chip on a bus it does not talk over is
+    /// refused with [`Error::OutOfRange`].
     SetPointers(Vec<Pointer, MAX_POINTERS>),
     /// Which hosts a keyboard with a radio is paired with; answered with
     /// [`Response::Wireless`]. Refused with [`Error::Unsupported`] by a
@@ -1223,6 +1287,22 @@ pub enum LogLevel {
 pub enum DeviceMessage {
     Response(Response),
     Event(Event),
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn named_pins_are_sent_as_the_fields_they_replaced() {
+        // I2cPins took the place of fields in the variant, SpiPins is the
+        // renamed SensorWiring: the bytes are the same either way.
+        let mut buf = [0u8; 8];
+        let i2c = Bus::I2c(I2cPins { sda: 14, scl: 15 });
+        assert_eq!(postcard::to_slice(&i2c, &mut buf).unwrap(), &[0, 14, 15]);
+        let spi = Bus::Spi(SpiPins { sck: 2, mosi: 3, miso: 4, cs: 5 });
+        assert_eq!(postcard::to_slice(&spi, &mut buf).unwrap(), &[1, 2, 3, 4, 5]);
+    }
 }
 
 #[cfg(test)]

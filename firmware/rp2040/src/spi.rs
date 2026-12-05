@@ -12,7 +12,7 @@ use jmk_embassy::spi::{
     BitBang,
     Mode,
 };
-use jmk_proto::SensorWiring;
+use jmk_proto::SpiPins;
 
 /// Half a clock period in CPU cycles: 0.5 µs at the RP2040's 125 MHz and
 /// shorter on the faster RP2350, well within a PMW33xx's 2 MHz.
@@ -22,8 +22,8 @@ const HALF_PERIOD: u32 = 64;
 pub type Bus = BitBang<Pins>;
 
 /// Claim the device's pins, the clock at rest for `mode`.
-pub fn open(wiring: SensorWiring, mode: Mode) -> Bus {
-    BitBang::new(Pins::new(wiring, mode), mode)
+pub fn open(pins: SpiPins, mode: Mode) -> Bus {
+    BitBang::new(Pins::new(pins, mode), mode)
 }
 
 pub struct Pins {
@@ -34,12 +34,12 @@ pub struct Pins {
 }
 
 impl Pins {
-    fn new(wiring: SensorWiring, mode: Mode) -> Self {
+    fn new(pins: SpiPins, mode: Mode) -> Self {
         // SAFETY: the keyboard logic refuses a configuration that uses one of
         // these pins for anything else, and never touches them itself.
         let claim = |pin| Flex::new(unsafe { AnyPin::steal(pin) });
         let (mut sck, mut mosi, mut miso, mut cs) =
-            (claim(wiring.sck), claim(wiring.mosi), claim(wiring.miso), claim(wiring.cs));
+            (claim(pins.sck), claim(pins.mosi), claim(pins.miso), claim(pins.cs));
         // Each output gets its level before it starts driving, so the clock
         // starts at rest and chip select high (nothing selected).
         for (pin, high) in [(&mut sck, mode.idle_high()), (&mut mosi, true), (&mut cs, true)] {

@@ -47,10 +47,13 @@ use jmk_proto::frame::{
 /// The protocol's fixed-capacity vector.
 use jmk_proto::Vec as PinVec;
 use jmk_proto::{
+    Bus,
+    Chip,
     DeviceMessage,
     DiodeDirection,
     Event,
     HardwareConfig,
+    I2cPins,
     Info,
     MatrixConfig,
     Pin,
@@ -223,16 +226,14 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
                 println!("no trackball or trackpad");
             }
             for (number, PointerStatus { pointer, found }) in list.iter().enumerate() {
-                let what = match pointer.wiring {
-                    PointerWiring::Pmw33xx(pins) => format!(
-                        "trackball  SCK {}, MOSI {}, MISO {}, CS {}, {} cpi",
-                        pins.sck, pins.mosi, pins.miso, pins.cs, pointer.cpi
-                    ),
-                    PointerWiring::Cirque { sda, scl } => format!("trackpad   SDA {sda}, SCL {scl}"),
+                let what = match pointer.wiring.chip {
+                    Chip::Pmw33xx => format!("trackball  {}, {} cpi", bus_text(&pointer.wiring.bus), pointer.cpi),
+                    Chip::Cirque => format!("trackpad   {}", bus_text(&pointer.wiring.bus)),
                 };
+                let ready = pointer.wiring.ready.map(|pin| format!(", ready {pin}")).unwrap_or_default();
                 let role = if pointer.scroll { "scrolls" } else { "points" };
                 let found = if *found { "answers" } else { "does not answer" };
-                println!("{number}: {what}; {role}, {found}");
+                println!("{number}: {what}{ready}; {role}, {found}");
             }
             Ok(())
         }
@@ -243,7 +244,8 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
                 _ => return Err(USAGE.into()),
             };
             let pin = |text: &str| text.parse::<Pin>().map_err(|_| format!("bad pin {text}"));
-            let pad = Pointer { scroll, ..Pointer::new(PointerWiring::Cirque { sda: pin(sda)?, scl: pin(scl)? }) };
+            let bus = Bus::I2c(I2cPins { sda: pin(sda)?, scl: pin(scl)? });
+            let pad = Pointer { scroll, ..Pointer::new(PointerWiring::new(Chip::Cirque, bus)) };
             let mut keyboard = open()?;
             let mut pointers = keyboard.pointer_list()?;
             pointers.push(pad).map_err(|_| "the keyboard holds no more trackballs and trackpads")?;
@@ -282,6 +284,13 @@ fn known_device(address: u8) -> Option<&'static str> {
         0x5A => Some("DRV2605L haptic driver, not supported yet"),
         0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65), not supported yet"),
         _ => None,
+    }
+}
+
+fn bus_text(bus: &Bus) -> String {
+    match bus {
+        Bus::I2c(I2cPins { sda, scl }) => format!("SDA {sda}, SCL {scl}"),
+        Bus::Spi(pins) => format!("SCK {}, MOSI {}, MISO {}, CS {}", pins.sck, pins.mosi, pins.miso, pins.cs),
     }
 }
 

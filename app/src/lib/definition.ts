@@ -44,8 +44,12 @@ export interface Half {
   pointing?: PointingConfig
 }
 
-/** A half's trackballs and trackpads, from a file of either age. */
-export const pointersOf = (half?: Half): Pointer[] => half?.pointers ?? (half?.pointing ? fromPointing(half.pointing) : [])
+/**
+ * A half's trackballs and trackpads, from a file of either age. A file from
+ * protocol 27 to 30 has its pointers in a shape before; those are left out.
+ */
+export const pointersOf = (half?: Half): Pointer[] =>
+  half?.pointers?.filter((pointer) => 'chip' in pointer.wiring) ?? (half?.pointing ? fromPointing(half.pointing) : [])
 
 export function parseDefinition(text: string): Definition {
   let data: unknown

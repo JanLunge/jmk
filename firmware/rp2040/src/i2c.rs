@@ -36,7 +36,7 @@ use jmk_embassy::pointers::PointerPort;
 use jmk_embassy::spi::Mode;
 use jmk_proto::{
     Pin,
-    SensorWiring,
+    SpiPins,
 };
 
 use crate::Irqs;
@@ -48,8 +48,8 @@ impl PointerPort for Pointers {
     type SpiDevice = crate::spi::Bus;
     type I2c = Bus;
 
-    fn open_spi(&mut self, wiring: SensorWiring, mode: Mode) -> crate::spi::Bus {
-        crate::spi::open(wiring, mode)
+    fn open_spi(&mut self, pins: SpiPins, mode: Mode) -> crate::spi::Bus {
+        crate::spi::open(pins, mode)
     }
 
     fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<Bus> {

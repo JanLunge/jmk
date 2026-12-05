@@ -27,11 +27,14 @@ enum Battery: None Vddh Divider
 struct FoundSensor: address sda scl
 struct PointingConfig: sensor cpi swap_xy invert_x invert_y scroll scroll_counts
 struct PointingStatus: config found
-struct SensorWiring: sck mosi miso cs
+struct SpiPins: sck mosi miso cs
 enum SensorModel: Pmw3360 Pmw3389
 struct Pointer: wiring cpi swap_xy invert_x invert_y scroll scroll_counts
-enum PointerWiring: Pmw33xx Cirque
+struct PointerWiring: chip bus ready
 struct PointerStatus: pointer found
+enum Chip: Pmw33xx Cirque
+enum Bus: I2c Spi
+struct I2cPins: sda scl
 enum Action: Transparent Basic HoldTap
 enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom MouseButtons MouseMove MouseWheel Pointing Wireless
 enum Wireless: Profile NextProfile PreviousProfile ForgetProfile PreferUsb PreferBluetooth ToggleOutput

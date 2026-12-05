@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
-import { newPointer } from '../../src/lib/pointers'
+import { i2cTrackpadWiring, newPointer } from '../../src/lib/pointers'
 import { openSession, pinsInUse, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
@@ -39,7 +39,7 @@ describe('the pins a board uses', () => {
     session.lightPower = 17
     session.indicators = { ...session.indicators, pin: 25 }
     session.power = { ...session.power, battery: { Divider: { pin: 29, ratio_permille: 2000, enable_low: 24 } } }
-    session.pointers = [{ pointer: newPointer({ Cirque: { sda: 14, scl: 15 } }), found: true }]
+    session.pointers = [{ pointer: newPointer(i2cTrackpadWiring(14, 15)), found: true }]
     const used = pinsInUse(session)
     for (const pin of [2, 3, 4, 5, 10, 11, 16, 17, 25, 29, 24, 14, 15]) expect(used.has(pin), `GP${pin}`).toBe(true)
     expect(used.has(20)).toBe(false)
@@ -47,7 +47,7 @@ describe('the pins a board uses', () => {
 
   it('leave out the pins of the part being chosen for, and only those', async () => {
     const session = await macropad()
-    session.pointers = [{ pointer: newPointer({ Cirque: { sda: 14, scl: 15 } }), found: true }]
+    session.pointers = [{ pointer: newPointer(i2cTrackpadWiring(14, 15)), found: true }]
     // Looking for a missing key: the keys' own pins may be probed, a trackpad's never.
     const used = pinsInUse(session, [2, 3, 4, 5])
     expect([2, 3, 4, 5].some((pin) => used.has(pin))).toBe(false)

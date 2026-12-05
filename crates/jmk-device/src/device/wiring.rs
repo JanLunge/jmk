@@ -277,7 +277,8 @@ fn pointer_pins(pointers: &[Pointer]) -> impl Iterator<Item = Pin> + Clone + '_ 
     pointers.iter().enumerate().flat_map(move |(index, pointer)| {
         let bus = pointer.wiring.i2c();
         let shared = bus.is_some() && pointers[..index].iter().any(|before| before.wiring.i2c() == bus);
-        let pins = if shared { Vec::new() } else { pointer.wiring.pins() };
+        // A device on a bus listed before brings only its ready pin.
+        let pins = if shared { pointer.wiring.ready.into_iter().collect() } else { pointer.wiring.pins() };
         pins.into_iter()
     })
 }

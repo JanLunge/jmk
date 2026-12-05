@@ -10,6 +10,8 @@ use jmk_core::{
 };
 use jmk_proto::{
     Battery,
+    Bus,
+    Chip,
     ColorOrder,
     Contact,
     DiodeDirection,
@@ -18,6 +20,7 @@ use jmk_proto::{
     Error,
     Event,
     HardwareConfig,
+    I2cPins,
     Indicator,
     Indicators,
     KeyGeometry,
@@ -36,8 +39,8 @@ use jmk_proto::{
     Request,
     Response,
     ScanConfig,
-    SensorWiring,
     Shows,
+    SpiPins,
     SplitConfig,
     SplitStatus,
     SplitSync,
@@ -2011,11 +2014,12 @@ fn an_answer_that_never_comes_ends_in_an_error() {
 
 /// A trackball on four free pins, pointing at 800 CPI.
 fn ball(scroll: bool) -> Pointer {
-    Pointer {
-        scroll,
-        scroll_counts: 10,
-        ..Pointer::new(PointerWiring::Pmw33xx(SensorWiring { sck: 20, mosi: 21, miso: 22, cs: 23 }))
-    }
+    Pointer { scroll, scroll_counts: 10, ..Pointer::new(spi(Chip::Pmw33xx, 20)) }
+}
+
+/// A chip on SPI, its four pins from `first` up.
+fn spi(chip: Chip, first: u8) -> PointerWiring {
+    PointerWiring::new(chip, Bus::Spi(SpiPins { sck: first, mosi: first + 1, miso: first + 2, cs: first + 3 }))
 }
 
 /// The request that gives a board these pointers.
@@ -2124,8 +2128,10 @@ fn the_sensor_is_turned_and_its_pins_are_its_own() {
     rig.run(5);
     assert_eq!(mouse_total(&mut rig), (7, -4, 0, 0));
     // A pin the keys use cannot be the sensor's, nor the other way round.
-    let clash =
-        Pointer { wiring: PointerWiring::Pmw33xx(SensorWiring { sck: 2, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
+    let clash = Pointer {
+        wiring: PointerWiring::new(Chip::Pmw33xx, Bus::Spi(SpiPins { sck: 2, mosi: 21, miso: 22, cs: 23 })),
+        ..ball(false)
+    };
     rig.refused(pointers(&[clash]), Error::DuplicatePin(2));
     rig.refused(Request::SetHardware(direct(&[2, 3, 20])), Error::DuplicatePin(20));
     // Nonsense settings are refused.
@@ -2156,7 +2162,12 @@ fn an_older_app_still_reads_and_sets_the_first_trackball() {
 
 /// A Cirque trackpad on pins 14 and 15, turning the wheel or not.
 fn pad(scroll: bool) -> Pointer {
-    Pointer { scroll, scroll_counts: 10, ..Pointer::new(PointerWiring::Cirque { sda: 14, scl: 15 }) }
+    Pointer { scroll, scroll_counts: 10, ..Pointer::new(i2c(14, 15)) }
+}
+
+/// A Cirque on I2C.
+fn i2c(sda: u8, scl: u8) -> PointerWiring {
+    PointerWiring::new(Chip::Cirque, Bus::I2c(I2cPins { sda, scl }))
 }
 
 #[test]
@@ -2264,16 +2275,37 @@ fn a_trackpads_pins_are_its_own() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     // Two Cirques on one bus would answer at the same address.
-    rig.refused(Request::SetPointers([pad(false), pad(true)].into_iter().collect()), Error::DuplicatePin(14));
-    rig.ok(Request::SetPointers([pad(false)].into_iter().collect()));
+    rig.refused(pointers(&[pad(false), pad(true)]), Error::DuplicatePin(14));
+    rig.ok(pointers(&[pad(false)]));
     // Two buses that share only one line are wired wrong.
-    let other = Pointer::new(PointerWiring::Cirque { sda: 14, scl: 17 });
-    rig.refused(Request::SetPointers([pad(false), other].into_iter().collect()), Error::DuplicatePin(14));
+    let other = Pointer::new(i2c(14, 17));
+    rig.refused(pointers(&[pad(false), other]), Error::DuplicatePin(14));
     // The keys cannot take a trackpad's pins, nor the other way round.
     rig.refused(Request::SetHardware(direct(&[2, 3, 15])), Error::DuplicatePin(15));
-    let clash = Pointer::new(PointerWiring::Cirque { sda: 2, scl: 15 });
-    rig.refused(Request::SetPointers([clash].into_iter().collect()), Error::DuplicatePin(2));
+    let clash = Pointer::new(i2c(2, 15));
+    rig.refused(pointers(&[clash]), Error::DuplicatePin(2));
     assert_eq!(pointers_of(&mut rig), [pad(false)]);
+}
+
+#[test]
+fn a_chip_on_a_bus_it_does_not_talk_over_is_refused() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let ball_on_i2c = Pointer::new(PointerWiring::new(Chip::Pmw33xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
+    rig.refused(pointers(&[ball_on_i2c]), Error::OutOfRange);
+    assert_eq!(pointers_of(&mut rig), []);
+}
+
+#[test]
+fn a_ready_pin_counts_as_used() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let with_ready = Pointer::new(PointerWiring { ready: Some(16), ..spi(Chip::Pmw33xx, 20) });
+    rig.ok(pointers(&[pad(false), with_ready]));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 16])), Error::DuplicatePin(16));
+    // It cannot be a pin of another device's bus.
+    let clash = Pointer::new(PointerWiring { ready: Some(14), ..spi(Chip::Pmw33xx, 20) });
+    rig.refused(pointers(&[pad(false), clash]), Error::DuplicatePin(14));
 }
 
 #[test]

@@ -109,6 +109,7 @@ struct Newest {
     light_power: Option<Pin>,
     indicator_levels: Vec<u8, MAX_INDICATORS>,
     /// None for a save from before the list, which holds at most a trackball.
+    /// In the shape before protocol 31.
     pointers: Option<Vec<Pointer, MAX_POINTERS>>,
 }
 
@@ -149,7 +150,8 @@ fn newest(mut bytes: &[u8], combos: usize, keys: usize) -> Option<Newest> {
         found.indicator_levels = take(&mut bytes)?;
     }
     if !bytes.is_empty() {
-        found.pointers = Some(take(&mut bytes)?);
+        let old: Vec<super::jmk2::OldPointer, MAX_POINTERS> = take(&mut bytes)?;
+        found.pointers = Some(old.into_iter().map(Pointer::from).collect());
     }
     let pointers_fit = found.pointers.as_ref().is_none_or(|pointers| pointers_fit(pointers));
     (found.combo_options.len() <= combos
@@ -255,8 +257,14 @@ pub(super) fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     put(buf, &mut used, &config.power)?;
     put(buf, &mut used, &config.light_power)?;
     put(buf, &mut used, &config.indicator_levels)?;
-    put(buf, &mut used, &config.pointers)?;
+    put(buf, &mut used, &old_pointers(config))?;
     Some(used)
+}
+
+#[cfg(test)]
+/// The pointers in the shape JMK1 kept them.
+fn old_pointers(config: &Config) -> Vec<super::jmk2::OldPointer, MAX_POINTERS> {
+    config.pointers.iter().filter_map(super::jmk2::old).collect()
 }
 
 #[cfg(test)]
@@ -271,6 +279,12 @@ mod tests {
     use std::boxed::Box;
 
     use jmk_core::Action;
+    use jmk_proto::{
+        Bus,
+        Chip,
+        I2cPins,
+        PointerWiring,
+    };
 
     use super::*;
     use crate::storage::SLOT_SIZE;
@@ -307,13 +321,13 @@ mod tests {
 
     /// A save as firmware 0.13 wrote it: without the pointing devices.
     fn encode_before_pointers(config: &Config, buf: &mut [u8]) -> Option<usize> {
-        let pointers = postcard::to_slice(&config.pointers, &mut [0u8; 128]).unwrap().len();
+        let pointers = postcard::to_slice(&old_pointers(config), &mut [0u8; 128]).unwrap().len();
         Some(encode(config, buf)? - pointers)
     }
 
     fn ball() -> PointingConfig {
         PointingConfig {
-            sensor: Some(jmk_proto::SensorWiring { sck: 26, mosi: 27, miso: 24, cs: 25 }),
+            sensor: Some(jmk_proto::SpiPins { sck: 26, mosi: 27, miso: 24, cs: 25 }),
             cpi: 1200,
             swap_xy: true,
             invert_x: false,
@@ -327,7 +341,7 @@ mod tests {
     fn pointing_devices_are_kept_and_a_save_from_before_them_has_its_trackball() {
         let mut buf = std::vec![0u8; SLOT_SIZE as usize];
         let mut config = sample();
-        let pad = Pointer::new(jmk_proto::PointerWiring::Cirque { sda: 14, scl: 15 });
+        let pad = Pointer::new(PointerWiring::new(Chip::Cirque, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
         config.pointers = [ball().pointer().unwrap(), pad].into_iter().collect();
         let len = encode(&config, &mut buf).unwrap();
         let mut loaded = Box::new(Config::new());

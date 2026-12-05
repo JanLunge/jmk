@@ -4,12 +4,15 @@
 //! previous configuration intact. Each slot holds a header (magic, sequence
 //! number, length, CRC-32) followed by the postcard-encoded configuration.
 //!
-//! The magic says the format. This firmware writes "JMK2" and reads it and
-//! the first format, "JMK1" (see [`jmk1`]), which it turns into JMK2 with its
-//! next save. Firmware that only knows JMK1 finds no save in a JMK2 slot and
-//! starts from defaults, until something new enough saves again.
+//! The magic says the format. This firmware writes "JMK3" and reads it, "JMK2"
+//! and the first format, "JMK1" (see [`jmk1`]), turning an older save into
+//! JMK3 with its next save. JMK2 is JMK3 with the pointing devices in the
+//! shape before protocol 31 (see [`jmk2`]). Firmware that only knows an
+//! older format finds no save in a newer slot and starts from defaults, until
+//! something new enough saves again.
 
 mod jmk1;
+mod jmk2;
 
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
@@ -46,7 +49,9 @@ pub(crate) const SLOT_SIZE: u32 = 16 * 1024;
 pub const STORAGE_SIZE: u32 = 2 * SLOT_SIZE;
 const HEADER: usize = 16;
 /// The format this firmware writes.
-const MAGIC: u32 = 0x324B_4D4A; // "JMK2"
+const MAGIC: u32 = 0x334B_4D4A; // "JMK3"
+/// The format before, still read: its pointers are in the shape of [`jmk2`].
+const MAGIC_JMK2: u32 = 0x324B_4D4A; // "JMK2"
 /// The first format, still read.
 const MAGIC_JMK1: u32 = 0x314B_4D4A; // "JMK1"
 
@@ -87,7 +92,12 @@ impl<F: NorFlash> Storage<F> {
         let word = |i: usize| u32::from_le_bytes(bytes(&self.buf[..], i));
         let (magic, len) = (word(0), word(8) as usize);
         let payload = &self.buf[HEADER..HEADER + len];
-        let loaded = if magic == MAGIC { decode(payload, config) } else { jmk1::decode(payload, config) }.is_some();
+        let loaded = match magic {
+            MAGIC => decode(payload, config, false),
+            MAGIC_JMK2 => decode(payload, config, true),
+            _ => jmk1::decode(payload, config),
+        }
+        .is_some();
         if !loaded {
             // A save from an incompatible version may have been half applied.
             config.reset();
@@ -131,7 +141,7 @@ impl<F: NorFlash> Storage<F> {
         self.flash.read(start, &mut self.buf[..HEADER]).ok()?;
         let word = |i: usize| u32::from_le_bytes(bytes(&self.buf[..], i));
         let (magic, seq, len, crc) = (word(0), word(4), word(8) as usize, word(12));
-        if !matches!(magic, MAGIC | MAGIC_JMK1) || len > self.buf.len() - HEADER {
+        if !matches!(magic, MAGIC | MAGIC_JMK2 | MAGIC_JMK1) || len > self.buf.len() - HEADER {
             return None;
         }
         self.flash.read(start + HEADER as u32, &mut self.buf[HEADER..HEADER + len]).ok()?;
@@ -139,7 +149,7 @@ impl<F: NorFlash> Storage<F> {
     }
 }
 
-/// The settings in the order a JMK2 save holds them. A setting added later
+/// The settings in the order a JMK3 save holds them, as JMK2 did. A setting added later
 /// goes at the end, and [`decode`] gives it its default when a save ends
 /// before it, as JMK1 did.
 fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
@@ -181,9 +191,10 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     Some(used)
 }
 
-/// Read a JMK2 save into `config`. Only what the firmware would accept over
-/// USB counts as a save it wrote.
-fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
+/// Read a JMK3 save into `config`, or with `jmk2` a JMK2 save, whose
+/// pointers are in the shape before. Only what the firmware would accept
+/// over USB counts as a save it wrote.
+fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     let hardware: HardwareConfig = take(&mut bytes)?;
     let layer_count: u8 = take(&mut bytes)?;
     if layer_count == 0 || layer_count as usize > config.actions.len() {
@@ -216,7 +227,12 @@ fn decode(mut bytes: &[u8], config: &mut Config) -> Option<()> {
     let indicators: Indicators = take(&mut bytes)?;
     let indicator_levels: Vec<u8, MAX_INDICATORS> = take(&mut bytes)?;
     let power: PowerConfig = take(&mut bytes)?;
-    let pointers: Vec<Pointer, MAX_POINTERS> = take(&mut bytes)?;
+    let pointers: Vec<Pointer, MAX_POINTERS> = if jmk2 {
+        let old: Vec<jmk2::OldPointer, MAX_POINTERS> = take(&mut bytes)?;
+        old.into_iter().map(Pointer::from).collect()
+    } else {
+        take(&mut bytes)?
+    };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
@@ -256,9 +272,12 @@ pub(super) fn scan_fits(scan: &ScanConfig) -> bool {
     ascending && fits && scan.settle_us <= ScanConfig::MAX_SETTLE_US
 }
 
-/// Whether the firmware would accept these pointing devices' settings over USB.
+/// Whether the firmware would accept these pointing devices' settings over USB:
+/// each chip on a bus it talks over, and settings in range.
 pub(crate) fn pointers_fit(pointers: &[Pointer]) -> bool {
-    pointers.iter().all(|pointer| (50..=16_000).contains(&pointer.cpi) && pointer.scroll_counts > 0)
+    pointers
+        .iter()
+        .all(|pointer| pointer.wiring.fits() && (50..=16_000).contains(&pointer.cpi) && pointer.scroll_counts > 0)
 }
 
 /// Whether the firmware would accept this wait before sleeping over USB.
@@ -297,8 +316,11 @@ mod tests {
     };
     use jmk_core::Action;
     use jmk_proto::{
+        Bus,
+        Chip,
+        I2cPins,
         PointerWiring,
-        SensorWiring,
+        SpiPins,
     };
 
     use super::*;
@@ -313,10 +335,31 @@ mod tests {
         config.light_power = Some(21);
         config.indicator_levels = [40, 255].into_iter().collect();
         config.power = PowerConfig { battery: jmk_proto::Battery::Vddh, sleep_after_min: 15 };
-        let ball = Pointer::new(PointerWiring::Pmw33xx(SensorWiring { sck: 26, mosi: 27, miso: 24, cs: 25 }));
-        let pad = Pointer { scroll: true, ..Pointer::new(PointerWiring::Cirque { sda: 14, scl: 15 }) };
+        let ball =
+            Pointer::new(PointerWiring::new(Chip::Pmw33xx, Bus::Spi(SpiPins { sck: 26, mosi: 27, miso: 24, cs: 25 })));
+        let pad = Pointer {
+            scroll: true,
+            ..Pointer::new(PointerWiring::new(Chip::Cirque, Bus::I2c(I2cPins { sda: 14, scl: 15 })))
+        };
         config.pointers = [ball, pad].into_iter().collect();
         config
+    }
+
+    /// A trackball with its ready pin: only the current format can hold that.
+    fn ball_with_ready() -> Pointer {
+        let bus = Bus::Spi(SpiPins { sck: 2, mosi: 3, miso: 4, cs: 5 });
+        Pointer::new(PointerWiring { ready: Some(6), ..PointerWiring::new(Chip::Pmw33xx, bus) })
+    }
+
+    /// The payload of a JMK2 save, as firmware for protocol 27 to 30 wrote
+    /// it: the pointers last, in the shape before.
+    fn encode_jmk2(config: &mut Config, buf: &mut [u8]) -> usize {
+        let pointers = core::mem::take(&mut config.pointers);
+        // Without pointers the list is one byte, its length 0.
+        let len = encode(config, buf).unwrap() - 1;
+        config.pointers = pointers;
+        let old: Vec<jmk2::OldPointer, MAX_POINTERS> = config.pointers.iter().filter_map(jmk2::old).collect();
+        len + postcard::to_slice(&old, &mut buf[len..]).unwrap().len()
     }
 
     /// The parts of two configurations a save keeps.
@@ -333,15 +376,38 @@ mod tests {
     }
 
     #[test]
-    fn a_jmk2_save_reads_back_whole() {
+    fn a_jmk3_save_reads_back_whole() {
         let mut buf = vec![0u8; SLOT_SIZE as usize];
-        let config = sample();
+        let mut config = sample();
+        config.pointers.push(ball_with_ready()).unwrap();
         let len = encode(&config, &mut buf).unwrap();
         let mut loaded = Box::new(Config::new());
-        assert!(decode(&buf[..len], &mut loaded).is_some());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
         same(&loaded, &config);
         // Cut short, or with something the firmware would refuse, it is no save.
-        assert!(decode(&buf[..len - 1], &mut Box::new(Config::new())).is_none());
+        assert!(decode(&buf[..len - 1], &mut Box::new(Config::new()), false).is_none());
+    }
+
+    #[test]
+    fn a_jmk2_save_reads_with_its_pointers_in_the_new_shape() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        let len = encode_jmk2(&mut config, &mut buf);
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, true).is_some());
+        same(&loaded, &config);
+        // Read as the current format it is no save: the pointers do not fit.
+        assert!(decode(&buf[..len], &mut Box::new(Config::new()), false).is_none());
+    }
+
+    #[test]
+    fn a_save_with_a_chip_on_a_bus_it_does_not_talk_over_is_no_save() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        let ball_on_i2c = Pointer::new(PointerWiring::new(Chip::Pmw33xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
+        config.pointers = [ball_on_i2c].into_iter().collect();
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(decode(&buf[..len], &mut Box::new(Config::new()), false).is_none());
     }
 
     /// Flash in memory, erased to 0xFF.
@@ -389,8 +455,14 @@ mod tests {
     fn write_jmk1(storage: &mut Storage<Memory>, config: &Config) {
         let mut payload = vec![0u8; SLOT_SIZE as usize];
         let len = jmk1::encode(config, &mut payload).unwrap();
+        write_slot(storage, MAGIC_JMK1, &payload[..len]);
+    }
+
+    /// Put a save with `magic` into slot 0.
+    fn write_slot(storage: &mut Storage<Memory>, magic: u32, payload: &[u8]) {
+        let len = payload.len();
         let mut slot = std::vec::Vec::new();
-        slot.extend_from_slice(&MAGIC_JMK1.to_le_bytes());
+        slot.extend_from_slice(&magic.to_le_bytes());
         slot.extend_from_slice(&1u32.to_le_bytes());
         slot.extend_from_slice(&(len as u32).to_le_bytes());
         slot.extend_from_slice(&crc32(&payload[..len]).to_le_bytes());
@@ -399,7 +471,25 @@ mod tests {
     }
 
     #[test]
-    fn a_jmk1_save_loads_and_the_next_save_is_jmk2() {
+    fn a_jmk2_save_loads_and_the_next_save_is_jmk3() {
+        let mut storage = storage();
+        let mut config = sample();
+        let mut payload = vec![0u8; SLOT_SIZE as usize];
+        let len = encode_jmk2(&mut config, &mut payload);
+        write_slot(&mut storage, MAGIC_JMK2, &payload[..len]);
+        let mut loaded = Box::new(Config::new());
+        assert!(storage.load(&mut loaded));
+        same(&loaded, &config);
+
+        storage.save(&loaded).unwrap();
+        assert_eq!(&storage.flash.0[SLOT_SIZE as usize..SLOT_SIZE as usize + 4], &MAGIC.to_le_bytes());
+        let mut again = Box::new(Config::new());
+        assert!(storage.load(&mut again));
+        same(&again, &config);
+    }
+
+    #[test]
+    fn a_jmk1_save_loads_and_the_next_save_is_jmk3() {
         let mut storage = storage();
         let config = sample();
         write_jmk1(&mut storage, &config);
