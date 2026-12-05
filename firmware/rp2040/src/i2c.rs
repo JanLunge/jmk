@@ -33,6 +33,7 @@ use embedded_hal_async::i2c::{
     Operation,
 };
 use jmk_embassy::pointers::PointerPort;
+use jmk_embassy::spi::Mode;
 use jmk_proto::{
     Pin,
     SensorWiring,
@@ -44,11 +45,11 @@ use crate::Irqs;
 pub struct Pointers;
 
 impl PointerPort for Pointers {
-    type Sensor = crate::sensor::Bus;
+    type SpiDevice = crate::spi::Bus;
     type I2c = Bus;
 
-    fn open_sensor(&mut self, wiring: SensorWiring) -> crate::sensor::Bus {
-        crate::sensor::Bus::new(wiring)
+    fn open_spi(&mut self, wiring: SensorWiring, mode: Mode) -> crate::spi::Bus {
+        crate::spi::open(wiring, mode)
     }
 
     fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<Bus> {

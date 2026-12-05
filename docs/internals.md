@@ -173,10 +173,12 @@ trackpads with `Request::FindSensors` (the setup does that by itself) and
 shows a card per kind in the Hardware tab; what every kind can be set to is
 one component, `PointerSettings.vue`.
 
-A trackball is a PixArt PMW3360 or PMW3389 on four pins of its own. The
-RP2040 port drives the sensor's SPI by hand
-(`firmware/rp2040/src/sensor.rs`), as the SPI blocks only reach fixed pins;
-the driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
+A trackball is a PixArt PMW3360 or PMW3389 on four pins of its own. Its SPI
+is clocked by hand (`crates/jmk-embassy/src/spi.rs`), as the SPI blocks only
+reach fixed pins; the port only supplies the four pins
+(`firmware/rp2040/src/spi.rs`). The clock's mode is chosen when the device
+is opened (mode 3 for the PMW), so other SPI chips can use the same code.
+The driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
 Embassy port. It wakes the sensor, tells the models apart by their product
 ID, sets the sensitivity and reads a motion burst once a millisecond. A burst
 that moves further than a hand could in the time since the last one is a

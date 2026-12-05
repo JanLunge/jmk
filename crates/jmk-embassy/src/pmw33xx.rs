@@ -1,6 +1,6 @@
 //! The PixArt PMW3360 and PMW3389 motion sensors, as in most trackballs.
 //!
-//! The port supplies the four wires as a [`SensorBus`]; this module does
+//! The port supplies the four wires as an [`Spi`] in [`MODE`]; this module does
 //! the rest: it wakes the sensor, tells the two models apart by what they
 //! report, sets the sensitivity and reads the movement once a millisecond.
 //! A sensor that does not answer is tried again every second. A changed
@@ -22,16 +22,14 @@ use crate::pointers::{
     BusStuck,
     PointingDevice,
 };
+use crate::spi::{
+    Mode,
+    Spi,
+};
 use crate::wiring::Report;
 
-/// The four wires to a sensor.
-pub trait SensorBus {
-    /// Pull chip select low (`true`) or let it go high.
-    fn select(&mut self, on: bool);
-    /// Clock one byte out and one in: SPI mode 3, most significant bit
-    /// first, at most 2 MHz.
-    fn exchange(&mut self, byte: u8) -> u8;
-}
+/// How the sensor's clock runs. It takes at most 2 MHz.
+pub const MODE: Mode = Mode::Three;
 
 const PRODUCT_ID: u8 = 0x00;
 const MOTION: u8 = 0x02;
@@ -52,13 +50,13 @@ pub struct Pmw33xx<B> {
     cpi: u16,
 }
 
-impl<B: SensorBus> Pmw33xx<B> {
+impl<B: Spi> Pmw33xx<B> {
     pub fn new(bus: B, cpi: u16) -> Self {
         Self { bus, cpi }
     }
 }
 
-impl<B: SensorBus> PointingDevice for Pmw33xx<B> {
+impl<B: Spi> PointingDevice for Pmw33xx<B> {
     /// Never ends: the sensor's bus is driven pin by pin and cannot get stuck.
     async fn run(&mut self, report: Report<'_>) -> BusStuck {
         loop {
@@ -73,7 +71,7 @@ impl<B: SensorBus> PointingDevice for Pmw33xx<B> {
 }
 
 /// Wake the sensor and set it up. Returns which one answered.
-async fn start(bus: &mut impl SensorBus, cpi: u16) -> Option<SensorModel> {
+async fn start(bus: &mut impl Spi, cpi: u16) -> Option<SensorModel> {
     // Chip select high, then low, resets the sensor's serial port.
     bus.select(false);
     Timer::after_micros(40).await;
@@ -99,7 +97,7 @@ async fn start(bus: &mut impl SensorBus, cpi: u16) -> Option<SensorModel> {
 
 /// Read the movement once a millisecond and hand it to the main loop.
 /// Returns if the sensor stops answering sensibly.
-async fn follow(bus: &mut impl SensorBus, report: Report<'_>, cpi: u16) {
+async fn follow(bus: &mut impl Spi, report: Report<'_>, cpi: u16) {
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut in_burst = false;
     let mut odd = 0u16;
@@ -146,7 +144,7 @@ async fn follow(bus: &mut impl SensorBus, report: Report<'_>, cpi: u16) {
     }
 }
 
-async fn read(bus: &mut impl SensorBus, register: u8) -> u8 {
+async fn read(bus: &mut impl Spi, register: u8) -> u8 {
     bus.select(true);
     bus.exchange(register & 0x7F);
     Timer::after_micros(160).await;
@@ -157,7 +155,7 @@ async fn read(bus: &mut impl SensorBus, register: u8) -> u8 {
     value
 }
 
-async fn write(bus: &mut impl SensorBus, register: u8, value: u8) {
+async fn write(bus: &mut impl Spi, register: u8, value: u8) {
     bus.select(true);
     bus.exchange(register | 0x80);
     bus.exchange(value);
