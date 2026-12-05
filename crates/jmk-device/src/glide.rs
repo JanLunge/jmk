@@ -1,0 +1,322 @@
+//! Inertia: movement that goes on after a finger lifts off a trackpad, and
+//! slows down until it stops.
+//!
+//! A [`Glide`] belongs to one pointing device. It knows nothing of chips,
+//! buses, or whether the movement points or scrolls: it is told what the
+//! finger did ([`Glide::moved`], [`Glide::lifted`], [`Glide::touched`]) and
+//! asked, on its own clock, for the movement that comes after
+//! ([`Glide::step`]).
+//!
+//! The speed at the lift is taken from the last [`WINDOW_MS`] of movement,
+//! not from the last report alone: a trackpad drops reports during a fast
+//! flick, and one report says little about the speed. The glide then slows
+//! down evenly, as a puck sliding on a table: the speed drops by the same
+//! amount every step (QMK's cursor glide does the same). It keeps the
+//! direction of the flick, so a diagonal one does not end up moving along
+//! one axis only. Whole numbers only: the RP2040 has no floating point unit.
+
+use jmk_core::Millis;
+
+/// Time between two steps of a glide.
+pub const STEP_MS: Millis = 10;
+/// How far back movement counts for the speed at the lift.
+pub const WINDOW_MS: Millis = 50;
+/// Movement remembered for that, at most: more reports than arrive in
+/// [`WINDOW_MS`] from any trackpad we know.
+const SAMPLES: usize = 16;
+/// Speeds and distances are kept in 1/256 counts.
+const UNIT: i64 = 256;
+
+/// How a glide behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlideConfig {
+    /// The speed a finger must have when it lifts for the movement to go on:
+    /// counts per step (`STEP_MS`), from the movement in the last
+    /// `WINDOW_MS`. The glide itself starts at the finger's own speed.
+    pub glide_speed_threshold: u16,
+    /// How quickly a glide slows down: speed lost per step, in 1/256 counts
+    /// per step. Larger stops sooner.
+    pub friction: u16,
+}
+
+impl GlideConfig {
+    /// QMK's defaults for its cursor glide.
+    pub const DEFAULT: GlideConfig = GlideConfig { glide_speed_threshold: 10, friction: 102 };
+}
+
+impl Default for GlideConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Movement as one report brought it.
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    x: i32,
+    y: i32,
+    at: Millis,
+}
+
+/// A glide under way.
+#[derive(Clone, Copy)]
+struct Gliding {
+    /// The speed at the lift, per step, in 1/256 counts: along each axis, and
+    /// its length.
+    vx: i64,
+    vy: i64,
+    v: i64,
+    /// Steps taken, and the movement handed out so far, in whole counts.
+    steps: i64,
+    x: i64,
+    y: i64,
+    /// When the last step was taken.
+    at: Millis,
+}
+
+/// The inertia of one pointing device.
+pub struct Glide {
+    config: GlideConfig,
+    /// The latest movement, oldest first.
+    samples: [Sample; SAMPLES],
+    count: usize,
+    gliding: Option<Gliding>,
+}
+
+impl Glide {
+    pub fn new(config: GlideConfig) -> Self {
+        Self { config, samples: [Sample::default(); SAMPLES], count: 0, gliding: None }
+    }
+
+    /// The finger moved this far. It is on the pad, so a glide stops.
+    pub fn moved(&mut self, x: i32, y: i32, now: Millis) {
+        self.gliding = None;
+        if self.count == SAMPLES {
+            self.samples.copy_within(1.., 0);
+            self.count -= 1;
+        }
+        self.samples[self.count] = Sample { x, y, at: now };
+        self.count += 1;
+    }
+
+    /// The finger is on the pad without moving: a glide stops.
+    pub fn touched(&mut self) {
+        self.gliding = None;
+    }
+
+    /// The finger lifted. If it was moving fast enough, a glide starts.
+    pub fn lifted(&mut self, now: Millis) {
+        let recent = &self.samples[..self.count];
+        self.gliding = speed(recent, now).and_then(|(vx, vy)| {
+            let v = (vx * vx + vy * vy).unsigned_abs().isqrt() as i64;
+            (v >= self.config.glide_speed_threshold as i64 * UNIT).then_some(Gliding {
+                vx,
+                vy,
+                v,
+                steps: 0,
+                x: 0,
+                y: 0,
+                at: now,
+            })
+        });
+        self.count = 0;
+    }
+
+    /// Whether movement is still going on after a lift.
+    pub fn is_gliding(&self) -> bool {
+        self.gliding.is_some()
+    }
+
+    /// The movement of the glide since the last step, once a step is due;
+    /// (0, 0) otherwise, and once it has stopped.
+    pub fn step(&mut self, now: Millis) -> (i32, i32) {
+        let Some(glide) = &mut self.gliding else { return (0, 0) };
+        if now < glide.at + STEP_MS {
+            return (0, 0);
+        }
+        glide.at = now;
+        glide.steps += 1;
+        let friction = self.config.friction.max(1) as i64;
+        // Evenly slowing: distance v·t − f·t²/2, until the speed v − f·t is gone.
+        let t = glide.steps.min(glide.v / friction);
+        let distance = glide.v * t - friction * t * t / 2;
+        // Along the direction of the flick, in whole counts.
+        let x = distance * glide.vx / glide.v / UNIT;
+        let y = distance * glide.vy / glide.v / UNIT;
+        let moved = ((x - glide.x) as i32, (y - glide.y) as i32);
+        (glide.x, glide.y) = (x, y);
+        if glide.steps >= glide.v / friction {
+            self.gliding = None;
+        }
+        moved
+    }
+}
+
+/// The speed of the movement in the last [`WINDOW_MS`] before `now`, per
+/// step, in 1/256 counts; `None` without any.
+fn speed(samples: &[Sample], now: Millis) -> Option<(i64, i64)> {
+    let recent: &[Sample] = match samples.iter().position(|sample| sample.at + WINDOW_MS >= now) {
+        Some(first) => &samples[first..],
+        None => &[],
+    };
+    let (first, last) = (recent.first()?, recent.last()?);
+    let (x, y) = recent.iter().fold((0i64, 0i64), |(x, y), sample| (x + sample.x as i64, y + sample.y as i64));
+    // The first report's movement happened before it arrived, over the time
+    // since the report before it: not known, so the reports' usual interval.
+    let between = recent.len().saturating_sub(1) as Millis;
+    let interval = (last.at - first.at).checked_div(between).unwrap_or(STEP_MS);
+    // A finger that rested before it lifted was slower than its reports say.
+    let span = (last.at - first.at + interval).max(now - first.at).max(1);
+    let per_step = |counts: i64| counts * UNIT * STEP_MS as i64 / span as i64;
+    Some((per_step(x), per_step(y)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A finger that moves `(x, y)` every 10 ms for `reports` reports, from
+    /// time 0, then lifts 10 ms after the last.
+    fn flick(glide: &mut Glide, x: i32, y: i32, reports: u64) -> Millis {
+        for report in 0..reports {
+            glide.moved(x, y, report * 10);
+        }
+        let lift = reports * 10;
+        glide.lifted(lift);
+        lift
+    }
+
+    /// Every step of a glide from `start` until it stops, added up, and how
+    /// many steps moved.
+    fn run(glide: &mut Glide, start: Millis) -> (i64, i64, usize) {
+        let (mut x, mut y, mut steps) = (0i64, 0i64, 0);
+        let mut now = start;
+        while glide.is_gliding() {
+            now += 1;
+            let (dx, dy) = glide.step(now);
+            if (dx, dy) != (0, 0) {
+                steps += 1;
+            }
+            (x, y) = (x + dx as i64, y + dy as i64);
+            assert!(now < start + 100_000, "the glide does not stop");
+        }
+        (x, y, steps)
+    }
+
+    #[test]
+    fn a_slow_movement_does_not_glide() {
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        flick(&mut glide, 5, 0, 5);
+        assert!(!glide.is_gliding());
+    }
+
+    #[test]
+    fn a_flick_glides_on_and_slows_to_a_stop() {
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        let lift = flick(&mut glide, 20, 0, 5);
+        assert!(glide.is_gliding());
+        let mut steps = std::vec::Vec::new();
+        let mut now = lift;
+        while glide.is_gliding() {
+            now += STEP_MS;
+            steps.push(glide.step(now).0);
+        }
+        // It starts near the flick's speed, never speeds up, and slows down.
+        assert!((15..=20).contains(&steps[0]), "first step {}", steps[0]);
+        assert!(steps.windows(2).all(|pair| pair[1] <= pair[0] + 1), "{steps:?}");
+        assert!(steps.iter().all(|step| *step >= 0));
+        // About v²/2f counts in all: 20 counts a step at friction 102/256.
+        let total: i32 = steps.iter().sum();
+        assert!((400..=520).contains(&total), "glided {total}");
+    }
+
+    #[test]
+    fn a_diagonal_flick_keeps_its_direction_to_the_end() {
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        let lift = flick(&mut glide, 30, -10, 5);
+        let (x, y, _) = run(&mut glide, lift);
+        assert!(x > 0 && y < 0);
+        // Three to one, as the flick.
+        assert!((x + 3 * y).abs() <= 3, "{x}, {y}");
+    }
+
+    #[test]
+    fn steps_come_every_step_ms_only() {
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        let lift = flick(&mut glide, 20, 0, 5);
+        assert_eq!(glide.step(lift + 1), (0, 0));
+        assert_eq!(glide.step(lift + STEP_MS - 1), (0, 0));
+        assert_ne!(glide.step(lift + STEP_MS), (0, 0));
+        assert_eq!(glide.step(lift + STEP_MS + 1), (0, 0));
+    }
+
+    #[test]
+    fn touching_or_moving_again_stops_the_glide() {
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        let lift = flick(&mut glide, 20, 0, 5);
+        glide.step(lift + STEP_MS);
+        glide.touched();
+        assert!(!glide.is_gliding());
+        assert_eq!(glide.step(lift + 2 * STEP_MS), (0, 0));
+
+        let lift = flick(&mut glide, 20, 0, 5);
+        glide.moved(1, 0, lift + 5);
+        assert!(!glide.is_gliding());
+    }
+
+    #[test]
+    fn only_the_movement_just_before_the_lift_counts() {
+        // Fast long ago, then the finger rests before it lifts.
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        flick(&mut glide, 40, 0, 3);
+        glide.moved(40, 0, 0);
+        glide.lifted(WINDOW_MS + 200);
+        assert!(!glide.is_gliding());
+    }
+
+    #[test]
+    fn a_finger_that_rests_before_it_lifts_does_not_glide() {
+        // A flick, then the finger stays put for 50 ms before it lifts.
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        for report in 0..5 {
+            glide.moved(20, 0, report * 10);
+        }
+        glide.lifted(90);
+        assert!(!glide.is_gliding());
+    }
+
+    #[test]
+    fn a_dropped_report_does_not_change_the_speed() {
+        // The same flick: every report, and with every other report lost,
+        // its movement arriving with the next.
+        let mut even = Glide::new(GlideConfig::DEFAULT);
+        let lift = flick(&mut even, 20, 0, 6);
+        let mut gappy = Glide::new(GlideConfig::DEFAULT);
+        for report in [1u64, 3, 5] {
+            gappy.moved(40, 0, report * 10);
+        }
+        gappy.lifted(lift);
+        let (a, _, _) = run(&mut even, lift);
+        let (b, _, _) = run(&mut gappy, lift);
+        assert!((a - b).abs() <= a / 10, "{a} against {b}");
+    }
+
+    #[test]
+    fn more_friction_stops_sooner() {
+        let mut light = Glide::new(GlideConfig::DEFAULT);
+        let mut heavy = Glide::new(GlideConfig { friction: 400, ..GlideConfig::DEFAULT });
+        let lift = flick(&mut light, 20, 0, 5);
+        flick(&mut heavy, 20, 0, 5);
+        let (far, _, long) = run(&mut light, lift);
+        let (near, _, short) = run(&mut heavy, lift);
+        assert!(near < far && short < long);
+    }
+
+    #[test]
+    fn a_lift_without_movement_does_nothing() {
+        let mut glide = Glide::new(GlideConfig::DEFAULT);
+        glide.lifted(100);
+        assert!(!glide.is_gliding());
+        assert_eq!(glide.step(200), (0, 0));
+    }
+}
