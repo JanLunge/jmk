@@ -21,6 +21,7 @@ mod probe;
 mod scan;
 mod storage;
 mod sync;
+pub mod tap;
 
 pub use config::Config;
 pub use device::{

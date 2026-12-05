@@ -1,7 +1,9 @@
 //! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules) on
-//! I2C, in relative mode. The chip does tap-to-click itself and reports
-//! movement and buttons; this module reads them and hands them to its
-//! [`Report`] like a trackball's movement.
+//! I2C, in absolute mode. The chip reports where the finger is and how
+//! firmly it touches, and when it lifts; this module turns positions into
+//! movement for its [`Report`], like a trackball's, and taps into clicks
+//! ([`jmk_device::tap`]). Knowing when a finger lifts is what inertia
+//! needs; relative mode, where the chip taps by itself, does not say.
 //!
 //! The port supplies the bus as any `embedded-hal-async` I2C, on the pins the
 //! configuration names; other devices may share it. See [`crate::pointers`].
@@ -21,6 +23,7 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
+use jmk_device::tap::Tap;
 
 use crate::pointers::{
     BusStuck,
@@ -42,6 +45,8 @@ const SYS_CONFIG_1: u8 = 0x03;
 const FEED_CONFIG_1: u8 = 0x04;
 const FEED_CONFIG_2: u8 = 0x05;
 const CAL_CONFIG_1: u8 = 0x07;
+/// How many "no finger" packets the chip sends after a lift.
+const Z_IDLE: u8 = 0x0A;
 const PACKET_BYTE_0: u8 = 0x12;
 /// Extended registers are reached through these: a value, the 16-bit
 /// address, and a control register that starts the access and reads 0 once
@@ -67,8 +72,17 @@ const CALIBRATE: u8 = 0x01;
 
 /// `STATUS_1`: a new packet is waiting.
 const DATA_READY: u8 = 0x04;
-/// `FEED_CONFIG_1`: send packets, in relative mode (bit 1 clear).
+/// `FEED_CONFIG_1`: send packets, of where the finger is (absolute mode).
 const FEED_ENABLE: u8 = 0x01;
+const ABSOLUTE: u8 = 0x02;
+const FEED: u8 = FEED_ENABLE | ABSOLUTE;
+/// "No finger" packets after a lift: a few, so one lost on the bus does not
+/// hide the lift (the chip's default, 30, keeps it busy for nothing). As QMK.
+const LIFT_PACKETS: u8 = 5;
+/// Absolute units per count of movement. A finger crosses about 1800 units
+/// (of 0 to 2047); relative mode gave about 350 counts for the same swipe,
+/// so speeds stay as they were.
+const UNITS_PER_COUNT: i32 = 5;
 
 /// How often the chip is asked for a packet. It makes about one every 10 ms
 /// while a finger moves.
@@ -166,9 +180,10 @@ async fn start<B: I2c>(bus: &mut B) -> Result<(), Problem<B::Error>> {
     // Clear what the chip flagged before we listened.
     write_register(bus, STATUS_1, 0).await?;
     write_register(bus, SYS_CONFIG_1, 0).await?;
-    // Taps on, scrolling gestures and glide extend as the chip has them;
-    // the 3-byte packet without the wheel byte (IntelliMouse off).
+    // The chip's own taps, scrolling and glide extend: relative mode only,
+    // left at the chip's defaults.
     write_register(bus, FEED_CONFIG_2, 0).await?;
+    write_register(bus, Z_IDLE, LIFT_PACKETS).await?;
     // The feed must be off while extended registers are used. It may still
     // be on from before: the chip keeps power across a restart of the
     // driver or the firmware.
@@ -182,7 +197,7 @@ async fn start<B: I2c>(bus: &mut B) -> Result<(), Problem<B::Error>> {
     write_register(bus, CAL_CONFIG_1, calibration | CALIBRATE).await?;
     wait_for(bus, CAL_CONFIG_1, CALIBRATE).await?;
     write_register(bus, STATUS_1, 0).await?;
-    write_register(bus, FEED_CONFIG_1, FEED_ENABLE).await?;
+    write_register(bus, FEED_CONFIG_1, FEED).await?;
     Ok(())
 }
 
@@ -238,8 +253,14 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::
     let mut second = Instant::now();
     // The last packet, or the last look at the settings while none came.
     let mut heard = Instant::now();
+    // Where the finger was, while it is on the pad, and movement too small
+    // for a whole count yet.
+    let mut finger: Option<(i32, i32)> = None;
+    let mut rest = (0i32, 0i32);
+    let mut tap = Tap::new();
     loop {
         ticker.next().await;
+        report.set_buttons(tap.buttons(Instant::now().as_millis()));
         if second.elapsed() >= Duration::from_secs(1) {
             if packets > 0 {
                 log::debug!("{packets} packets a second, largest step {largest}");
@@ -250,7 +271,7 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::
         }
         if heard.elapsed() >= CHECK {
             let feed = read_register(bus, FEED_CONFIG_1).await?;
-            if feed != FEED_ENABLE {
+            if feed != FEED {
                 return Err(Problem::LostSettings(feed));
             }
             heard = Instant::now();
@@ -261,10 +282,31 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::
                 failed = 0;
                 packets += 1;
                 heard = Instant::now();
-                report.set_buttons(packet[0] & BUTTONS);
-                let (x, y) = movement(&packet);
+                let now = heard.as_millis();
+                let Some(at) = position(&packet) else {
+                    // A "no finger" packet: the finger lifted.
+                    if finger.take().is_some() {
+                        tap.lifted(now);
+                    }
+                    rest = (0, 0);
+                    continue;
+                };
+                let Some(was) = finger.replace(at) else {
+                    tap.touching(0, 0, now);
+                    continue;
+                };
+                // Y grows downwards on the pad. Relative mode, which this
+                // driver used before, counted it upwards: kept so, for the
+                // invert settings people already have.
+                let (units_x, units_y) = (at.0 - was.0 + rest.0, was.1 - at.1 + rest.1);
+                let (x, y) = (units_x / UNITS_PER_COUNT, units_y / UNITS_PER_COUNT);
+                rest = (units_x % UNITS_PER_COUNT, units_y % UNITS_PER_COUNT);
                 largest = largest.max(x.abs()).max(y.abs());
-                report.moved(x, y);
+                // Held back while it could be a tap, so a tap does not nudge.
+                let (x, y) = tap.touching(x, y, now);
+                if (x, y) != (0, 0) {
+                    report.moved(x, y);
+                }
             }
             Err(problem) => {
                 failed += 1;
@@ -279,27 +321,22 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::
     }
 }
 
-/// Byte 0 of a relative packet: the buttons in its low three bits (a tap
-/// is the first one), and the sign bits of the movement.
-const BUTTONS: u8 = 0b111;
-const X_SIGN: u8 = 0b1_0000;
-const Y_SIGN: u8 = 0b10_0000;
-
-/// The movement in a relative packet. As in a PS/2 mouse, each axis is 9
-/// bits: the low eight in bytes 1 and 2, the sign in byte 0. Read as one
-/// signed byte alone, a fast swipe of more than 127 counts in one packet
-/// would turn round.
-fn movement(packet: &[u8; 3]) -> (i32, i32) {
-    let axis = |low: u8, sign: u8| low as i32 - if packet[0] & sign != 0 { 256 } else { 0 };
-    (axis(packet[1], X_SIGN), axis(packet[2], Y_SIGN))
+/// Where the finger is in an absolute packet, or `None` in a "no finger"
+/// one, which the chip sends after a lift. X and Y are 12 bits each: the
+/// low eight in bytes 2 and 3, the high four of both in byte 4. (0, 0) is
+/// not a place a finger reaches (about 127 to 1919 across, 63 to 1471 down).
+fn position(packet: &[u8; 6]) -> Option<(i32, i32)> {
+    let x = packet[2] as i32 | (packet[4] as i32 & 0x0F) << 8;
+    let y = packet[3] as i32 | (packet[4] as i32 & 0xF0) << 4;
+    (x != 0 || y != 0).then_some((x, y))
 }
 
 /// The packet waiting, if there is one.
-async fn poll<B: I2c>(bus: &mut B) -> Result<Option<[u8; 3]>, Problem<B::Error>> {
+async fn poll<B: I2c>(bus: &mut B) -> Result<Option<[u8; 6]>, Problem<B::Error>> {
     if read_register(bus, STATUS_1).await? & DATA_READY == 0 {
         return Ok(None);
     }
-    let mut packet = [0u8; 3];
+    let mut packet = [0u8; 6];
     transfer(bus.write_read(ADDRESS, &[READ | PACKET_BYTE_0], &mut packet)).await?;
     write_register(bus, STATUS_1, 0).await?;
     Ok(Some(packet))
@@ -328,14 +365,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn movement_is_nine_bits_with_the_sign_in_the_first_byte() {
-        // Small steps read as before.
-        assert_eq!(movement(&[0, 5, 3]), (5, 3));
-        assert_eq!(movement(&[X_SIGN | Y_SIGN, 0xFB, 0xFF]), (-5, -1));
-        // A fast swipe keeps its direction past 127 counts.
-        assert_eq!(movement(&[0, 200, 0]), (200, 0));
-        assert_eq!(movement(&[X_SIGN, 56, 0]), (-200, 0));
-        // The buttons do not move anything.
-        assert_eq!(movement(&[BUTTONS, 0, 0]), (0, 0));
+    fn a_position_is_twelve_bits_with_the_high_nibbles_shared() {
+        assert_eq!(position(&[0, 0, 0x34, 0x78, 0x56, 20]), Some((0x634, 0x578)));
+        assert_eq!(position(&[0, 0, 127, 63, 0, 9]), Some((127, 63)));
+        // After a lift: no finger, whatever else the packet holds.
+        assert_eq!(position(&[0, 0, 0, 0, 0, 0]), None);
     }
 }
