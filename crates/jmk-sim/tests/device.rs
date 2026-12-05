@@ -2171,6 +2171,94 @@ fn a_trackpad_scrolls_while_the_trackball_beside_it_points() {
     assert_eq!(mouse_total(&mut rig), (5, 0, 2, 0));
 }
 
+/// A finger on the pointing device at `index` moving `(x, y)` every 10 ms
+/// for `reports` reports, then lifting.
+fn flick(rig: &mut Rig, index: usize, (x, y): (i32, i32), reports: usize) {
+    rig.kb.touch_pointer(index, Some(true));
+    for _ in 0..reports {
+        rig.kb.move_pointer(index, x, y);
+        rig.run(10);
+    }
+    rig.kb.touch_pointer(index, Some(false));
+    rig.run(1);
+}
+
+#[test]
+fn a_trackpad_glides_on_after_a_flick_and_stops() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    assert_eq!(mouse_total(&mut rig), (100, 0, 0, 0));
+    // It goes on by itself, the way it went, and slows to a stop.
+    rig.run(1000);
+    let (glided, y, _, _) = mouse_total(&mut rig);
+    assert!((200..=600).contains(&glided), "glided {glided}");
+    assert_eq!(y, 0);
+    rig.run(1000);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn touching_the_trackpad_again_stops_its_glide() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    rig.run(50);
+    mouse_total(&mut rig);
+    rig.kb.touch_pointer(0, Some(true));
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_slow_movement_or_a_device_that_cannot_tell_a_lift_does_not_glide() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[ball(false), pad(false)]));
+    rig.run(10);
+    // A trackball's driver never says whether a finger is on it.
+    for _ in 0..5 {
+        rig.kb.move_pointer(0, 20, 0);
+        rig.run(10);
+    }
+    flick(&mut rig, 1, (2, 0), 5);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_trackpad_that_scrolls_glides_as_scrolling() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(true)]));
+    rig.run(10);
+    flick(&mut rig, 0, (0, -20), 5);
+    let (_, _, wheel, _) = mouse_total(&mut rig);
+    assert_eq!(wheel, 10);
+    rig.run(1000);
+    let (x, y, glided, _) = mouse_total(&mut rig);
+    assert_eq!((x, y), (0, 0));
+    assert!(glided >= 20, "glided {glided} notches");
+}
+
+#[test]
+fn new_pointers_stop_a_glide() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    rig.ok(pointers(&[pad(false)]));
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
 #[test]
 fn a_trackpads_pins_are_its_own() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));

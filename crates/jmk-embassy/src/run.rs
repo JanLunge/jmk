@@ -125,6 +125,7 @@ pub async fn run<P: Pins, F: NorFlash>(
                     let (x, y) = wiring.take_motion(index);
                     device.add_motion(index, x, y);
                 }
+                device.set_touching(wiring.touching());
                 device.set_sensor_buttons(wiring.buttons());
                 device.set_found(wiring.found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));

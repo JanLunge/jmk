@@ -34,6 +34,10 @@ use wiring::{
 
 use crate::config::Config;
 use crate::cursor::Cursor;
+use crate::glide::{
+    Glide,
+    GlideConfig,
+};
 use crate::lights::{
     IndicatorLooks,
     Lights,
@@ -162,6 +166,14 @@ pub struct Device<'a, P, F> {
     motion: [(i32, i32); MAX_POINTERS],
     /// Which pointing devices answer, by their place in `config.pointers`.
     found: [bool; MAX_POINTERS],
+    /// Whether a finger is on each pointing device, as far as its driver
+    /// says (`None`: it cannot tell, as a trackball's), and as it was on the
+    /// pass before.
+    touching: [Option<bool>; MAX_POINTERS],
+    was_touching: [bool; MAX_POINTERS],
+    /// The inertia of each pointing device. Only one whose driver says when
+    /// a finger lifts glides.
+    glides: [Glide; MAX_POINTERS],
     /// The balls swap roles; see [`PointingKey::SwapRoles`].
     swapped: bool,
     /// Scrolling keeps to one axis; see [`PointingKey::AxisLock`].
@@ -239,6 +251,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer_lost: None,
             motion: [(0, 0); MAX_POINTERS],
             found: [false; MAX_POINTERS],
+            touching: [None; MAX_POINTERS],
+            was_touching: [false; MAX_POINTERS],
+            glides: core::array::from_fn(|_| Glide::new(GlideConfig::DEFAULT)),
             swapped: false,
             axis_lock: true,
             speed: crate::cursor::NORMAL_SPEED,
@@ -325,6 +340,13 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.found = found;
     }
 
+    /// Whether a finger is on each pointing device, by its place in
+    /// [`Device::pointers`]; `None` for one whose driver cannot tell. Give
+    /// it after the movement of the same pass ([`Device::add_motion`]).
+    pub fn set_touching(&mut self, touching: [Option<bool>; MAX_POINTERS]) {
+        self.touching = touching;
+    }
+
     /// Tell the device what its computer is doing, e.g. whether USB is
     /// configured and whether the computer has put it to sleep. Of two
     /// connected halves the one with a computer types for both, also while
@@ -379,10 +401,15 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         } = self;
         // This board's pointing devices, with their axes as the user sees them.
         let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = Vec::new();
-        for (pointer, motion) in config.pointers.iter().zip(core::mem::take(&mut self.motion)) {
+        for (index, (pointer, motion)) in config.pointers.iter().zip(core::mem::take(&mut self.motion)).enumerate() {
             let (x, y) = if pointer.swap_xy { (motion.1, motion.0) } else { motion };
             let x = if pointer.invert_x { -x } else { x };
             let y = if pointer.invert_y { -y } else { y };
+            // Inertia, before the movement goes to the pointer or the wheel,
+            // so a pointer that scrolls glides as scrolling.
+            let (glide_x, glide_y) =
+                glide_on(&mut self.glides[index], &mut self.was_touching[index], self.touching[index], (x, y), now);
+            let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
             if (x, y) != (0, 0) {
                 let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                 let _ = motions.push(Motion {
@@ -514,6 +541,12 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 let keys = engine.mouse_keys();
                 // The trackball keys that act once per press.
                 let pressed = keys.pointing & !*pointing_held;
+                // A glide keeps to the role it started in: a held scroll key
+                // let go, or the roles swapped, stops it.
+                let scroll_key = PointingKey::Scroll.bit();
+                if (keys.pointing ^ *pointing_held) & scroll_key != 0 || pressed & PointingKey::SwapRoles.bit() != 0 {
+                    self.glides.iter_mut().for_each(Glide::touched);
+                }
                 *pointing_held = keys.pointing;
                 let now_pressed = |key: PointingKey| pressed & key.bit() != 0;
                 if now_pressed(PointingKey::SwapRoles) {
@@ -768,6 +801,30 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// Pending reboot request, if any: `Some(true)` for the bootloader.
     pub fn take_reboot(&mut self) -> Option<bool> {
         self.reboot.take()
+    }
+}
+
+/// Tell a pointing device's [`Glide`] what the finger did this pass, and
+/// return the glide's movement, if any. `was` is whether a finger was on
+/// the device the pass before; a device that cannot tell never glides.
+fn glide_on(glide: &mut Glide, was: &mut bool, touching: Option<bool>, moved: (i32, i32), now: Millis) -> (i32, i32) {
+    let Some(touching) = touching else { return (0, 0) };
+    if touching || *was {
+        // A lift is seen after the movement of the same pass.
+        if moved != (0, 0) {
+            glide.moved(moved.0, moved.1, now);
+        } else if touching {
+            glide.touched();
+        }
+    }
+    if *was && !touching {
+        glide.lifted(now);
+    }
+    *was = touching;
+    if touching {
+        (0, 0)
+    } else {
+        glide.step(now)
     }
 }
 

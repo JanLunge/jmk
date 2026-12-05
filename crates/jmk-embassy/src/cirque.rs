@@ -285,12 +285,14 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::
                 let now = heard.as_millis();
                 let Some(at) = position(&packet) else {
                     // A "no finger" packet: the finger lifted.
+                    report.set_touching(false);
                     if finger.take().is_some() {
                         tap.lifted(now);
                     }
                     rest = (0, 0);
                     continue;
                 };
+                report.set_touching(true);
                 let Some(was) = finger.replace(at) else {
                     tap.touching(0, 0, now);
                     continue;
