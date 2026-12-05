@@ -16,6 +16,10 @@
 //! one axis only. Whole numbers only: the RP2040 has no floating point unit.
 
 use jmk_core::Millis;
+use jmk_proto::{
+    Pointer,
+    PointerSetting,
+};
 
 /// Time between two steps of a glide.
 pub const STEP_MS: Millis = 10;
@@ -43,6 +47,21 @@ pub struct GlideConfig {
 impl GlideConfig {
     /// QMK's defaults for its cursor glide.
     pub const DEFAULT: GlideConfig = GlideConfig { glide_speed_threshold: 10, friction: 102 };
+}
+
+impl GlideConfig {
+    /// A pointer's glide settings: those in its list, the defaults for the rest.
+    pub fn of(pointer: &Pointer) -> Self {
+        let mut config = Self::DEFAULT;
+        for setting in &pointer.settings {
+            match *setting {
+                PointerSetting::GlideFriction(friction) => config.friction = friction,
+                PointerSetting::GlideSpeedThreshold(speed) => config.glide_speed_threshold = speed,
+                PointerSetting::TapMs(_) | PointerSetting::TapTravel(_) | PointerSetting::Rotation(_) => {}
+            }
+        }
+        config
+    }
 }
 
 impl Default for GlideConfig {
@@ -334,6 +353,15 @@ mod tests {
         let (far, _, long) = run(&mut light, lift);
         let (near, _, short) = run(&mut heavy, lift);
         assert!(near < far && short < long);
+    }
+
+    #[test]
+    fn a_pointers_glide_settings_come_from_its_list_with_defaults_for_the_rest() {
+        let bus = jmk_proto::Bus::I2c(jmk_proto::I2cPins { sda: 14, scl: 15 });
+        let mut pointer = Pointer::new(jmk_proto::PointerWiring::new(jmk_proto::Chip::Cirque, bus));
+        assert_eq!(GlideConfig::of(&pointer), GlideConfig::DEFAULT);
+        pointer.settings = [PointerSetting::TapMs(100), PointerSetting::GlideFriction(0)].into_iter().collect();
+        assert_eq!(GlideConfig::of(&pointer), GlideConfig { friction: 0, ..GlideConfig::DEFAULT });
     }
 
     #[test]

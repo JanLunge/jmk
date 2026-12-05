@@ -2212,6 +2212,59 @@ fn a_trackpad_glides_on_after_a_flick_and_stops() {
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
 }
 
+/// A trackpad with these settings.
+fn tuned_pad(settings: &[PointerSetting]) -> Pointer {
+    Pointer { settings: settings.iter().copied().collect(), ..pad(false) }
+}
+
+#[test]
+fn without_friction_a_glide_cruises_on_until_a_touch() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[tuned_pad(&[PointerSetting::GlideFriction(0)])]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    mouse_total(&mut rig);
+    // Ten seconds on, still at the flick's speed: 20 counts every 10 ms.
+    rig.run(10_000);
+    assert_eq!(mouse_total(&mut rig), (20_000, 0, 0, 0));
+    rig.kb.touch_pointer(0, Some(true));
+    rig.run(1);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_speed_threshold_no_finger_reaches_turns_gliding_off() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[tuned_pad(&[PointerSetting::GlideSpeedThreshold(u16::MAX)])]));
+    rig.run(10);
+    flick(&mut rig, 0, (200, 0), 5);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn more_friction_glides_less_far() {
+    let glided = |settings: &[PointerSetting]| {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[tuned_pad(settings)]));
+        rig.run(10);
+        flick(&mut rig, 0, (20, 0), 5);
+        mouse_total(&mut rig);
+        rig.run(5000);
+        mouse_total(&mut rig).0
+    };
+    let usual = glided(&[]);
+    let heavy = glided(&[PointerSetting::GlideFriction(408)]);
+    // Four times the friction, about a quarter of the way.
+    assert!(heavy * 3 < usual && heavy * 5 > usual, "{heavy} against {usual}");
+}
+
 #[test]
 fn touching_the_trackpad_again_stops_its_glide() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));

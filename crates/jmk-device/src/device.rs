@@ -215,6 +215,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         let stored_digest = config.shared_digest();
         // A half first listens for the other one; see `Split::leading`.
         let leading = config.hardware.split == SplitConfig::None;
+        let glides = glides_for(&config.pointers);
         Self {
             board,
             pins,
@@ -253,7 +254,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             found: [false; MAX_POINTERS],
             touching: [None; MAX_POINTERS],
             was_touching: [false; MAX_POINTERS],
-            glides: core::array::from_fn(|_| Glide::new(GlideConfig::DEFAULT)),
+            glides,
             swapped: false,
             axis_lock: true,
             speed: crate::cursor::NORMAL_SPEED,
@@ -802,6 +803,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     pub fn take_reboot(&mut self) -> Option<bool> {
         self.reboot.take()
     }
+}
+
+/// A [`Glide`] for each pointing device, with its settings, standing still.
+pub(crate) fn glides_for(pointers: &[Pointer]) -> [Glide; MAX_POINTERS] {
+    core::array::from_fn(|index| match pointers.get(index) {
+        Some(pointer) => Glide::new(GlideConfig::of(pointer)),
+        None => Glide::new(GlideConfig::DEFAULT),
+    })
 }
 
 /// Tell a pointing device's [`Glide`] what the finger did this pass, and

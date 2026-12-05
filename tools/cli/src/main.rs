@@ -58,6 +58,7 @@ use jmk_proto::{
     MatrixConfig,
     Pin,
     Pointer,
+    PointerSetting,
     PointerStatus,
     PointerWiring,
     Request,
@@ -83,6 +84,10 @@ usage: jmk [--device <chip id>] <command>
   add-trackpad <sda> <scl> [scroll]
                                 add a Cirque trackpad; with scroll it turns the wheel
   remove-pointer <number>       take out a trackball or trackpad, by its number in pointers
+  pointer-setting <number> <setting> <value|default>
+                                glide-friction (1/256 counts per 10 ms, 0 cruises),
+                                glide-speed-threshold (counts per 10 ms, 65535 never),
+                                tap-ms (0: no taps), tap-travel (counts)
   save                          write the configuration to flash
   factory-reset                 erase the saved configuration
   reboot                        restart the firmware
@@ -234,6 +239,9 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
                 let role = if pointer.scroll { "scrolls" } else { "points" };
                 let found = if *found { "answers" } else { "does not answer" };
                 println!("{number}: {what}{ready}; {role}, {found}");
+                for setting in &pointer.settings {
+                    println!("     {}", setting_text(setting));
+                }
             }
             Ok(())
         }
@@ -259,6 +267,20 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
                 return Err(format!("there is no pointer {number}; see `jmk pointers`"));
             }
             pointers.remove(number);
+            keyboard.ok(Request::SetPointers(pointers))
+        }
+        ["pointer-setting", number, name, value] => {
+            let number: usize = number.parse().map_err(|_| format!("bad number {number}"))?;
+            let mut keyboard = open()?;
+            let mut pointers = keyboard.pointer_list()?;
+            let pointer =
+                pointers.get_mut(number).ok_or(format!("there is no pointer {number}; see `jmk pointers`"))?;
+            let setting = parse_setting(name, value)?;
+            // One of each: the new value takes the old one's place, or goes.
+            pointer.settings.retain(|old| !old.same_kind(&setting.0));
+            if let Some(setting) = setting.1 {
+                pointer.settings.push(setting).map_err(|_| "the pointer holds no more settings")?;
+            }
             keyboard.ok(Request::SetPointers(pointers))
         }
         ["save"] => open()?.ok(Request::Save),
@@ -291,6 +313,32 @@ fn bus_text(bus: &Bus) -> String {
     match bus {
         Bus::I2c(I2cPins { sda, scl }) => format!("SDA {sda}, SCL {scl}"),
         Bus::Spi(pins) => format!("SCK {}, MOSI {}, MISO {}, CS {}", pins.sck, pins.mosi, pins.miso, pins.cs),
+    }
+}
+
+/// A setting as the command line names it, and its value: `None` for
+/// `default`, which takes it out of the list. The first is the setting
+/// itself, to find one of its kind.
+fn parse_setting(name: &str, value: &str) -> Result<(PointerSetting, Option<PointerSetting>)> {
+    let number = |value: &str| value.parse::<u16>().map_err(|_| format!("bad value {value}"));
+    let make: fn(u16) -> PointerSetting = match name {
+        "glide-friction" => PointerSetting::GlideFriction,
+        "glide-speed-threshold" => PointerSetting::GlideSpeedThreshold,
+        "tap-ms" => PointerSetting::TapMs,
+        "tap-travel" => PointerSetting::TapTravel,
+        _ => return Err(format!("no setting {name}; see the usage")),
+    };
+    let value = if value == "default" { None } else { Some(make(number(value)?)) };
+    Ok((make(0), value))
+}
+
+fn setting_text(setting: &PointerSetting) -> String {
+    match *setting {
+        PointerSetting::GlideFriction(friction) => format!("glide-friction {friction}"),
+        PointerSetting::GlideSpeedThreshold(speed) => format!("glide-speed-threshold {speed}"),
+        PointerSetting::TapMs(ms) => format!("tap-ms {ms}"),
+        PointerSetting::TapTravel(travel) => format!("tap-travel {travel}"),
+        PointerSetting::Rotation(tenths) => format!("rotation {tenths} (tenths of a degree, not used yet)"),
     }
 }
 

@@ -109,8 +109,9 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         }
         self.check_pointers(&pointers)?;
         self.config.pointers = pointers;
-        // Other pointers, other places: nothing glides on into the new list.
-        self.glides.iter_mut().for_each(crate::glide::Glide::touched);
+        // Glides with the new settings, standing still: nothing glides on
+        // into the new list.
+        self.glides = super::glides_for(&self.config.pointers);
         self.was_touching = [false; MAX_POINTERS];
         Ok(Response::Ok)
     }

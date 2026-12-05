@@ -23,7 +23,10 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
-use jmk_device::tap::Tap;
+use jmk_device::tap::{
+    Tap,
+    TapConfig,
+};
 
 use crate::pointers::{
     BusStuck,
@@ -103,11 +106,13 @@ const CHECK: Duration = Duration::from_secs(1);
 /// A Cirque trackpad on its I2C bus, which it may share.
 pub struct Cirque<B> {
     bus: B,
+    /// What counts as a tap, from the pointer's settings.
+    tap: TapConfig,
 }
 
 impl<B: I2c> Cirque<B> {
-    pub fn new(bus: B) -> Self {
-        Self { bus }
+    pub fn new(bus: B, tap: TapConfig) -> Self {
+        Self { bus, tap }
     }
 }
 
@@ -122,7 +127,7 @@ impl<B: I2c> PointingDevice for Cirque<B> {
                 Ok(()) => {
                     log::info!("trackpad found");
                     report.set_found(true);
-                    let Err(problem) = read(report, &mut self.bus).await;
+                    let Err(problem) = read(report, &mut self.bus, self.tap).await;
                     log::warn!("lost the trackpad: {}", Described(&problem));
                     problem
                 }
@@ -243,7 +248,11 @@ async fn wait_for<B: I2c>(bus: &mut B, register: u8, bits: u8) -> Result<(), Pro
 const GIVE_UP: u32 = 10;
 
 /// Hand every packet to `report` until something goes wrong.
-async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::Infallible, Problem<B::Error>> {
+async fn read<B: I2c>(
+    report: Report<'_>,
+    bus: &mut B,
+    tap: TapConfig,
+) -> Result<core::convert::Infallible, Problem<B::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut failed = 0;
     // Packets in the current second, to see how well a finger is seen, and
@@ -257,7 +266,7 @@ async fn read<B: I2c>(report: Report<'_>, bus: &mut B) -> Result<core::convert::
     // for a whole count yet.
     let mut finger: Option<(i32, i32)> = None;
     let mut rest = (0i32, 0i32);
-    let mut tap = Tap::new();
+    let mut tap = Tap::new(tap);
     loop {
         ticker.next().await;
         report.set_buttons(tap.buttons(Instant::now().as_millis()));

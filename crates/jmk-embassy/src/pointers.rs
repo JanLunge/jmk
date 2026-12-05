@@ -26,6 +26,7 @@ use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
 use heapless::Vec;
+use jmk_device::tap::TapConfig;
 use jmk_proto::{
     Bus,
     Chip,
@@ -141,7 +142,9 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Po
             (Chip::Pmw33xx, Bus::Spi(pins)) => {
                 Some(Driver::Pmw33xx(Pmw33xx::new(port.open_spi(pins, pmw33xx::MODE), pointer.cpi)))
             }
-            (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => Some(Driver::Cirque(Cirque::new(shared(sda, scl)?))),
+            (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => {
+                Some(Driver::Cirque(Cirque::new(shared(sda, scl)?, TapConfig::of(pointer))))
+            }
             (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Cirque, Bus::Spi(_)) => None,
         }
     });
