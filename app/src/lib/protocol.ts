@@ -327,7 +327,7 @@ export interface PointingConfig {
   /** Sensor counts per step of the wheel. */
   scroll_counts: number
 }
-/** The chip of a pointing device: a trackball's sensor, or a trackpad on I2C. */
+/** The chip of a pointing device: a trackball's sensor, or a trackpad (on I2C or SPI, as its module is set). */
 export type Chip = 'Pmw33xx' | 'Cirque'
 /** The wires a pointing device talks over: two I2C pins, which devices at other addresses may share, or four SPI pins of its own. */
 export type Bus = { I2c: I2cPins } | { Spi: SpiPins }

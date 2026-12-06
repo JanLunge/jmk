@@ -63,6 +63,7 @@ use jmk_proto::{
     PointerWiring,
     Request,
     Response,
+    SpiPins,
 };
 
 const USAGE: &str = "\
@@ -82,7 +83,9 @@ usage: jmk [--device <chip id>] <command>
   find-sensors                  I2C devices, such as touchpads, on pins not in use or reserved
   pointers                      trackballs and trackpads, and whether each answers
   add-trackpad <sda> <scl> [scroll]
-                                add a Cirque trackpad; with scroll it turns the wheel
+                                add a Cirque trackpad on I2C; with scroll it turns the wheel
+  add-spi-trackpad <sck> <mosi> <miso> <cs> [scroll]
+                                add a Cirque trackpad set for SPI (pads SCK, SI, SO, SS)
   remove-pointer <number>       take out a trackball or trackpad, by its number in pointers
   pointer-setting <number> <setting> <value|default>
                                 glide-friction (1/256 counts per 10 ms, 0 cruises),
@@ -247,18 +250,12 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             Ok(())
         }
         ["add-trackpad", sda, scl, rest @ ..] => {
-            let scroll = match rest {
-                [] => false,
-                ["scroll"] => true,
-                _ => return Err(USAGE.into()),
-            };
-            let pin = |text: &str| text.parse::<Pin>().map_err(|_| format!("bad pin {text}"));
             let bus = Bus::I2c(I2cPins { sda: pin(sda)?, scl: pin(scl)? });
-            let pad = Pointer { scroll, ..Pointer::new(PointerWiring::new(Chip::Cirque, bus)) };
-            let mut keyboard = open()?;
-            let mut pointers = keyboard.pointer_list()?;
-            pointers.push(pad).map_err(|_| "the keyboard holds no more trackballs and trackpads")?;
-            keyboard.ok(Request::SetPointers(pointers))
+            add_pointer(open()?, PointerWiring::new(Chip::Cirque, bus), scroll_word(rest)?)
+        }
+        ["add-spi-trackpad", sck, mosi, miso, cs, rest @ ..] => {
+            let bus = Bus::Spi(SpiPins { sck: pin(sck)?, mosi: pin(mosi)?, miso: pin(miso)?, cs: pin(cs)? });
+            add_pointer(open()?, PointerWiring::new(Chip::Cirque, bus), scroll_word(rest)?)
         }
         ["remove-pointer", number] => {
             let number: usize = number.parse().map_err(|_| format!("bad number {number}"))?;
@@ -343,6 +340,27 @@ fn setting_text(setting: &PointerSetting) -> String {
         PointerSetting::TapDragMs(ms) => format!("tap-drag-ms {ms}"),
         PointerSetting::Rotation(tenths) => format!("rotation {tenths} (tenths of a degree, not used yet)"),
     }
+}
+
+fn pin(text: &str) -> Result<Pin> {
+    text.parse::<Pin>().map_err(|_| format!("bad pin {text}"))
+}
+
+/// Whether a pointer added from the command line turns the wheel: `scroll` after its pins.
+fn scroll_word(rest: &[&str]) -> Result<bool> {
+    match rest {
+        [] => Ok(false),
+        ["scroll"] => Ok(true),
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// Add a pointer with the usual settings at the end of the keyboard's list.
+fn add_pointer(mut keyboard: Keyboard, wiring: PointerWiring, scroll: bool) -> Result<()> {
+    let mut pointers = keyboard.pointer_list()?;
+    let pointer = Pointer { scroll, ..Pointer::new(wiring) };
+    pointers.push(pointer).map_err(|_| "the keyboard holds no more trackballs and trackpads")?;
+    keyboard.ok(Request::SetPointers(pointers))
 }
 
 fn unexpected<T>() -> Result<T> {

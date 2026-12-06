@@ -1,17 +1,20 @@
-//! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules) on
-//! I2C, in absolute mode. The chip reports where the finger is and how
+//! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules), in
+//! absolute mode. The chip reports where the finger is and how
 //! firmly it touches, and when it lifts; this module turns positions into
 //! movement for its [`Report`], like a trackball's, and taps into clicks
 //! ([`jmk_device::tap`]). Knowing when a finger lifts is what inertia
 //! needs; relative mode, where the chip taps by itself, does not say.
 //!
-//! The port supplies the bus as any `embedded-hal-async` I2C, on the pins the
-//! configuration names; other devices may share it. See [`crate::pointers`].
+//! The module talks I2C or SPI, as its R1 resistor sets it; the chip and its
+//! registers are the same either way. The driver reaches them through
+//! [`Registers`]: [`OnI2c`] for any `embedded-hal-async` I2C, which other
+//! devices may share, or [`OnSpi`] for four pins of its own. See
+//! [`crate::pointers`].
 //!
 //! Registers and values as in Cirque's application notes and QMK's
-//! `cirque_pinnacle` driver. Each register access is one I2C transfer: a
-//! command byte (0xA0 | register to read, 0x80 | register to write), then
-//! the data.
+//! `cirque_pinnacle` driver. Each register access starts with a command byte
+//! (0xA0 | register to read, 0x80 | register to write): over I2C one transfer
+//! with the data, over SPI the data after it, a read after two filler bytes.
 
 use core::future::Future;
 
@@ -31,6 +34,10 @@ use jmk_device::tap::{
 use crate::pointers::{
     BusStuck,
     PointingDevice,
+};
+use crate::spi::{
+    Mode,
+    Spi,
 };
 use crate::wiring::Report;
 
@@ -103,20 +110,82 @@ const TRANSFER: Duration = Duration::from_millis(20);
 /// a static spark) comes back with its feed off and stays quiet for good.
 const CHECK: Duration = Duration::from_secs(1);
 
-/// A Cirque trackpad on its I2C bus, which it may share.
-pub struct Cirque<B> {
-    bus: B,
+/// How the driver reaches the chip's registers: the bus the module is set for.
+// Only one thread runs the keyboard; see [`PointingDevice`].
+#[allow(async_fn_in_trait)]
+pub trait Registers {
+    type Error: core::fmt::Debug;
+    /// Read `into.len()` registers, from `register` on.
+    async fn read(&mut self, register: u8, into: &mut [u8]) -> Result<(), Problem<Self::Error>>;
+    async fn write(&mut self, register: u8, value: u8) -> Result<(), Problem<Self::Error>>;
+}
+
+/// The chip on I2C at its address, on a bus it may share. Each access is
+/// one transfer, given up after [`TRANSFER`].
+pub struct OnI2c<B>(pub B);
+
+impl<B: I2c> Registers for OnI2c<B> {
+    type Error = B::Error;
+
+    async fn read(&mut self, register: u8, into: &mut [u8]) -> Result<(), Problem<B::Error>> {
+        transfer(self.0.write_read(ADDRESS, &[READ | register], into)).await
+    }
+
+    async fn write(&mut self, register: u8, value: u8) -> Result<(), Problem<B::Error>> {
+        transfer(self.0.write(ADDRESS, &[WRITE | register, value])).await
+    }
+}
+
+/// How the chip's clock runs over SPI.
+pub const SPI_MODE: Mode = Mode::One;
+
+/// What is sent while the chip answers a read: two before its first byte,
+/// then one for each. 0xFC reads on through the registers.
+const FILLER: u8 = 0xFC;
+
+/// The chip on SPI, on four pins of its own. Clocked by hand, an access
+/// cannot fail or hang; a missing chip reads as all ones, which is no
+/// Pinnacle's ID.
+pub struct OnSpi<S>(pub S);
+
+impl<S: Spi> Registers for OnSpi<S> {
+    type Error = core::convert::Infallible;
+
+    async fn read(&mut self, register: u8, into: &mut [u8]) -> Result<(), Problem<Self::Error>> {
+        self.0.select(true);
+        self.0.exchange(READ | register);
+        self.0.exchange(FILLER);
+        self.0.exchange(FILLER);
+        for byte in into.iter_mut() {
+            *byte = self.0.exchange(FILLER);
+        }
+        self.0.select(false);
+        Ok(())
+    }
+
+    async fn write(&mut self, register: u8, value: u8) -> Result<(), Problem<Self::Error>> {
+        self.0.select(true);
+        self.0.exchange(WRITE | register);
+        self.0.exchange(value);
+        self.0.select(false);
+        Ok(())
+    }
+}
+
+/// A Cirque trackpad, on I2C or SPI.
+pub struct Cirque<R> {
+    bus: R,
     /// What counts as a tap, from the pointer's settings.
     tap: TapConfig,
 }
 
-impl<B: I2c> Cirque<B> {
-    pub fn new(bus: B, tap: TapConfig) -> Self {
+impl<R: Registers> Cirque<R> {
+    pub fn new(bus: R, tap: TapConfig) -> Self {
         Self { bus, tap }
     }
 }
 
-impl<B: I2c> PointingDevice for Cirque<B> {
+impl<R: Registers> PointingDevice for Cirque<R> {
     /// A chip that does not answer is tried again every second. Ends only
     /// when a transfer does not end: retrying on that bus would not help.
     async fn run(&mut self, report: Report<'_>) -> BusStuck {
@@ -147,7 +216,8 @@ impl<B: I2c> PointingDevice for Cirque<B> {
     }
 }
 
-enum Problem<E> {
+/// What went wrong talking to the chip.
+pub enum Problem<E> {
     Bus(E),
     /// A transfer on the bus did not end within [`TRANSFER`].
     Timeout,
@@ -167,17 +237,17 @@ struct Described<'a, E>(&'a Problem<E>);
 impl<E: core::fmt::Debug> core::fmt::Display for Described<'_, E> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self.0 {
-            Problem::Bus(error) => write!(f, "no answer at 0x{ADDRESS:02x}: {error:?}"),
+            Problem::Bus(error) => write!(f, "no answer: {error:?}"),
             Problem::Timeout => write!(f, "a transfer on the bus did not end"),
-            Problem::NotPinnacle(id) => write!(f, "0x{ADDRESS:02x} answers with ID 0x{id:02x}, not a Pinnacle"),
+            Problem::NotPinnacle(id) => write!(f, "it reads ID 0x{id:02x}, not a Pinnacle's"),
             Problem::Stuck(register) => write!(f, "register 0x{register:02x} did not clear in time"),
             Problem::LostSettings(feed) => write!(f, "it lost its settings (feed 0x{feed:02x}), so it restarted"),
         }
     }
 }
 
-/// Check the chip is there and switch it to relative packets.
-async fn start<B: I2c>(bus: &mut B) -> Result<(), Problem<B::Error>> {
+/// Check the chip is there and switch it to absolute packets.
+async fn start<R: Registers>(bus: &mut R) -> Result<(), Problem<R::Error>> {
     let id = read_register(bus, FIRMWARE_ID).await?;
     if id != PINNACLE {
         return Err(Problem::NotPinnacle(id));
@@ -207,7 +277,7 @@ async fn start<B: I2c>(bus: &mut B) -> Result<(), Problem<B::Error>> {
 }
 
 /// Read an extended register.
-async fn era_read<B: I2c>(bus: &mut B, address: u16) -> Result<u8, Problem<B::Error>> {
+async fn era_read<R: Registers>(bus: &mut R, address: u16) -> Result<u8, Problem<R::Error>> {
     let [high, low] = address.to_be_bytes();
     write_register(bus, ERA_ADDRESS_HIGH, high).await?;
     write_register(bus, ERA_ADDRESS_LOW, low).await?;
@@ -219,7 +289,7 @@ async fn era_read<B: I2c>(bus: &mut B, address: u16) -> Result<u8, Problem<B::Er
 }
 
 /// Write an extended register.
-async fn era_write<B: I2c>(bus: &mut B, address: u16, value: u8) -> Result<(), Problem<B::Error>> {
+async fn era_write<R: Registers>(bus: &mut R, address: u16, value: u8) -> Result<(), Problem<R::Error>> {
     let [high, low] = address.to_be_bytes();
     write_register(bus, ERA_VALUE, value).await?;
     write_register(bus, ERA_ADDRESS_HIGH, high).await?;
@@ -232,7 +302,7 @@ async fn era_write<B: I2c>(bus: &mut B, address: u16, value: u8) -> Result<(), P
 /// Wait until the `bits` of `register` read 0. After `SLOW_STEP` the step
 /// counts as failed: going on would read or keep a value the chip has not
 /// finished with.
-async fn wait_for<B: I2c>(bus: &mut B, register: u8, bits: u8) -> Result<(), Problem<B::Error>> {
+async fn wait_for<R: Registers>(bus: &mut R, register: u8, bits: u8) -> Result<(), Problem<R::Error>> {
     let deadline = embassy_time::Instant::now() + SLOW_STEP;
     while read_register(bus, register).await? & bits != 0 {
         if embassy_time::Instant::now() >= deadline {
@@ -248,11 +318,11 @@ async fn wait_for<B: I2c>(bus: &mut B, register: u8, bits: u8) -> Result<(), Pro
 const GIVE_UP: u32 = 10;
 
 /// Hand every packet to `report` until something goes wrong.
-async fn read<B: I2c>(
+async fn read<R: Registers>(
     report: Report<'_>,
-    bus: &mut B,
+    bus: &mut R,
     tap: TapConfig,
-) -> Result<core::convert::Infallible, Problem<B::Error>> {
+) -> Result<core::convert::Infallible, Problem<R::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut failed = 0;
     // Packets in the current second, to see how well a finger is seen, and
@@ -343,24 +413,24 @@ fn position(packet: &[u8; 6]) -> Option<(i32, i32)> {
 }
 
 /// The packet waiting, if there is one.
-async fn poll<B: I2c>(bus: &mut B) -> Result<Option<[u8; 6]>, Problem<B::Error>> {
+async fn poll<R: Registers>(bus: &mut R) -> Result<Option<[u8; 6]>, Problem<R::Error>> {
     if read_register(bus, STATUS_1).await? & DATA_READY == 0 {
         return Ok(None);
     }
     let mut packet = [0u8; 6];
-    transfer(bus.write_read(ADDRESS, &[READ | PACKET_BYTE_0], &mut packet)).await?;
+    bus.read(PACKET_BYTE_0, &mut packet).await?;
     write_register(bus, STATUS_1, 0).await?;
     Ok(Some(packet))
 }
 
-async fn read_register<B: I2c>(bus: &mut B, register: u8) -> Result<u8, Problem<B::Error>> {
+async fn read_register<R: Registers>(bus: &mut R, register: u8) -> Result<u8, Problem<R::Error>> {
     let mut value = [0u8];
-    transfer(bus.write_read(ADDRESS, &[READ | register], &mut value)).await?;
+    bus.read(register, &mut value).await?;
     Ok(value[0])
 }
 
-async fn write_register<B: I2c>(bus: &mut B, register: u8, value: u8) -> Result<(), Problem<B::Error>> {
-    transfer(bus.write(ADDRESS, &[WRITE | register, value])).await
+async fn write_register<R: Registers>(bus: &mut R, register: u8, value: u8) -> Result<(), Problem<R::Error>> {
+    bus.write(register, value).await
 }
 
 /// One transfer on the bus, given up after [`TRANSFER`].
@@ -373,7 +443,54 @@ async fn transfer<E>(bus: impl Future<Output = Result<(), E>>) -> Result<(), Pro
 
 #[cfg(test)]
 mod tests {
+    use embassy_futures::block_on;
+
     use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Wire {
+        Select(bool),
+        Byte(u8),
+    }
+
+    /// An SPI device that writes down what is sent, and answers `reply`.
+    #[derive(Default)]
+    struct Recorder {
+        sent: std::vec::Vec<Wire>,
+        reply: std::collections::VecDeque<u8>,
+    }
+
+    impl Spi for Recorder {
+        fn select(&mut self, on: bool) {
+            self.sent.push(Wire::Select(on));
+        }
+        fn exchange(&mut self, byte: u8) -> u8 {
+            self.sent.push(Wire::Byte(byte));
+            self.reply.pop_front().unwrap_or(0xFF)
+        }
+    }
+
+    #[test]
+    fn over_spi_a_read_is_the_command_two_fillers_and_a_filler_per_byte() {
+        // The chip answers from the third filler on.
+        let mut bus = OnSpi(Recorder { reply: [0, 0, 0, 0x81, 5, 3].into(), ..Default::default() });
+        let mut packet = [0u8; 3];
+        assert!(block_on(bus.read(PACKET_BYTE_0, &mut packet)).is_ok());
+        assert_eq!(packet, [0x81, 5, 3]);
+        use Wire::*;
+        assert_eq!(
+            bus.0.sent,
+            [Select(true), Byte(0xB2), Byte(0xFC), Byte(0xFC), Byte(0xFC), Byte(0xFC), Byte(0xFC), Select(false)]
+        );
+    }
+
+    #[test]
+    fn over_spi_a_write_is_the_command_and_the_value() {
+        let mut bus = OnSpi(Recorder::default());
+        assert!(block_on(bus.write(FEED_CONFIG_1, FEED)).is_ok());
+        use Wire::*;
+        assert_eq!(bus.0.sent, [Select(true), Byte(0x84), Byte(FEED), Select(false)]);
+    }
 
     #[test]
     fn a_position_is_twelve_bits_with_the_high_nibbles_shared() {

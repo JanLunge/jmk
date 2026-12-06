@@ -392,7 +392,8 @@ pub enum Chip {
     /// A PixArt PMW3360 or PMW3389 trackball sensor, on SPI. The firmware
     /// tells the two apart by what they report.
     Pmw33xx,
-    /// A Cirque Pinnacle trackpad, on I2C at its address 0x2A.
+    /// A Cirque Pinnacle trackpad, on I2C (at its address 0x2A) or on SPI,
+    /// as the module is set.
     Cirque,
 }
 
@@ -400,8 +401,8 @@ impl Chip {
     /// Whether the chip talks over this bus.
     pub fn takes(self, bus: &Bus) -> bool {
         match (self, bus) {
-            (Chip::Pmw33xx, Bus::Spi(_)) | (Chip::Cirque, Bus::I2c(_)) => true,
-            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Cirque, Bus::Spi(_)) => false,
+            (Chip::Pmw33xx, Bus::Spi(_)) | (Chip::Cirque, _) => true,
+            (Chip::Pmw33xx, Bus::I2c(_)) => false,
         }
     }
 

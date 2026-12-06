@@ -4,7 +4,7 @@ import { DEMOS } from '../../src/lib/demos'
 import { parseDefinition, pointersOf as filePointers, type Half } from '../../src/lib/definition'
 import { CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, withFoundTrackpads } from '../../src/lib/pointers'
 import type { FoundSensor, Pointer } from '../../src/lib/protocol'
-import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, removePointer, setPointers, type Session } from '../../src/lib/session'
+import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, pinsInUse, removePointer, setPointers, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -22,7 +22,8 @@ async function during<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-let uid = 250
+// Ids of the virtual keyboards: a byte, so this file keeps to 160 to 199.
+let uid = 160
 async function macropad(): Promise<Session> {
   const demo = DEMOS.find((d) => d.id === 'macropad')!
   return during(openSession(new VirtualTransport(demo.name, demo.halves[0].wiring, uid++), demo.halves[0]))
@@ -93,6 +94,18 @@ describe('a pointer\'s settings', () => {
     expect(one.settings).toEqual([])
     one.settings.push({ TapMs: 100 })
     expect(two.settings).toEqual([])
+  })
+})
+
+/** A Cirque set for SPI, on pins the macro pad leaves free. */
+const SPI_PAD = (): Pointer => newPointer({ chip: 'Cirque', bus: { Spi: { sck: 6, mosi: 7, miso: 8, cs: 9 } }, ready: null })
+
+describe('a trackpad on SPI', () => {
+  it('is set up with its four pins, which count as used', async () => {
+    const session = await macropad()
+    await during(setPointers(session, [BALL, SPI_PAD()]))
+    expect(pointersOf(session)).toEqual([BALL, SPI_PAD()])
+    expect([...pinsInUse(session)]).toEqual(expect.arrayContaining([6, 7, 8, 9]))
   })
 })
 

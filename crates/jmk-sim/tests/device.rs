@@ -2375,6 +2375,19 @@ fn a_trackpads_pins_are_its_own() {
 }
 
 #[test]
+fn a_trackpad_on_spi_has_four_pins_of_its_own() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let spi_pad = Pointer::new(spi(Chip::Cirque, 8));
+    rig.ok(pointers(&[ball(false), spi_pad.clone(), pad(true)]));
+    assert_eq!(pointers_of(&mut rig), [ball(false), spi_pad, pad(true)]);
+    // Unlike I2C pins, SPI pins are not shared.
+    let twin = Pointer::new(spi(Chip::Cirque, 20));
+    rig.refused(pointers(&[ball(false), twin]), Error::DuplicatePin(20));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 9])), Error::DuplicatePin(9));
+}
+
+#[test]
 fn a_chip_on_a_bus_it_does_not_talk_over_is_refused() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));

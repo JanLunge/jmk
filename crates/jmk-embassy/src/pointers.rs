@@ -37,7 +37,12 @@ use jmk_proto::{
     MAX_POINTERS,
 };
 
-use crate::cirque::Cirque;
+use crate::cirque::{
+    self,
+    Cirque,
+    OnI2c,
+    OnSpi,
+};
 use crate::pmw33xx::{
     self,
     Pmw33xx,
@@ -73,14 +78,16 @@ pub struct BusStuck;
 /// to it.
 enum Driver<S, B> {
     Pmw33xx(Pmw33xx<S>),
-    Cirque(Cirque<B>),
+    CirqueI2c(Cirque<OnI2c<B>>),
+    CirqueSpi(Cirque<OnSpi<S>>),
 }
 
 impl<S: Spi, B: I2c> PointingDevice for Driver<S, B> {
     async fn run(&mut self, report: Report<'_>) -> BusStuck {
         match self {
             Driver::Pmw33xx(ball) => ball.run(report).await,
-            Driver::Cirque(pad) => pad.run(report).await,
+            Driver::CirqueI2c(pad) => pad.run(report).await,
+            Driver::CirqueSpi(pad) => pad.run(report).await,
         }
     }
 }
@@ -143,9 +150,13 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Po
                 Some(Driver::Pmw33xx(Pmw33xx::new(port.open_spi(pins, pmw33xx::MODE), pointer.cpi)))
             }
             (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => {
-                Some(Driver::Cirque(Cirque::new(shared(sda, scl)?, TapConfig::of(pointer))))
+                Some(Driver::CirqueI2c(Cirque::new(OnI2c(shared(sda, scl)?), TapConfig::of(pointer))))
             }
-            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Cirque, Bus::Spi(_)) => None,
+            (Chip::Cirque, Bus::Spi(pins)) => {
+                let spi = OnSpi(port.open_spi(pins, cirque::SPI_MODE));
+                Some(Driver::CirqueSpi(Cirque::new(spi, TapConfig::of(pointer))))
+            }
+            (Chip::Pmw33xx, Bus::I2c(_)) => None,
         }
     });
     let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));
