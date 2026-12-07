@@ -227,7 +227,7 @@ and on GP1 from the right, as its own firmware does.
 
 A board (each half of a split) can have one OLED display: an SSD1306 or
 SH1106, 128 pixels wide and 32 or 64 high, on I2C at 0x3C or 0x3D
-(`Request::SetDisplay`, protocol 31). Content is not code: the app turns
+(`Request::SetDisplay`, protocol 32). Content is not code: the app turns
 widgets on and off and names the layers, and the firmware draws them
 (`crates/jmk-device/src/display.rs`): the active layer in large letters, Caps
 Lock and the half of a split on the next line, the held modifiers below.
