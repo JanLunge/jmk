@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
 import { parseDefinition, pointersOf as filePointers, type Half } from '../../src/lib/definition'
-import { AZOTEQ_ADDRESS, CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, withFoundTrackpads } from '../../src/lib/pointers'
+import { AZOTEQ_ADDRESS, CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, trackpadHeading, withFoundTrackpads } from '../../src/lib/pointers'
 import type { FoundSensor, Pointer } from '../../src/lib/protocol'
 import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, pinsInUse, removePointer, setPointers, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -122,6 +122,24 @@ describe('pointers in a keyboard file', () => {
   it('count a ready pin as used', () => {
     const ball = { ...BALL, wiring: { ...BALL.wiring, ready: 10 } }
     expect(pointerPins(ball)).toEqual([2, 3, 4, 5, 10])
+  })
+})
+
+describe('a trackpad\'s heading', () => {
+  const cirque = newPointer(i2cTrackpadWiring(14, 15))
+  const azoteq = newPointer(i2cTrackpadWiring(16, 17, 'Iqs5xx'))
+
+  it('names its chip, without a number when it is the only one with that chip', () => {
+    expect(trackpadHeading([cirque], 0)).toBe('Cirque trackpad')
+    expect(trackpadHeading([cirque, azoteq], 1)).toBe('Azoteq trackpad')
+  })
+
+  it('numbers it among those with the same chip', () => {
+    const other = newPointer(i2cTrackpadWiring(18, 19, 'Iqs5xx'))
+    const pads = [cirque, azoteq, other]
+    expect(trackpadHeading(pads, 0)).toBe('Cirque trackpad')
+    expect(trackpadHeading(pads, 1)).toBe('Azoteq trackpad 1')
+    expect(trackpadHeading(pads, 2)).toBe('Azoteq trackpad 2')
   })
 })
 

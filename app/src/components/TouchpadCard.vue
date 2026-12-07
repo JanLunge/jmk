@@ -8,7 +8,7 @@
 import { computed, ref } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel } from '../lib/boards'
-import { i2cPins, isTrackpad, spiPins } from '../lib/pointers'
+import { i2cPins, isTrackpad, spiPins, trackpadHeading } from '../lib/pointers'
 import type { Pin, Pointer } from '../lib/protocol'
 import { addFoundTrackpads, changePointer, removePointer, type Session } from '../lib/session'
 import PointerSettings from './PointerSettings.vue'
@@ -62,7 +62,7 @@ const remove = (index: number) => attempt(() => removePointer(props.session, ind
     <p v-if="!pads.length" class="muted small" data-test="trackpads-none">This {{ part }} has no trackpad set up.</p>
 
     <section v-for="(pad, at) in pads" :key="pad.index" class="col pad" :data-test="'trackpad-' + at">
-      <h4>Trackpad {{ pads.length > 1 ? at + 1 : '' }}</h4>
+      <h4>{{ trackpadHeading(pads.map((each) => each.pointer), at) }}</h4>
       <p :class="pad.found ? '' : 'note'" :data-test="'trackpad-' + at + '-found'">
         <template v-if="pad.found"><strong>Trackpad answers.</strong> Slide a finger on it to try it.</template>
         <template v-else>

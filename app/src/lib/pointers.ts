@@ -45,6 +45,21 @@ export const sensorOf = (pointer: Pointer): SpiPins | null => (isTrackball(point
 export const isTrackball = (pointer: Pointer) => pointer.wiring.chip === 'Pmw33xx'
 export const isTrackpad = (pointer: Pointer) => pointer.wiring.chip === 'Cirque' || pointer.wiring.chip === 'Iqs5xx'
 
+/** What each chip is called on screen. */
+export const CHIP_NAMES: Record<Chip, string> = {
+  Pmw33xx: 'PixArt',
+  Cirque: 'Cirque',
+  Iqs5xx: 'Azoteq',
+}
+
+/** The heading of the trackpad at `at` of `pads`: its chip, and its place among the pads with that chip if there are several. */
+export function trackpadHeading(pads: Pointer[], at: number): string {
+  const chip = pads[at].wiring.chip
+  const name = `${CHIP_NAMES[chip]} trackpad`
+  const same = pads.filter((pad) => pad.wiring.chip === chip)
+  return same.length > 1 ? `${name} ${same.indexOf(pads[at]) + 1}` : name
+}
+
 const busPins = (bus: Bus): Pin[] => ('Spi' in bus ? Object.values(bus.Spi) : [bus.I2c.sda, bus.I2c.scl])
 
 /** The pins a pointer uses: its bus's and its ready pin. */
