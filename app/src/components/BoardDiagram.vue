@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import type { Board, Pad } from '../lib/boards'
 import type { Pin } from '../lib/protocol'
 
-export type PinRole = 'row' | 'col' | 'direct' | 'encoder' | 'link' | 'reserved' | 'pointer' | 'candidate'
+export type PinRole = 'row' | 'col' | 'direct' | 'encoder' | 'link' | 'reserved' | 'pointer' | 'display' | 'candidate'
 
 const props = defineProps<{
   board: Board
@@ -211,13 +211,19 @@ text {
   stroke: #3cc8b4;
 }
 
+.role-display .hole {
+  fill: #e0c341;
+  stroke: #e0c341;
+}
+
 .role-row text,
 .role-col text,
 .role-direct text,
 .role-encoder text,
 .role-link text,
 .role-reserved text,
-.role-pointer text {
+.role-pointer text,
+.role-display text {
   fill: var(--text);
 }
 

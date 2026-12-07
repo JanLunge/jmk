@@ -1,6 +1,6 @@
 // The hardware tab: wirings the setup finds, knobs, keys added later and access to the keyboard on Linux.
 import { expect, test } from '@playwright/test'
-import { assign, giveLetters, openDemo, probingSettled, runWizard, saved, skipArranging, tap, transitionsDone, typed } from './helpers'
+import { assign, giveLetters, hold, pastTappingTerm, release, openDemo, probingSettled, runWizard, saved, skipArranging, tap, transitionsDone, typed } from './helpers'
 
 test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
   await openDemo(page, 'knobpad')
@@ -162,4 +162,50 @@ test('linux: a keyboard the system keeps the app from is let in with one click',
 
   await page.click('[data-test=linux-allow]')
   await expect(notice).toHaveCount(0)
+})
+
+test('an OLED display is set up by hand, previewed and removed', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1500 })
+  await openDemo(page, 'knobpad')
+  await runWizard(page, { knob: true })
+  // The third key is Shift while held, to see the modifiers on the display.
+  await page.locator('[data-test=keymap-board] [data-pos="2"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
+  await page.check('[data-test=hold-tap]')
+  await page.click('[data-test=nav-hardware]')
+  const card = page.locator('[data-test=display]')
+  await expect(card.locator('[data-test=display-none]')).toBeVisible()
+
+  await card.locator('[data-test=display-by-hand]').click()
+  // A virtual keyboard's display always answers.
+  await expect(card.locator('[data-test=display-found]')).toContainText('Display answers.')
+  const preview = card.locator('[data-test=display-preview] path')
+  const drawn = () => preview.getAttribute('d')
+  await expect.poll(drawn).not.toBe('')
+  const unnamed = await drawn()
+
+  // A name for the base layer shows in place of its number; a taller display has room below.
+  await card.locator('summary', { hasText: 'Layer names' }).click()
+  await card.locator('[data-test=display-name-0]').fill('Base')
+  await card.locator('[data-test=display-name-0]').press('Tab')
+  await expect.poll(drawn).not.toBe(unnamed)
+  await card.locator('summary', { hasText: 'Pins and kind' }).click()
+  await card.locator('[data-test=display-height]').selectOption('64')
+  await expect(card.locator('[data-test=display-preview] svg')).toHaveAttribute('viewBox', '0 0 128 64')
+  await card.locator('[data-test=display-controller]').selectOption('Sh1106')
+  await expect(card.locator('[data-test=display-found]')).toContainText('Display answers.')
+  // A virtual keyboard's preview is its display as it is: holding Shift shows.
+  const named = await drawn()
+  await hold(page, 2)
+  await pastTappingTerm(page)
+  await expect.poll(drawn).not.toBe(named)
+  if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/display-card.png` })
+  await release(page, 2)
+  await expect.poll(drawn).toBe(named)
+
+  // Its pins are taken: the diagram shows them as the display's.
+  await expect(page.locator('.role-display')).toHaveCount(2)
+  await card.locator('[data-test=display-remove]').click()
+  await expect(card.locator('[data-test=display-none]')).toBeVisible()
+  await expect(page.locator('.role-display')).toHaveCount(0)
 })

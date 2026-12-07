@@ -6,6 +6,7 @@ import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
+import { drivesDisplay, foundDisplay, newDisplay } from './display'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, partPins, pointersOf, wiringParts } from './definition'
@@ -25,6 +26,8 @@ import type {
   LightingConfig,
   MacroStep,
   Meta,
+  DisplayConfig,
+  DisplayStatus,
   Pointer,
   PointerStatus,
   PowerConfig,
@@ -64,6 +67,8 @@ export interface Session {
   indicators: Indicators
   /** This board's trackballs and trackpads, and whether each answers; empty on firmware from before trackballs. */
   pointers: PointerStatus[]
+  /** This board's display and whether it answers; none on firmware or chips that cannot drive one. */
+  display: DisplayStatus
   /** How the battery is measured and when the board sleeps; on boards with a radio. */
   power: PowerConfig
   /** The pin that switches the light chain's power; null for none, or on firmware from before it. */
@@ -282,8 +287,11 @@ export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undef
  * trackballs and trackpads. A new part goes on a pin outside this set.
  * `except` are the pins of the part being chosen for, which it may keep.
  */
-export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointers' | 'lightPower'>, except: (Pin | null)[] = []): Set<Pin> {
-  const { hardware, lighting, indicators, power, pointers, lightPower } = session
+export function pinsInUse(
+  session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointers' | 'lightPower'> & Partial<Pick<Session, 'display'>>,
+  except: (Pin | null)[] = [],
+): Set<Pin> {
+  const { hardware, lighting, indicators, power, pointers, lightPower, display } = session
   const used = new Set<Pin>(hardware.reserved_pins)
   wiringParts(hardware).flatMap(partPins).forEach((pin) => used.add(pin))
   hardware.encoders.forEach((encoder) => [encoder.a, encoder.b].forEach((pin) => used.add(pin)))
@@ -298,6 +306,7 @@ export function pinsInUse(session: Pick<Session, 'hardware' | 'lighting' | 'indi
     if (enable_low !== null) used.add(enable_low)
   }
   pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => used.add(pin))
+  if (display?.config) [display.config.sda, display.config.scl].forEach((pin) => used.add(pin))
   except.forEach((pin) => pin !== null && used.delete(pin))
   return used
 }
@@ -429,6 +438,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     lighting: noLighting(),
     indicators: { pin: null, active_low: false, list: [] },
     pointers: [],
+    display: { config: null, found: false },
     power: { ...DEFAULT_POWER },
     lightPower: null,
     bootLightPin: null,
@@ -515,6 +525,7 @@ export async function refresh(session: Session): Promise<void> {
   if (canColorLayers(session)) session.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
   if (canSetPointers(session)) session.pointers = await client.pointers()
+  if (canDisplay(session)) session.display = await client.display()
   session.pressed.clear()
   session.usedLayer.clear()
   for (const listener of listeners) listener(session, 'reset')
@@ -580,6 +591,38 @@ export async function addFoundTrackpads(session: Session): Promise<number | null
   const pointers = withFoundTrackpads(now, found)
   if (pointers.length > now.length) await setPointers(session, pointers)
   return pointers.length - now.length
+}
+
+/** From protocol 31 the RP2040 and RP2350 firmware drive an OLED display (see display.ts). */
+export const canDisplay = (session: Pick<Session, 'info'>) => drivesDisplay(session.info)
+
+/**
+ * Set up this board's display, or remove it with null. It takes effect at
+ * once; whether it answers is asked again shortly after, as setting it up
+ * takes a moment.
+ */
+export async function setDisplay(session: Session, config: DisplayConfig | null): Promise<void> {
+  await session.client.setDisplay(config)
+  const same = (a: DisplayConfig | null, b: DisplayConfig | null) => !!a && !!b && a.sda === b.sda && a.scl === b.scl && a.address === b.address
+  session.display = { config, found: session.display.found && same(session.display.config, config) }
+  touch(session)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  session.display = await session.client.display()
+}
+
+/**
+ * Look for a display on the pins nothing else uses and set up the first one
+ * found, with the usual settings. Returns whether one was found, or null for
+ * a keyboard that cannot search.
+ */
+export async function addFoundDisplay(session: Session): Promise<boolean | null> {
+  if (!canDisplay(session)) return null
+  const found = await session.client.findSensors().catch(() => null)
+  if (!found) return null
+  const display = foundDisplay(found)
+  if (!display) return false
+  await setDisplay(session, newDisplay(display.sda, display.scl, display.address))
+  return true
 }
 
 export const setAction = (session: Session, layer: number, pos: number, action: Action): Promise<void> => setActions(session, layer, [[pos, action]])

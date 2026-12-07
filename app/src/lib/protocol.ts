@@ -341,6 +341,30 @@ export interface PointerStatus {
   found: boolean
 }
 
+/** The chip behind a small OLED display. */
+export type DisplayController = 'Ssd1306' | 'Sh1106'
+/** An OLED display, 128 pixels wide, on I2C (see display.ts). */
+export interface DisplayConfig {
+  sda: Pin
+  scl: Pin
+  /** 0x3C, or 0x3D. */
+  address: number
+  controller: DisplayController
+  /** 32 or 64. */
+  height: number
+  /** Turned round by 180 degrees. */
+  flip: boolean
+  /** What it shows, one bit each (WIDGETS in display.ts). */
+  widgets: number
+  /** What it calls each layer, by number; up to 10 printable ASCII characters each. */
+  layer_names: string[]
+}
+export interface DisplayStatus {
+  config: DisplayConfig | null
+  /** It answers on its pins. */
+  found: boolean
+}
+
 export type Contact = { Ground: Pin } | { Supply: Pin } | { Link: { driven: Pin; sensed: Pin } }
 
 export type Request =
@@ -424,6 +448,9 @@ export type Request =
   | { SetKeyParts: KeyPart[] }
   /** Send the firmware's log as `Log` events: the messages it still keeps, then new ones. */
   | { WatchLog: boolean }
+  | 'GetDisplay'
+  /** Set up the display, or remove it with null (protocol 31). */
+  | { SetDisplay: DisplayConfig | null }
 
 export type DeviceError =
   | 'Malformed'
@@ -468,6 +495,7 @@ export type Response =
   | { Sensors: FoundSensor[] }
   | { Pointers: PointerStatus[] }
   | { Wireless: WirelessStatus }
+  | { Display: DisplayStatus }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
