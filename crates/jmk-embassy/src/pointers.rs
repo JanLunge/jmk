@@ -44,8 +44,8 @@ use crate::cirque::{
     OnI2c,
     OnSpi,
 };
-use crate::iqs5xx::Iqs5xx;
 use crate::display::Oled;
+use crate::iqs5xx::Iqs5xx;
 use crate::pmw33xx::{
     self,
     Pmw33xx,
@@ -172,8 +172,7 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, parts: &Parts)
         }
     });
     let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));
-    let display =
-        parts.display.as_ref().and_then(|display| {
+    let display = parts.display.as_ref().and_then(|display| {
         let (sda, scl) = display.i2c()?;
         Some(Oled::new(shared(sda, scl)?, display))
     });
