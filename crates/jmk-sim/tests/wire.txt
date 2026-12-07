@@ -36,7 +36,7 @@ struct PointerStatus: pointer found
 enum Chip: Pmw33xx Cirque Iqs5xx
 enum Bus: I2c Spi
 struct I2cPins: sda scl
-struct DisplayConfig: sda scl address controller height flip widgets layer_names
+struct DisplayConfig: bus address controller height flip widgets layer_names
 enum DisplayController: Ssd1306 Sh1106
 struct DisplayStatus: config found
 enum Action: Transparent Basic HoldTap

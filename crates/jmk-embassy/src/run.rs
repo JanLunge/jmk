@@ -223,7 +223,7 @@ pub async fn run<P: Pins, F: NorFlash>(
 /// another address, or set up another way. What it shows changes without.
 fn display_moved(before: Option<&DisplayConfig>, after: Option<&DisplayConfig>) -> bool {
     let wired =
-        |display: Option<&DisplayConfig>| display.map(|d| (d.sda, d.scl, d.address, d.controller, d.height, d.flip));
+        |display: Option<&DisplayConfig>| display.map(|d| (d.bus, d.address, d.controller, d.height, d.flip));
     wired(before) != wired(after)
 }
 

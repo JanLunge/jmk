@@ -2750,6 +2750,9 @@ fn a_displays_pins_are_its_own_but_a_trackpad_may_share_them() {
     rig.refused(Request::SetDisplay(Some(DisplayConfig { address: 0x3E, ..oled() })), Error::OutOfRange);
     rig.refused(Request::SetDisplay(Some(DisplayConfig { height: 48, ..oled() })), Error::OutOfRange);
     rig.refused(Request::SetDisplay(Some(DisplayConfig { widgets: 16, ..oled() })), Error::OutOfRange);
+    // No driver speaks SPI to a display yet.
+    let spi = Bus::Spi(SpiPins { sck: 10, mosi: 11, miso: 12, cs: 13 });
+    rig.refused(Request::SetDisplay(Some(DisplayConfig { bus: spi, ..oled() })), Error::OutOfRange);
 
     // A trackpad on the same two pins shares the bus.
     rig.ok(pointers(&[pad(false)]));

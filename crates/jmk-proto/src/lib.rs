@@ -436,6 +436,16 @@ pub enum Bus {
     Spi(SpiPins),
 }
 
+impl Bus {
+    /// Its pins: SDA and SCL, or the four of SPI.
+    pub fn pins(&self) -> Vec<Pin, 4> {
+        match *self {
+            Bus::I2c(I2cPins { sda, scl }) => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+            Bus::Spi(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
+        }
+    }
+}
+
 /// What a pointing device is, and how it is wired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerWiring {
@@ -474,10 +484,7 @@ impl PointerWiring {
 
     /// The pins of its bus.
     pub fn bus_pins(&self) -> Vec<Pin, 4> {
-        match self.bus {
-            Bus::I2c(I2cPins { sda, scl }) => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
-            Bus::Spi(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
-        }
+        self.bus.pins()
     }
 
     /// Every pin it uses: its bus's and its ready pin.
@@ -616,17 +623,26 @@ pub enum DisplayController {
     Sh1106,
 }
 
+impl DisplayController {
+    /// Whether the firmware drives it over this bus. Both chips also have an
+    /// SPI mode, which no driver takes yet.
+    pub fn takes(self, bus: &Bus) -> bool {
+        matches!(bus, Bus::I2c(_))
+    }
+}
+
 /// Characters of a layer's name a display has room for.
 pub const MAX_DISPLAY_NAME: usize = 10;
 
-/// An OLED display, 128 pixels wide, on I2C. The app chooses what it shows
-/// from a few widgets; the firmware draws them. Each half of a split has its
-/// own. Other I2C devices (a trackpad) may share its two pins.
+/// An OLED display, 128 pixels wide. Like a pointing device
+/// ([`PointerWiring`]) it is a chip on a bus; the firmware drives it on I2C,
+/// where other devices (a trackpad) may share its two pins. The app chooses
+/// what it shows from a few widgets; the firmware draws them. Each half of a
+/// split has its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayConfig {
-    pub sda: Pin,
-    pub scl: Pin,
-    /// Its 7-bit address: 0x3C, or 0x3D when the module is set to it.
+    pub bus: Bus,
+    /// Its 7-bit I2C address: 0x3C, or 0x3D when the module is set to it.
     pub address: u8,
     pub controller: DisplayController,
     /// 32 or 64 pixels.
@@ -652,11 +668,11 @@ impl DisplayConfig {
     pub const ALL_WIDGETS: u8 = 15;
     pub const ADDRESSES: [u8; 2] = [0x3C, 0x3D];
 
-    /// The usual display: an SSD1306 of 128 by 32 at 0x3C, showing everything.
+    /// The usual display: an SSD1306 of 128 by 32 at 0x3C on the I2C bus of
+    /// these two pins, showing everything.
     pub fn new(sda: Pin, scl: Pin) -> Self {
         DisplayConfig {
-            sda,
-            scl,
+            bus: Bus::I2c(I2cPins { sda, scl }),
             address: 0x3C,
             controller: DisplayController::Ssd1306,
             height: 32,
@@ -668,10 +684,20 @@ impl DisplayConfig {
 
     /// Whether the firmware can drive it as set.
     pub fn fits(&self) -> bool {
-        Self::ADDRESSES.contains(&self.address)
+        let pins = self.bus.pins();
+        self.controller.takes(&self.bus)
+            && Self::ADDRESSES.contains(&self.address)
             && matches!(self.height, 32 | 64)
             && self.widgets & !Self::ALL_WIDGETS == 0
-            && self.sda != self.scl
+            && pins.iter().enumerate().all(|(index, pin)| !pins[..index].contains(pin))
+    }
+
+    /// The I2C bus it sits on, as (SDA, SCL), if it is on I2C.
+    pub fn i2c(&self) -> Option<(Pin, Pin)> {
+        match self.bus {
+            Bus::I2c(I2cPins { sda, scl }) => Some((sda, scl)),
+            Bus::Spi(_) => None,
+        }
     }
 }
 

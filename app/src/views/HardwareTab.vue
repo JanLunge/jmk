@@ -4,6 +4,7 @@ import BluetoothCard from '../components/BluetoothCard.vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
 import HalfSwitch from '../components/HalfSwitch.vue'
+import { displayPins } from '../lib/display'
 import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
@@ -102,7 +103,7 @@ const roles = computed(() => {
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
   props.session.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
   const display = props.session.display.config
-  if (display) [display.sda, display.scl].forEach((pin) => map.set(pin, 'display'))
+  if (display) displayPins(display).forEach((pin) => map.set(pin, 'display'))
   return map
 })
 const hasPointers = computed(() => props.session.pointers.length > 0)

@@ -60,7 +60,8 @@ export function trackpadHeading(pads: Pointer[], at: number): string {
   return same.length > 1 ? `${name} ${same.indexOf(pads[at]) + 1}` : name
 }
 
-const busPins = (bus: Bus): Pin[] => ('Spi' in bus ? Object.values(bus.Spi) : [bus.I2c.sda, bus.I2c.scl])
+/** The pins of a bus: SDA and SCL, or the four of SPI. */
+export const busPins = (bus: Bus): Pin[] => ('Spi' in bus ? Object.values(bus.Spi) : [bus.I2c.sda, bus.I2c.scl])
 
 /** The pins a pointer uses: its bus's and its ready pin. */
 export function pointerPins(pointer: Pointer): Pin[] {

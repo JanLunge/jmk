@@ -8,7 +8,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
-import { clockPins, dataPins, DISPLAY_ADDRESSES, drawDisplay, isBus, virtualDisplay, layerNames, MAX_DISPLAY_NAME, newDisplay, WIDGETS, type Screen } from '../lib/display'
+import { clockPins, dataPins, DISPLAY_ADDRESSES, displayI2c, displayPins, drawDisplay, isBus, virtualDisplay, layerNames, MAX_DISPLAY_NAME, newDisplay, WIDGETS, type Screen } from '../lib/display'
 import { isTrackpad, pointerPins } from '../lib/pointers'
 import type { DisplayConfig, Pin } from '../lib/protocol'
 import { addFoundDisplay, pinsInUse, role, setDisplay, type Session } from '../lib/session'
@@ -22,24 +22,26 @@ const name = (pin: Pin) => pinLabel(board.value, pin)
 const part = computed(() => (props.session.split.connected || props.session.hardware.split !== 'None' ? 'half' : 'keyboard'))
 
 const config = computed(() => props.session.display.config)
+/** Its two pins; the firmware drives a display on I2C only. */
+const i2c = computed(() => (config.value ? displayI2c(config.value) : null))
 const found = computed(() => props.session.display.found)
 
 /** Pins the display can go on: free ones, a trackpad's (they share the bus), and its own. */
 const pins = computed(() => {
-  const own = config.value ? [config.value.sda, config.value.scl] : []
+  const own = config.value ? displayPins(config.value) : []
   const pads = props.session.pointers.filter((status) => isTrackpad(status.pointer)).flatMap((status) => pointerPins(status.pointer))
   const used = pinsInUse(props.session, [...own, ...pads])
   return wirablePins(board.value, info.usable_pins).filter((pin) => !used.has(pin))
 })
 const sdaChoices = computed(() => dataPins(pins.value).filter((sda) => clockPins(pins.value, sda).length))
-const sclChoices = computed(() => (config.value ? clockPins(pins.value, config.value.sda) : []))
+const sclChoices = computed(() => (i2c.value ? clockPins(pins.value, i2c.value.sda) : []))
 
 const change = (patch: Partial<DisplayConfig>) => config.value && attempt(() => setDisplay(props.session, { ...config.value!, ...patch }))
 /** A new data pin keeps the clock pin if the two still make a bus, and takes the nearest one that does otherwise. */
 function changeSda(sda: Pin) {
-  const scl = config.value && isBus(sda, config.value.scl) ? config.value.scl : clockPins(pins.value, sda)[0]
+  const scl = i2c.value && isBus(sda, i2c.value.scl) ? i2c.value.scl : clockPins(pins.value, sda)[0]
   if (scl === undefined) return toast(`${name(sda)} has no free pin beside it for the clock.`, 'error')
-  return change({ sda, scl })
+  return change({ bus: { I2c: { sda, scl } } })
 }
 
 const searching = ref(false)
@@ -195,13 +197,13 @@ const lit = computed(() =>
         <div class="grid">
           <label class="field">
             Data (SDA)
-            <select class="input" :value="config.sda" data-test="display-sda" @change="changeSda(Number(($event.target as HTMLSelectElement).value))">
+            <select class="input" :value="i2c?.sda" data-test="display-sda" @change="changeSda(Number(($event.target as HTMLSelectElement).value))">
               <option v-for="pin in sdaChoices" :key="pin" :value="pin">{{ name(pin) }}</option>
             </select>
           </label>
           <label class="field">
             Clock (SCL)
-            <select class="input" :value="config.scl" data-test="display-scl" @change="change({ scl: Number(($event.target as HTMLSelectElement).value) })">
+            <select class="input" :value="i2c?.scl" data-test="display-scl" @change="i2c && change({ bus: { I2c: { sda: i2c.sda, scl: Number(($event.target as HTMLSelectElement).value) } } })">
               <option v-for="pin in sclChoices" :key="pin" :value="pin">{{ name(pin) }}</option>
             </select>
           </label>

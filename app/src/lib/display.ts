@@ -1,12 +1,15 @@
 // A small OLED display on a board (each half of a split has its own): an
-// SSD1306 or SH1106, 128 pixels wide and 32 or 64 high, on two I2C pins. The
+// SSD1306 or SH1106, 128 pixels wide and 32 or 64 high. Like a pointing
+// device it is a chip on a bus (pointers.ts); the firmware drives it on two
+// I2C pins, which a trackpad may share. The
 // app chooses what it shows from a few widgets; the firmware draws them
 // (crates/jmk-device/src/display.rs), and so does the preview here, through
 // the same code compiled to WebAssembly. GetDisplay / SetDisplay, from
 // protocol 32; the RP2040 and RP2350 firmware drive it, and virtual
 // keyboards draw it.
 
-import type { DisplayConfig, FoundSensor, Mcu, Pin } from './protocol'
+import { busPins } from './pointers'
+import type { DisplayConfig, FoundSensor, I2cPins, Mcu, Pin } from './protocol'
 import { bridge } from './wasm'
 
 /** Firmware that knows the display. */
@@ -28,10 +31,9 @@ export const ALL_WIDGETS = 15
 /** Whether this firmware on this chip drives a display. */
 export const drivesDisplay = (info: { protocol: number; mcu: Mcu }) => info.protocol >= DISPLAY_PROTOCOL && (info.mcu === 'Rp2040' || info.mcu === 'Rp2350' || info.mcu === 'Simulated')
 
-/** The usual display: an SSD1306 of 128 by 32 at 0x3C, showing everything. */
+/** The usual display: an SSD1306 of 128 by 32 at 0x3C on the I2C bus of these two pins, showing everything. */
 export const newDisplay = (sda: Pin, scl: Pin, address = 0x3c): DisplayConfig => ({
-  sda,
-  scl,
+  bus: { I2c: { sda, scl } },
   address,
   controller: 'Ssd1306',
   height: 32,
@@ -39,6 +41,11 @@ export const newDisplay = (sda: Pin, scl: Pin, address = 0x3c): DisplayConfig =>
   widgets: ALL_WIDGETS,
   layer_names: [],
 })
+
+/** The two pins of a display on I2C, or null for one on another bus. */
+export const displayI2c = (config: DisplayConfig): I2cPins | null => ('I2c' in config.bus ? config.bus.I2c : null)
+/** The pins a display uses. */
+export const displayPins = (config: DisplayConfig): Pin[] => busPins(config.bus)
 
 /** The first display a search for I2C devices found, if any. */
 export const foundDisplay = (found: FoundSensor[]): FoundSensor | undefined => found.find((sensor) => DISPLAY_ADDRESSES.includes(sensor.address))

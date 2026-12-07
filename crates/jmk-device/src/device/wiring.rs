@@ -123,14 +123,12 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 return Err(Error::OutOfRange);
             }
             // Would answer as one with a device beside it on the same bus.
-            let bus = Some((display.sda, display.scl));
-            if self
-                .config
-                .pointers
-                .iter()
-                .any(|pointer| pointer.wiring.i2c() == bus && pointer.wiring.address() == Some(display.address))
-            {
-                return Err(Error::DuplicatePin(display.sda));
+            if let Some((sda, scl)) = display.i2c() {
+                if self.config.pointers.iter().any(|pointer| {
+                    pointer.wiring.i2c() == Some((sda, scl)) && pointer.wiring.address() == Some(display.address)
+                }) {
+                    return Err(Error::DuplicatePin(sda));
+                }
             }
         }
         let config = &self.config;
@@ -142,7 +140,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Parts { pointers: &config.pointers, display: display.as_ref() },
             &self.pins,
         )?;
-        let moved = |old: &Option<DisplayConfig>| old.as_ref().map(|old| (old.sda, old.scl, old.address));
+        let moved = |old: &Option<DisplayConfig>| old.as_ref().map(|old| (old.bus, old.address));
         if moved(&display) != moved(&config.display) {
             self.display_found = false;
         }
@@ -184,7 +182,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 .config
                 .display
                 .as_ref()
-                .is_some_and(|display| (display.sda, display.scl, display.address) == (sda, scl, address))
+                .is_some_and(|display| display.i2c() == Some((sda, scl)) && display.address == address)
             {
                 return Err(Error::DuplicatePin(sda));
             }
@@ -330,9 +328,11 @@ impl crate::config::Config {
 /// The pins of the pointing devices and the display, each once: I2C devices
 /// on the same two pins share them.
 fn part_pins(parts: Parts<'_>) -> impl Iterator<Item = Pin> + Clone + '_ {
-    let display = parts.display.map(|display| (display.sda, display.scl));
-    let shared = display.is_some() && parts.pointers.iter().any(|pointer| pointer.wiring.i2c() == display);
-    let display = display.filter(|_| !shared).into_iter().flat_map(|(sda, scl)| [sda, scl]);
+    let shared = parts
+        .display
+        .and_then(DisplayConfig::i2c)
+        .is_some_and(|bus| parts.pointers.iter().any(|pointer| pointer.wiring.i2c() == Some(bus)));
+    let display = parts.display.filter(|_| !shared).into_iter().flat_map(|display| display.bus.pins());
     pointer_pins(parts.pointers).chain(display)
 }
 

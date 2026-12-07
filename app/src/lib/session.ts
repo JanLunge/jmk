@@ -6,7 +6,7 @@ import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
-import { drivesDisplay, foundDisplay, newDisplay } from './display'
+import { displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, partPins, pointersOf, wiringParts } from './definition'
@@ -306,7 +306,7 @@ export function pinsInUse(
     if (enable_low !== null) used.add(enable_low)
   }
   pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => used.add(pin))
-  if (display?.config) [display.config.sda, display.config.scl].forEach((pin) => used.add(pin))
+  if (display?.config) displayPins(display.config).forEach((pin) => used.add(pin))
   except.forEach((pin) => pin !== null && used.delete(pin))
   return used
 }
@@ -606,7 +606,7 @@ export const canDisplay = (session: Pick<Session, 'info'>) => drivesDisplay(sess
  */
 export async function setDisplay(session: Session, config: DisplayConfig | null): Promise<void> {
   await session.client.setDisplay(config)
-  const same = (a: DisplayConfig | null, b: DisplayConfig | null) => !!a && !!b && a.sda === b.sda && a.scl === b.scl && a.address === b.address
+  const same = (a: DisplayConfig | null, b: DisplayConfig | null) => !!a && !!b && JSON.stringify(a.bus) === JSON.stringify(b.bus) && a.address === b.address
   session.display = { config, found: session.display.found && same(session.display.config, config) }
   touch(session)
   await new Promise((resolve) => setTimeout(resolve, 400))

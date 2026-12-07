@@ -382,11 +382,14 @@ export interface PointerStatus {
 
 /** The chip behind a small OLED display. */
 export type DisplayController = 'Ssd1306' | 'Sh1106'
-/** An OLED display, 128 pixels wide, on I2C (see display.ts). */
+/**
+ * An OLED display, 128 pixels wide (see display.ts). Like a pointing device it
+ * is a chip on a bus; the firmware drives it on I2C only, where a trackpad may
+ * share its two pins.
+ */
 export interface DisplayConfig {
-  sda: Pin
-  scl: Pin
-  /** 0x3C, or 0x3D. */
+  bus: Bus
+  /** Its I2C address: 0x3C, or 0x3D. */
   address: number
   controller: DisplayController
   /** 32 or 64. */

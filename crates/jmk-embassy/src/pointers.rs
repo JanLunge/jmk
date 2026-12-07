@@ -31,6 +31,7 @@ use jmk_device::tap::TapConfig;
 use jmk_proto::{
     Bus,
     Chip,
+    DisplayConfig,
     I2cPins,
     Pin,
     SpiPins,
@@ -136,7 +137,7 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, parts: &Parts)
     wiring.set_display_found(false);
     // The I2C buses first: the devices on them borrow them.
     let mut buses: Vec<I2cBus<P>, { MAX_POINTERS + 1 }> = Vec::new();
-    let display_bus = parts.display.as_ref().map(|display| (display.sda, display.scl));
+    let display_bus = parts.display.as_ref().and_then(DisplayConfig::i2c);
     for (sda, scl) in pointers.iter().filter_map(|pointer| pointer.wiring.i2c()).chain(display_bus) {
         if buses.iter().any(|(pins, _)| *pins == (sda, scl)) {
             continue;
@@ -172,7 +173,10 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, parts: &Parts)
     });
     let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));
     let display =
-        parts.display.as_ref().and_then(|display| Some(Oled::new(shared(display.sda, display.scl)?, display)));
+        parts.display.as_ref().and_then(|display| {
+        let (sda, scl) = display.i2c()?;
+        Some(Oled::new(shared(sda, scl)?, display))
+    });
     match select(select_array(runs), run_display(display, wiring)).await {
         Either::First((stuck, _)) | Either::Second(stuck) => stuck,
     }
