@@ -223,6 +223,33 @@ busy pass of the main loop outlasts: DMA channel 1 moves every byte into a
 ring the moment it arrives. The Svalboard sends on GP0 from the left half
 and on GP1 from the right, as its own firmware does.
 
+## Displays
+
+A board (each half of a split) can have one OLED display: an SSD1306 or
+SH1106, 128 pixels wide and 32 or 64 high, on I2C at 0x3C or 0x3D
+(`Request::SetDisplay`, protocol 32). Content is not code: the app turns
+widgets on and off and names the layers, and the firmware draws them
+(`crates/jmk-device/src/display.rs`): the active layer in large letters, Caps
+Lock and the half of a split on the next line, the held modifiers below.
+The app's preview is drawn by the same code compiled to WebAssembly; for a
+virtual keyboard it is that keyboard's display as it is now.
+
+`Device::screen` says what to show, and the main loop hands it to
+`Wiring`. The driver (`crates/jmk-embassy/src/display.rs`) runs in the same
+task as the pointing devices, so a display and a trackpad on the same two
+pins share one bus; the pin checks allow that as they do for two trackpads.
+It draws only after a change, at most 20 times a second, and sends only the
+rows of eight pixels that changed, so the key scan never waits for it. It
+turns the display off while the computer sleeps and once no key was touched
+for the board's sleep time (`PowerConfig::sleep_after_min`). Only the RP2040
+and RP2350 ports run it; the nRF52840 accepts the setting and shows nothing,
+and the app offers the card only for the RP chips.
+
+The setting is saved after everything else, and only when there is a
+display: a save without one ends where firmware 0.14.4 expects it, so going
+back to that firmware keeps the settings. Held modifiers show on the half
+that types; the other half's display shows none.
+
 ## Protocol stability
 
 `Request::GetInfo` and `Request::Reboot` keep their wire positions for ever,

@@ -80,6 +80,16 @@ export const DEMOS: Demo[] = [
     }],
   },
   {
+    id: 'twophase',
+    name: 'Two-phase pad',
+    blurb: 'Six keys and SPC and DEL, one pin each. Load keyboards/two-phase-pad.jmk.json to type every letter in two presses.',
+    halves: [{
+      label: 'Two-phase pad',
+      wiring: { switches: [2, 3, 4, 5, 6, 7, 8, 9].map((pin) => ({ Ground: pin })), encoders: [] },
+      keys: [0, 1, 2, 3, 4, 5, 6, 7].map((pos) => unit(pos % 2, Math.floor(pos / 2))),
+    }],
+  },
+  {
     id: 'forty',
     name: 'Hand-wired 40%',
     blurb: 'Forty keys in a four by ten matrix, like a typical first hand-wired build.',

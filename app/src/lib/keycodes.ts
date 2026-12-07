@@ -359,6 +359,8 @@ export function basicLegend(basic: Basic): Legend {
   if ('ToggleLayer' in basic) return { main: `L${basic.ToggleLayer}`, sub: 'toggle', kind: 'layer', layer: basic.ToggleLayer }
   if ('ToLayer' in basic) return { main: `L${basic.ToLayer}`, sub: 'go to', kind: 'layer', layer: basic.ToLayer }
   if ('OneShotMods' in basic) return { main: modsLabel(basic.OneShotMods), sub: 'one-shot', kind: 'mod' }
+  if ('OneShotKey' in basic) return { main: keyLabel(basic.OneShotKey), sub: 'one-shot', kind: 'key' }
+  if ('OneShotLayer' in basic) return { main: `L${basic.OneShotLayer}`, sub: 'next key', kind: 'layer', layer: basic.OneShotLayer }
   if ('Macro' in basic) return { main: `M${basic.Macro + 1}`, sub: 'macro', kind: 'macro' }
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return { main: mouseAction(basic)?.label ?? 'Mouse', kind: 'media' }
   if ('Pointing' in basic) return { main: mouseAction(basic)?.label ?? 'Ball', sub: 'trackball', kind: 'media' }
@@ -389,6 +391,8 @@ export function describeBasic(basic: Basic): string {
   if ('ToggleLayer' in basic) return `Toggle layer ${basic.ToggleLayer}`
   if ('ToLayer' in basic) return `Switch to layer ${basic.ToLayer}`
   if ('OneShotMods' in basic) return `${modsLabel(basic.OneShotMods)} for the next key`
+  if ('OneShotKey' in basic) return `${keyName(basic.OneShotKey)}, held until the next key`
+  if ('OneShotLayer' in basic) return `Layer ${basic.OneShotLayer} for the next key`
   if ('Macro' in basic) return `Macro ${basic.Macro + 1}`
   if ('MouseButtons' in basic) return mouseAction(basic)?.name ?? `Mouse buttons 0x${basic.MouseButtons.toString(16)}`
   if ('MouseMove' in basic) return mouseAction(basic)?.name ?? 'Move cursor'

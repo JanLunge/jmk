@@ -10,6 +10,7 @@ use jmk_core::{
 use jmk_proto::{
     Contact,
     DeviceMessage,
+    DisplayConfig,
     Error,
     Event,
     HardwareConfig,
@@ -34,6 +35,10 @@ use wiring::{
 
 use crate::config::Config;
 use crate::cursor::Cursor;
+use crate::display::{
+    Half,
+    Screen,
+};
 use crate::glide::{
     Glide,
     GlideConfig,
@@ -166,6 +171,12 @@ pub struct Device<'a, P, F> {
     motion: [(i32, i32); MAX_POINTERS],
     /// Which pointing devices answer, by their place in `config.pointers`.
     found: [bool; MAX_POINTERS],
+    /// The display answers; the port says so.
+    display_found: bool,
+    /// What the indicator lights and the display go by: the active layers
+    /// and the lock keys, on the half that does not type as the other one
+    /// says.
+    shown: (u8, u8),
     /// Whether a finger is on each pointing device, as far as its driver
     /// says (`None`: it cannot tell, as a trackball's), and what the finger
     /// did up to the pass before.
@@ -205,7 +216,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             &config.more_wiring,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
-            &config.pointers,
+            config.parts(),
             &pins,
         )
         .is_err()
@@ -254,6 +265,8 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer_lost: None,
             motion: [(0, 0); MAX_POINTERS],
             found: [false; MAX_POINTERS],
+            display_found: false,
+            shown: (1, 0),
             touching: [None; MAX_POINTERS],
             fingers: [Finger::default(); MAX_POINTERS],
             sensor_buttons: 0,
@@ -343,6 +356,34 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// Which pointing devices answer, by their place in [`Device::pointers`].
     pub fn set_found(&mut self, found: [bool; MAX_POINTERS]) {
         self.found = found;
+    }
+
+    /// The display in force, for the port to drive.
+    pub fn display(&self) -> Option<&DisplayConfig> {
+        self.config.display.as_ref()
+    }
+
+    /// Whether the display answers on its pins.
+    pub fn set_display_found(&mut self, found: bool) {
+        self.display_found = found;
+    }
+
+    /// What the display is to show now. It goes dark while the computer
+    /// sleeps and once no key has been touched for the board's sleep time
+    /// ([`PowerConfig::sleep_after_min`], unless 0).
+    pub fn screen(&self) -> Screen {
+        let sleep_ms = self.config.power.sleep_after_min as Millis * 60_000;
+        let idle = sleep_ms != 0 && self.idle_ms() >= sleep_ms;
+        let hardware = &self.config.hardware;
+        let (layers, locks) = self.shown;
+        Screen {
+            on: self.host != HostState::Asleep && !idle,
+            layer: 7u8.saturating_sub(layers.leading_zeros() as u8),
+            mods: if self.leading { self.engine.mods() } else { 0 },
+            caps_lock: locks & 2 != 0,
+            half: (hardware.split != SplitConfig::None)
+                .then(|| Half { first: hardware.split.offset() == 0, connected: self.split.connected(self.now) }),
+        }
     }
 
     /// Whether a finger is on each pointing device, by its place in
@@ -444,6 +485,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             (false, (layers, locks)) if radio != 0 => (layers, locks & 7 | radio),
             (false, theirs) => theirs,
         };
+        self.shown = shown;
         let looks = IndicatorLooks {
             indicators: &config.indicators,
             levels: &config.indicator_levels,

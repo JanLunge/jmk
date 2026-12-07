@@ -46,6 +46,14 @@ pub enum Basic {
     /// Bluetooth profiles and the choice between USB and Bluetooth; on a
     /// keyboard without a radio it does nothing.
     Wireless(Wireless),
+    /// A key that stays down after a tap until the next key is pressed, so
+    /// that the two reach the computer together: F3 and then H types F3+H.
+    /// Pressed again before that, it lets go. Held, it is an ordinary key.
+    OneShotKey(u8),
+    /// The layer is on for the next key press only. Held, it is on while
+    /// held, as [`Basic::MomentaryLayer`]. Pressed again before another key,
+    /// it is off again.
+    OneShotLayer(u8),
 }
 
 /// Keys for the trackballs (or other motion sensors) of a keyboard.

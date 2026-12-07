@@ -7,6 +7,8 @@ import type {
   Contact,
   DeviceEvent,
   DeviceMessage,
+  DisplayConfig,
+  DisplayStatus,
   FoundSensor,
   Wireless,
   WirelessStatus,
@@ -355,6 +357,10 @@ export class KeyboardClient {
    * within HOST_SCROLL_MS, USB goes, or `false` is sent.
    */
   hostScroll = (on: boolean) => this.ok({ HostScroll: on })
+  /** This board's display, and whether it answers (see display.ts). */
+  display = (): Promise<DisplayStatus> => this.expect('GetDisplay', 'Display')
+  /** Set up this board's display, or remove it with null; takes effect at once, kept by `save`. */
+  setDisplay = (display: DisplayConfig | null) => this.ok({ SetDisplay: display })
 
   async actions(layer: number, count: number): Promise<Action[]> {
     const actions: Action[] = []

@@ -50,6 +50,18 @@ test('a keyboard file restores a board that is set up again', async ({ page }) =
   await expect(typed(page)).toHaveText('qb')
 })
 
+test('a virtual board takes a keyboard file written for an RP2040', async ({ page }) => {
+  await openDemo(page, 'twophase')
+  await expect(page.locator('[data-test=found]')).toBeVisible()
+  await page.locator('[data-test=restore-file]').setInputFiles(new URL('../../../keyboards/two-phase-pad.jmk.json', import.meta.url).pathname)
+  await expect(page.locator('[data-test=restore-dialog]')).toContainText('Two-phase pad')
+  await page.click('[data-test=restore-apply]')
+  await expect(page.locator('[data-test=rename]')).toHaveValue('Two-phase pad')
+  // Each letter in two presses: a key picks its legends, the next key's spot picks one.
+  for (const key of [0, 0, 0, 1, 5, 5]) await tap(page, key)
+  await expect(typed(page)).toHaveText('ngt')
+})
+
 test('setup: row ends give the picture; a macro pad is not asked for letter rows', async ({ page }) => {
   await openDemo(page, 'macropad')
   await expect(page.locator('[data-test=found]')).toBeVisible()

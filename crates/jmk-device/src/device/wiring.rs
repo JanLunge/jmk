@@ -4,6 +4,7 @@
 use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
 use jmk_proto::{
+    DisplayConfig,
     Doubles,
     Error,
     HardwareConfig,
@@ -39,7 +40,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &self.config.lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
-            &self.config.pointers,
+            self.config.parts(),
             &self.pins,
         )?;
         self.stop_probe();
@@ -60,7 +61,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &more,
             &self.config.lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
-            &self.config.pointers,
+            self.config.parts(),
             &self.pins,
         )?;
         self.stop_probe();
@@ -96,7 +97,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.more_wiring,
             &self.config.lighting,
             board,
-            &self.config.pointers,
+            self.config.parts(),
             &self.pins,
         )?;
         self.config.power = power;
@@ -113,6 +114,37 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         // into the new list.
         self.glides = super::glides_for(&self.config.pointers);
         self.fingers = [super::Finger::default(); MAX_POINTERS];
+        Ok(Response::Ok)
+    }
+
+    pub(super) fn set_display(&mut self, display: Option<DisplayConfig>) -> Result<Response, Error> {
+        if let Some(display) = &display {
+            if !display.fits() {
+                return Err(Error::OutOfRange);
+            }
+            // Would answer as one with a device beside it on the same bus.
+            if let Some((sda, scl)) = display.i2c() {
+                if self.config.pointers.iter().any(|pointer| {
+                    pointer.wiring.i2c() == Some((sda, scl)) && pointer.wiring.address() == Some(display.address)
+                }) {
+                    return Err(Error::DuplicatePin(sda));
+                }
+            }
+        }
+        let config = &self.config;
+        validate(
+            &config.hardware,
+            &config.more_wiring,
+            &config.lighting,
+            board_pins(&config.indicators, &config.power, config.light_power),
+            Parts { pointers: &config.pointers, display: display.as_ref() },
+            &self.pins,
+        )?;
+        let moved = |old: &Option<DisplayConfig>| old.as_ref().map(|old| (old.bus, old.address));
+        if moved(&display) != moved(&config.display) {
+            self.display_found = false;
+        }
+        self.config.display = display;
         Ok(Response::Ok)
     }
 
@@ -146,6 +178,14 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             {
                 return Err(Error::DuplicatePin(sda));
             }
+            if self
+                .config
+                .display
+                .as_ref()
+                .is_some_and(|display| display.i2c() == Some((sda, scl)) && display.address == address)
+            {
+                return Err(Error::DuplicatePin(sda));
+            }
         }
         let config = &self.config;
         validate(
@@ -153,7 +193,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &config.more_wiring,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
-            pointers,
+            Parts { pointers, display: config.display.as_ref() },
             &self.pins,
         )?;
         for (index, found) in self.found.iter_mut().enumerate() {
@@ -193,7 +233,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             .chain(config.hardware.reserved_pins.iter().copied())
             .chain(config.lighting.pin)
             .chain(board_pins(&config.indicators, &config.power, config.light_power))
-            .chain(pointer_pins(&config.pointers));
+            .chain(part_pins(config.parts()));
         used.fold(self.pins.usable(), |free, pin| free & !1u64.checked_shl(pin as u32).unwrap_or(0))
     }
 
@@ -201,7 +241,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
     /// light's and not a pointing device's.
     pub(super) fn check_free(&self, wanted: impl Iterator<Item = Pin> + Clone) -> Result<(), Error> {
         let lights = [self.config.lighting.pin, self.config.indicators.pin].into_iter().flatten();
-        let sensor = pointer_pins(&self.config.pointers);
+        let sensor = part_pins(self.config.parts());
         if let Some(pin) = lights.chain(sensor).find(|pin| wanted.clone().any(|w| w == *pin)) {
             return Err(Error::ReservedPin(pin));
         }
@@ -236,17 +276,17 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
 }
 
 /// `board` are the pins of the board's own parts: the plain light and the
-/// battery measurement; they may be reserved pins. `pointers` are the
-/// pointing devices.
+/// battery measurement; they may be reserved pins. `parts` are the pointing
+/// devices and the display.
 pub(super) fn validate(
     hardware: &HardwareConfig,
     more: &[MatrixConfig],
     lighting: &LightingConfig,
     board: impl Iterator<Item = Pin> + Clone,
-    pointers: &[Pointer],
+    parts: Parts<'_>,
     pins: &impl Pins,
 ) -> Result<(), Error> {
-    let sensor = pointer_pins(pointers);
+    let sensor = part_pins(parts);
     if hardware.split.offset() + hardware.local_positions(more) > MAX_KEYS {
         return Err(Error::TooManyKeys);
     }
@@ -269,6 +309,31 @@ pub(super) fn validate(
         seen |= 1 << pin;
     }
     check_pins(hardware.used_pins(more).chain(lighting.pin).chain(sensor), &hardware.reserved_pins, pins)
+}
+
+/// The parts on pins of their own besides the wiring: pointing devices and
+/// the display.
+#[derive(Clone, Copy)]
+pub(crate) struct Parts<'a> {
+    pub pointers: &'a [Pointer],
+    pub display: Option<&'a DisplayConfig>,
+}
+
+impl crate::config::Config {
+    pub(crate) fn parts(&self) -> Parts<'_> {
+        Parts { pointers: &self.pointers, display: self.display.as_ref() }
+    }
+}
+
+/// The pins of the pointing devices and the display, each once: I2C devices
+/// on the same two pins share them.
+fn part_pins(parts: Parts<'_>) -> impl Iterator<Item = Pin> + Clone + '_ {
+    let shared = parts
+        .display
+        .and_then(DisplayConfig::i2c)
+        .is_some_and(|bus| parts.pointers.iter().any(|pointer| pointer.wiring.i2c() == Some(bus)));
+    let display = parts.display.filter(|_| !shared).into_iter().flat_map(|display| display.bus.pins());
+    pointer_pins(parts.pointers).chain(display)
 }
 
 /// The pins of the pointing devices, each once: I2C devices on the same two

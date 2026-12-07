@@ -15,6 +15,9 @@ use jmk_proto::{
     ColorOrder,
     Contact,
     DiodeDirection,
+    DisplayConfig,
+    DisplayController,
+    DisplayStatus,
     Effect,
     EncoderConfig,
     Error,
@@ -2692,4 +2695,164 @@ fn a_board_without_a_radio_has_no_hosts_to_tell_of() {
         left.kb.request(Request::Wireless(jmk_core::Wireless::ForgetProfile)),
         Response::Error(Error::Unsupported)
     );
+}
+
+// --- The display -------------------------------------------------------------
+
+/// A 128 by 64 SH1106 on pins 14 and 15, turned round, with two layer names.
+fn oled() -> DisplayConfig {
+    DisplayConfig {
+        controller: DisplayController::Sh1106,
+        height: 64,
+        flip: true,
+        layer_names: ["Base", "Nav"].into_iter().map(|name| name.try_into().unwrap()).collect(),
+        ..DisplayConfig::new(14, 15)
+    }
+}
+
+fn display_of(rig: &mut Rig) -> DisplayStatus {
+    match rig.kb.request(Request::GetDisplay) {
+        Response::Display(status) => status,
+        other => panic!("expected the display, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_display_is_set_kept_and_removed() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    assert_eq!(display_of(&mut rig), DisplayStatus { config: None, found: false });
+    rig.ok(Request::SetDisplay(Some(oled())));
+    rig.run(2);
+    assert_eq!(display_of(&mut rig), DisplayStatus { config: Some(oled()), found: true });
+
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    rig.run(2);
+    assert_eq!(display_of(&mut rig), DisplayStatus { config: Some(oled()), found: true });
+
+    rig.ok(Request::SetDisplay(None));
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(display_of(&mut rig), DisplayStatus { config: None, found: false });
+    // The keys are as they were.
+    assert_eq!(rig.kb.request(Request::GetHardware), Response::Hardware(direct(&[2, 3, 4])));
+}
+
+#[test]
+fn a_displays_pins_are_its_own_but_a_trackpad_may_share_them() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    // Not on a key's pin, nor two lines on one pin.
+    rig.refused(Request::SetDisplay(Some(DisplayConfig::new(2, 15))), Error::DuplicatePin(2));
+    rig.refused(Request::SetDisplay(Some(DisplayConfig::new(15, 15))), Error::OutOfRange);
+    // Only what the firmware can drive.
+    rig.refused(Request::SetDisplay(Some(DisplayConfig { address: 0x3E, ..oled() })), Error::OutOfRange);
+    rig.refused(Request::SetDisplay(Some(DisplayConfig { height: 48, ..oled() })), Error::OutOfRange);
+    rig.refused(Request::SetDisplay(Some(DisplayConfig { widgets: 16, ..oled() })), Error::OutOfRange);
+    // No driver speaks SPI to a display yet.
+    let spi = Bus::Spi(SpiPins { sck: 10, mosi: 11, miso: 12, cs: 13 });
+    rig.refused(Request::SetDisplay(Some(DisplayConfig { bus: spi, ..oled() })), Error::OutOfRange);
+
+    // A trackpad on the same two pins shares the bus.
+    rig.ok(pointers(&[pad(false)]));
+    rig.ok(Request::SetDisplay(Some(oled())));
+    // But a bus that shares only one pin with it is wired wrong.
+    rig.refused(Request::SetDisplay(Some(DisplayConfig::new(14, 17))), Error::DuplicatePin(14));
+    // The keys, the lights and a trackball cannot take its pins.
+    rig.refused(Request::SetHardware(direct(&[2, 3, 15])), Error::DuplicatePin(15));
+    let lights = LightingConfig { pin: Some(14), ..LightingConfig::NONE };
+    assert!(matches!(rig.kb.request(Request::SetLighting(lights)), Response::Error(_)));
+    let clash = Pointer {
+        wiring: PointerWiring::new(Chip::Pmw33xx, Bus::Spi(SpiPins { sck: 15, mosi: 21, miso: 22, cs: 23 })),
+        ..ball(false)
+    };
+    rig.refused(pointers(&[pad(false), clash]), Error::DuplicatePin(15));
+    // Without the trackpad the display keeps its pins.
+    rig.ok(pointers(&[]));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 14])), Error::DuplicatePin(14));
+    assert_eq!(display_of(&mut rig).config, Some(oled()));
+    // Nor can wiring detection or a search for I2C devices touch them.
+    rig.refused(Request::StartProbe([14, 20].into_iter().collect()), Error::ReservedPin(14));
+}
+
+/// What the display shows now.
+fn screen_of(rig: &Rig) -> jmk_device::display::Screen {
+    rig.kb.display().expect("a display").1
+}
+
+#[test]
+fn the_display_follows_the_layer_the_modifiers_and_caps_lock() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetLayerCount(2));
+    let keys = [Action::Basic(Basic::MomentaryLayer(1)), Action::Basic(Basic::Mods(0x02))];
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: keys.into_iter().collect() });
+    assert!(rig.kb.display().is_none());
+    rig.ok(Request::SetDisplay(Some(oled())));
+    rig.run(2);
+    let screen = screen_of(&rig);
+    assert!(screen.on);
+    assert_eq!((screen.layer, screen.mods, screen.caps_lock, screen.half), (0, 0, false, None));
+
+    rig.kb.set_key(0, true);
+    rig.kb.set_key(1, true);
+    rig.kb.set_locks(0b010);
+    rig.run(10);
+    let screen = screen_of(&rig);
+    assert_eq!((screen.layer, screen.mods, screen.caps_lock), (1, 0x02, true));
+    // Drawn as the firmware draws it: the layer's name first.
+    let (config, _, frame) = rig.kb.display().unwrap();
+    let mut alone = jmk_device::display::Frame::new();
+    jmk_device::display::draw(&DisplayConfig { widgets: DisplayConfig::LAYER, ..config.clone() }, &screen, &mut alone);
+    assert!((0..128).all(|x| (0..20).all(|y| frame.get(x, y) == alone.get(x, y))), "the name Nav at the top");
+}
+
+#[test]
+fn the_display_goes_dark_while_the_computer_sleeps() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetDisplay(Some(oled())));
+    rig.run(2);
+    assert!(screen_of(&rig).on);
+    rig.kb.set_computer_asleep(true);
+    rig.run(2);
+    assert!(!screen_of(&rig).on);
+    let (_, _, frame) = rig.kb.display().unwrap();
+    assert!((0..128).all(|x| (0..64).all(|y| !frame.get(x, y))));
+    rig.kb.set_computer_asleep(false);
+    rig.run(2);
+    assert!(screen_of(&rig).on);
+}
+
+#[test]
+fn the_display_goes_dark_after_the_boards_sleep_time() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetDisplay(Some(oled())));
+    rig.ok(Request::SetPower(PowerConfig { sleep_after_min: 1, ..PowerConfig::DEFAULT }));
+    rig.run(59_000);
+    assert!(screen_of(&rig).on);
+    rig.run(2_000);
+    assert!(!screen_of(&rig).on);
+    // A key wakes it.
+    rig.kb.set_key(0, true);
+    rig.run(10);
+    assert!(screen_of(&rig).on);
+}
+
+#[test]
+fn each_halfs_display_says_which_half_it_is_and_whether_the_other_is_there() {
+    let (mut left, mut right) = split_pair();
+    left.ok(Request::SetDisplay(Some(oled())));
+    right.ok(Request::SetDisplay(Some(oled())));
+    run_both(&mut left, &mut right, 400);
+    let half = |rig: &Rig| screen_of(rig).half.expect("a half");
+    assert!(half(&left).first && half(&left).connected);
+    assert!(!half(&right).first && half(&right).connected);
+    right.kb.set_cable(false);
+    left.kb.set_cable(false);
+    run_both(&mut left, &mut right, 2_000);
+    assert!(!half(&left).connected);
+    assert!(!half(&right).connected);
 }

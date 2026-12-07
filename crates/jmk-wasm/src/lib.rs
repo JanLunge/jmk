@@ -8,12 +8,17 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use jmk_device::display::{
+    Frame,
+    Screen,
+};
 use jmk_proto::frame::{
     self,
     Assembler,
 };
 use jmk_proto::{
     DeviceMessage,
+    DisplayConfig,
     Request,
 };
 use jmk_sim::{
@@ -103,6 +108,18 @@ enum Command {
     },
     /// The firmware version this app was built with, and so carries.
     Version,
+    /// Draw a display as the firmware does, showing `screen`: its rows of
+    /// eight pixels (pages), each 128 bytes of one column of pixels with the
+    /// top one in bit 0.
+    DrawDisplay {
+        config: Box<DisplayConfig>,
+        screen: Screen,
+    },
+    /// What a virtual keyboard's display shows now, drawn as `DrawDisplay`
+    /// draws it, with the state it shows; null without a display.
+    Display {
+        id: u32,
+    },
 }
 
 #[derive(Default)]
@@ -220,7 +237,21 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
             keyboard(state, id)?.reboot();
             Ok(Value::Null)
         }
+        Command::DrawDisplay { config, screen } => {
+            let mut frame = Frame::new();
+            jmk_device::display::draw(&config, &screen, &mut frame);
+            Ok(json!({ "pages": pages(&config, &frame) }))
+        }
+        Command::Display { id } => Ok(match keyboard(state, id)?.display() {
+            Some((config, screen, frame)) => json!({ "pages": pages(&config, &frame), "screen": screen }),
+            None => Value::Null,
+        }),
     }
+}
+
+/// The pages of `frame` the display has.
+fn pages(config: &DisplayConfig, frame: &Frame) -> Vec<Vec<u8>> {
+    frame.0.iter().take(config.height as usize / 8).map(|page| page.to_vec()).collect()
 }
 
 // --- WebAssembly interface -------------------------------------------------

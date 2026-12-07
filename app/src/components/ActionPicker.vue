@@ -5,12 +5,12 @@
 // drag it onto any key.
 import { computed, ref, watch } from 'vue'
 import { startDrag, type Dragged } from '../lib/drag'
-import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
+import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
 import type { Action, Basic } from '../lib/protocol'
 import { BLUETOOTH_PROFILES } from '../lib/client'
-import { canMouse, canTrackball, hasWirelessKeys, macroLabel, type Session } from '../lib/session'
+import { canMouse, canOneShot, canTrackball, hasWirelessKeys, macroLabel, type Session } from '../lib/session'
 import MacroEditor from './MacroEditor.vue'
 
 const props = defineProps<{
@@ -44,6 +44,12 @@ const search = ref('')
 watch(search, (text) => text && props.minimized && emit('minimize', false))
 /** Modifiers to send together with the next key picked. */
 const withMods = ref(0)
+/** The next key picked becomes one-shot: it stays down until the key after it. Not together with modifiers. */
+const once = ref(false)
+watch(withMods, (mods) => mods && (once.value = false))
+watch(once, (on) => on && (withMods.value = 0))
+/** Modifiers chosen on the One-shot page, to put on a key together. */
+const onceMods = ref(0)
 /** For a hold-tap: which of its two actions is being chosen. */
 const slot = ref<'tap' | 'hold'>('tap')
 
@@ -83,7 +89,8 @@ function onDragEnd(event: DragEvent) {
   if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= NUDGE) start.target.click()
 }
 
-const keyBasic = (usage: number): Basic => (withMods.value ? { ModKey: { mods: withMods.value, key: usage } } : { Key: usage })
+const keyBasic = (usage: number): Basic =>
+  once.value && canOneShot(props.session) ? { OneShotKey: usage } : withMods.value ? { ModKey: { mods: withMods.value, key: usage } } : { Key: usage }
 
 function toggleHoldTap() {
   // Each selected key keeps what it does when tapped: only "when held" is switched on or off.
@@ -103,7 +110,7 @@ const current = computed<Basic | undefined>(() => {
 const isKey = (usage: number) => {
   const basic = current.value
   if (!basic || basic === 'None') return false
-  return ('Key' in basic && basic.Key === usage) || ('ModKey' in basic && basic.ModKey.key === usage)
+  return ('Key' in basic && basic.Key === usage) || ('ModKey' in basic && basic.ModKey.key === usage) || ('OneShotKey' in basic && basic.OneShotKey === usage)
 }
 /** The macro on the selected key, if it plays one. */
 const chosenMacro = computed(() => (typeof current.value === 'object' && 'Macro' in current.value ? current.value.Macro : undefined))
@@ -181,6 +188,8 @@ const home = computed<TabId | undefined>(() => {
   if (props.action === 'Transparent' || basic === 'None') return 'more'
   if (!basic || props.mixed) return undefined
   if ('Key' in basic) return ON_BOARD.has(basic.Key) ? 'keys' : 'more'
+  if ('OneShotKey' in basic) return ON_BOARD.has(basic.OneShotKey) ? 'keys' : 'more'
+  if ('OneShotLayer' in basic) return 'layers'
   if ('ModKey' in basic) return modKeyChar(basic.ModKey.mods, basic.ModKey.key) ? 'symbols' : ON_BOARD.has(basic.ModKey.key) ? 'keys' : 'more'
   if ('MomentaryLayer' in basic || 'ToggleLayer' in basic || 'ToLayer' in basic) return 'layers'
   if ('OneShotMods' in basic) return 'mods'
@@ -253,6 +262,7 @@ const summary = computed(() => {
           {{ mod.label }}
         </button>
         <button class="chip-btn" :class="{ on: withMods & ALTGR_BIT }" title="The right Alt key, which many languages use for a third character on a key" data-test="with-AltGr" @click="withMods ^= ALTGR_BIT">{{ language().platform === 'mac' ? 'ROption' : 'AltGr' }}</button>
+        <button v-if="canOneShot(session)" class="chip-btn" :class="{ on: once }" title="The key you pick stays down after a tap until you press the next key, so the two go together: F3, then H, is F3+H" data-test="once" @click="once = !once">once</button>
       </div>
     </div>
 
@@ -303,7 +313,7 @@ const summary = computed(() => {
       </div>
 
       <section v-else-if="tab === 'layers'" class="page scroll">
-        <p class="muted small">A key that takes you to another layer: only while you hold it, switched on and off with a tap, or for good until you switch back.</p>
+        <p class="muted small">A key that takes you to another layer: only while you hold it, switched on and off with a tap, or for good until you switch back.<template v-if="canOneShot(session)"> “Next key” is on for one key press only.</template></p>
         <p v-if="!otherLayers.length" class="muted">There is only one layer so far. Add another above the keyboard first.</p>
         <div class="layer-rows">
           <div v-for="layer in otherLayers" :key="layer" class="layer-row" :style="layerStyle(layer)">
@@ -311,6 +321,7 @@ const summary = computed(() => {
             <button class="key-btn tint" :class="{ on: same({ MomentaryLayer: layer }) }" :data-test="'layer-hold-' + layer" draggable="true" @dragstart="drag($event, { basic: { MomentaryLayer: layer } })" @click="choose({ MomentaryLayer: layer })">while held</button>
             <button class="key-btn tint" :class="{ on: same({ ToggleLayer: layer }) }" :data-test="'layer-toggle-' + layer" draggable="true" @dragstart="drag($event, { basic: { ToggleLayer: layer } })" @click="choose({ ToggleLayer: layer })">on / off</button>
             <button class="key-btn tint" :class="{ on: same({ ToLayer: layer }) }" :data-test="'layer-to-' + layer" draggable="true" @dragstart="drag($event, { basic: { ToLayer: layer } })" @click="choose({ ToLayer: layer })">switch to</button>
+            <button v-if="canOneShot(session)" class="key-btn tint" :class="{ on: same({ OneShotLayer: layer }) }" title="Tap it and only the next key comes from this layer; hold it and it works like “while held”" :data-test="'layer-once-' + layer" draggable="true" @dragstart="drag($event, { basic: { OneShotLayer: layer } })" @click="choose({ OneShotLayer: layer })">next key</button>
           </div>
         </div>
       </section>
@@ -322,6 +333,19 @@ const summary = computed(() => {
             {{ mod.label }} once
           </button>
         </div>
+        <template v-if="canOneShot(session)">
+          <p class="muted small">Several modifiers for the next key, such as Ctrl and Shift together:</p>
+          <div class="row mods">
+            <button v-for="mod in MOD_BITS" :key="mod.bit" class="chip-btn" :class="{ on: onceMods & mod.bit }" :data-test="'once-mod-' + mod.label" @click="onceMods ^= mod.bit">{{ mod.label }}</button>
+            <button class="key-btn" :disabled="!onceMods" :class="{ on: !!onceMods && same({ OneShotMods: onceMods }) }" data-test="once-mods" draggable="true" @dragstart="drag($event, { basic: { OneShotMods: onceMods } })" @click="choose({ OneShotMods: onceMods })">
+              {{ onceMods ? `${modsLabel(onceMods)} once` : 'Pick modifiers' }}
+            </button>
+          </div>
+          <p class="muted small">Any other key can be one-shot as well. It stays down after a tap until you press the next key, so F3 and then H reach the computer as F3+H. Tapped twice it is an ordinary tap; held it is an ordinary key. A layer for the next key only is on the Layers page.</p>
+          <div class="row">
+            <button class="key-btn" data-test="pick-once" @click="((once = true), (tab = 'keys'))">Pick a key to make one-shot</button>
+          </div>
+        </template>
       </section>
 
       <section v-else-if="tab === 'symbols'" class="page scroll">

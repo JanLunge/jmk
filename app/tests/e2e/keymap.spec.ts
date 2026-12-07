@@ -48,6 +48,40 @@ test('layers and hold-tap', async ({ page }) => {
   await expect(typed(page)).toHaveText('b1ccB')
 })
 
+test('one-shot: a layer for the next key, and any key held until the next one', async ({ page }) => {
+  await openDemo(page, 'macropad')
+  await runWizard(page)
+  await page.click('[data-test=add-layer]')
+  await assign(page, 1, 0x1e) // layer 1: second key is "1"
+  await page.click('[data-test=layer-0]')
+  const select = async (pos: number) => {
+    await page.locator(`[data-test=keymap-board] [data-pos="${pos}"]`).dispatchEvent('pointerdown')
+    await page.dispatchEvent('body', 'pointerup')
+  }
+  await select(0)
+  await page.click('[data-test=tab-layers]')
+  await page.click('[data-test=layer-once-1]')
+  await expect(page.locator('[data-test=action-description]')).toContainText('Layer 1 for the next key')
+
+  // Only the key right after it comes from layer 1.
+  await tap(page, 0)
+  await tap(page, 1)
+  await tap(page, 1)
+  await expect(typed(page)).toHaveText('1b')
+
+  // Left Shift as a one-shot key: it stays down for the next key only.
+  await select(0)
+  await page.click('[data-test=tab-mods]')
+  await page.click('[data-test=pick-once]')
+  await expect(page.locator('[data-test=once]')).toHaveClass(/on/)
+  await page.click('.picker [data-usage="225"]')
+  await expect(page.locator('[data-test=action-description]')).toContainText('held until the next key')
+  await tap(page, 0)
+  await tap(page, 2)
+  await tap(page, 2)
+  await expect(typed(page)).toHaveText('1bCc')
+})
+
 test('keymap: several keys are selected and changed together', async ({ page }) => {
   await openDemo(page, 'macropad')
   await runWizard(page)

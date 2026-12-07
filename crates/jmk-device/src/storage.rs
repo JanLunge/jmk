@@ -21,6 +21,7 @@ use jmk_core::{
     ComboOptions,
 };
 use jmk_proto::{
+    DisplayConfig,
     Doubles,
     HardwareConfig,
     Indicators,
@@ -188,6 +189,12 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     put(buf, &mut used, &config.indicator_levels)?;
     put(buf, &mut used, &config.power)?;
     put(buf, &mut used, &config.pointers)?;
+    // Only when there is one: firmware from before displays (protocol 31
+    // and older) refuses a save with more than it knows, and would start from
+    // defaults after going back to it.
+    if config.display.is_some() {
+        put(buf, &mut used, &config.display)?;
+    }
     Some(used)
 }
 
@@ -233,11 +240,14 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     } else {
         take(&mut bytes)?
     };
+    // Saves from before displays end here.
+    let display: Option<DisplayConfig> = if bytes.is_empty() { None } else { take(&mut bytes)? };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
         && power_fits(&power)
-        && pointers_fit(&pointers);
+        && pointers_fit(&pointers)
+        && display.as_ref().is_none_or(DisplayConfig::fits);
     if !fits || !bytes.is_empty() {
         return None;
     }
@@ -256,6 +266,7 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     config.indicator_levels = indicator_levels;
     config.power = power;
     config.pointers = pointers;
+    config.display = display;
     Some(())
 }
 
@@ -346,6 +357,7 @@ mod tests {
             ..Pointer::new(PointerWiring::new(Chip::Cirque, Bus::I2c(I2cPins { sda: 14, scl: 15 })))
         };
         config.pointers = [ball, pad].into_iter().collect();
+        config.display = Some(DisplayConfig { height: 64, ..DisplayConfig::new(14, 15) });
         config
     }
 
@@ -360,6 +372,8 @@ mod tests {
     /// The payload of a JMK2 save, as firmware for protocol 27 to 30 wrote
     /// it: the pointers last, in the shape before.
     fn encode_jmk2(config: &mut Config, buf: &mut [u8]) -> usize {
+        // JMK2 knew nothing of displays.
+        config.display = None;
         let pointers = core::mem::take(&mut config.pointers);
         // Without pointers the list is one byte, its length 0.
         let len = encode(config, buf).unwrap() - 1;
@@ -379,6 +393,7 @@ mod tests {
             (&b.scan, &b.doubles, b.light_power, &b.indicator_levels, &b.power)
         );
         assert_eq!(a.pointers, b.pointers);
+        assert_eq!(a.display, b.display);
     }
 
     #[test]
@@ -477,6 +492,21 @@ mod tests {
     }
 
     #[test]
+    fn a_save_without_a_display_ends_where_older_firmware_expects() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        let with = encode(&config, &mut buf).unwrap();
+        config.display = None;
+        let without = encode(&config, &mut buf).unwrap();
+        // Nothing is added for no display, so firmware from before
+        // displays still reads the save.
+        assert!(without < with);
+        let mut loaded = sample();
+        assert!(decode(&buf[..without], &mut loaded, false).is_some());
+        assert_eq!(loaded.display, None);
+    }
+
+    #[test]
     fn a_jmk2_save_loads_and_the_next_save_is_jmk3() {
         let mut storage = storage();
         let mut config = sample();
@@ -497,7 +527,8 @@ mod tests {
     #[test]
     fn a_jmk1_save_loads_and_the_next_save_is_jmk3() {
         let mut storage = storage();
-        let config = sample();
+        // JMK1 knew nothing of displays.
+        let config = Box::new(Config { display: None, ..*sample() });
         write_jmk1(&mut storage, &config);
         let mut loaded = Box::new(Config::new());
         assert!(storage.load(&mut loaded));

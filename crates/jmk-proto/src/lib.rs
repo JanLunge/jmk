@@ -44,8 +44,10 @@ use serde::{
 /// [`Request::ForgetOtherHalf`]; 31 a pointer is a chip on a bus, with a
 /// ready pin ([`PointerWiring`]), in [`Request::SetPointers`] and
 /// [`Response::Pointers`]. An app for 27 to 30 sends the shape before, which
-/// this firmware does not read: it must not set pointers.
-pub const PROTOCOL_VERSION: u16 = 31;
+/// this firmware does not read: it must not set pointers;
+/// 32 [`jmk_core::Basic::OneShotKey`], [`jmk_core::Basic::OneShotLayer`]
+/// and an OLED display, [`Request::SetDisplay`].
+pub const PROTOCOL_VERSION: u16 = 32;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -54,7 +56,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 4);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 5);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -434,6 +436,16 @@ pub enum Bus {
     Spi(SpiPins),
 }
 
+impl Bus {
+    /// Its pins: SDA and SCL, or the four of SPI.
+    pub fn pins(&self) -> Vec<Pin, 4> {
+        match *self {
+            Bus::I2c(I2cPins { sda, scl }) => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+            Bus::Spi(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
+        }
+    }
+}
+
 /// What a pointing device is, and how it is wired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerWiring {
@@ -472,10 +484,7 @@ impl PointerWiring {
 
     /// The pins of its bus.
     pub fn bus_pins(&self) -> Vec<Pin, 4> {
-        match self.bus {
-            Bus::I2c(I2cPins { sda, scl }) => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
-            Bus::Spi(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
-        }
+        self.bus.pins()
     }
 
     /// Every pin it uses: its bus's and its ready pin.
@@ -603,6 +612,100 @@ impl Pointer {
 pub struct PointerStatus {
     pub pointer: Pointer,
     /// It answers on its pins.
+    pub found: bool,
+}
+
+/// The chip behind a small OLED display. Both take the same commands, but
+/// the SH1106 keeps 132 columns of which the screen shows the middle 128.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayController {
+    Ssd1306,
+    Sh1106,
+}
+
+impl DisplayController {
+    /// Whether the firmware drives it over this bus. Both chips also have an
+    /// SPI mode, which no driver takes yet.
+    pub fn takes(self, bus: &Bus) -> bool {
+        matches!(bus, Bus::I2c(_))
+    }
+}
+
+/// Characters of a layer's name a display has room for.
+pub const MAX_DISPLAY_NAME: usize = 10;
+
+/// An OLED display, 128 pixels wide. Like a pointing device
+/// ([`PointerWiring`]) it is a chip on a bus; the firmware drives it on I2C,
+/// where other devices (a trackpad) may share its two pins. The app chooses
+/// what it shows from a few widgets; the firmware draws them. Each half of a
+/// split has its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayConfig {
+    pub bus: Bus,
+    /// Its 7-bit I2C address: 0x3C, or 0x3D when the module is set to it.
+    pub address: u8,
+    pub controller: DisplayController,
+    /// 32 or 64 pixels.
+    pub height: u8,
+    /// Turned round by 180 degrees.
+    pub flip: bool,
+    /// What it shows, one bit each: [`DisplayConfig::LAYER`] and the others.
+    pub widgets: u8,
+    /// What to call each layer, by its number; a layer without a name shows
+    /// as "Layer 2". Printable ASCII; other characters show as "?".
+    pub layer_names: Vec<String<MAX_DISPLAY_NAME>, MAX_LAYERS>,
+}
+
+impl DisplayConfig {
+    /// The active layer, by its name.
+    pub const LAYER: u8 = 1;
+    /// The modifiers held.
+    pub const MODS: u8 = 2;
+    /// Whether Caps Lock is on.
+    pub const CAPS: u8 = 4;
+    /// On a split: which half this is, and whether the other one is there.
+    pub const HALF: u8 = 8;
+    pub const ALL_WIDGETS: u8 = 15;
+    pub const ADDRESSES: [u8; 2] = [0x3C, 0x3D];
+
+    /// The usual display: an SSD1306 of 128 by 32 at 0x3C on the I2C bus of
+    /// these two pins, showing everything.
+    pub fn new(sda: Pin, scl: Pin) -> Self {
+        DisplayConfig {
+            bus: Bus::I2c(I2cPins { sda, scl }),
+            address: 0x3C,
+            controller: DisplayController::Ssd1306,
+            height: 32,
+            flip: false,
+            widgets: Self::ALL_WIDGETS,
+            layer_names: Vec::new(),
+        }
+    }
+
+    /// Whether the firmware can drive it as set.
+    pub fn fits(&self) -> bool {
+        let pins = self.bus.pins();
+        self.controller.takes(&self.bus)
+            && Self::ADDRESSES.contains(&self.address)
+            && matches!(self.height, 32 | 64)
+            && self.widgets & !Self::ALL_WIDGETS == 0
+            && pins.iter().enumerate().all(|(index, pin)| !pins[..index].contains(pin))
+    }
+
+    /// The I2C bus it sits on, as (SDA, SCL), if it is on I2C.
+    pub fn i2c(&self) -> Option<(Pin, Pin)> {
+        match self.bus {
+            Bus::I2c(I2cPins { sda, scl }) => Some((sda, scl)),
+            Bus::Spi(_) => None,
+        }
+    }
+}
+
+/// [`Response::Display`]: the display as configured, if there is one, and
+/// whether it answers on its pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayStatus {
+    pub config: Option<DisplayConfig>,
     pub found: bool,
 }
 
@@ -1207,6 +1310,13 @@ pub enum Request {
     /// told: one that still holds the old keys turns the other away.
     /// Refused with [`Error::Unsupported`] by a board without a radio.
     ForgetOtherHalf,
+    /// The display, answered with [`Response::Display`].
+    GetDisplay,
+    /// Set up the display, or remove it with `None`. Takes effect at once.
+    /// Its pins must be free like those of the wiring, but may be shared
+    /// with a trackpad on the same two pins. Firmware before protocol 32
+    /// does not know this request.
+    SetDisplay(Option<DisplayConfig>),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1275,6 +1385,7 @@ pub enum Response {
     Sensors(Vec<FoundSensor, MAX_FOUND_SENSORS>),
     Pointers(Vec<PointerStatus, MAX_POINTERS>),
     Wireless(WirelessStatus),
+    Display(DisplayStatus),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

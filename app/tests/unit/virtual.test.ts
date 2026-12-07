@@ -597,3 +597,27 @@ describe('lights and pictures', () => {
     expect(await during(session.client.combos())).toEqual([combos[0]])
   })
 })
+
+describe('the two-phase pad keyboard file', () => {
+  it('types a letter from the first key pressed and the spot of the second', { timeout: 20_000 }, async () => {
+    const definition = parseDefinition(readFileSync(new URL('../../../keyboards/two-phase-pad.jmk.json', import.meta.url), 'utf8'))
+    const { session, transport, typed } = await open('twophase')
+    await during(applyDefinition(session, definition))
+    typed.splice(0)
+    const tap = (key: number) => {
+      transport.setKey(key, true)
+      advanceVirtualTime(30)
+      transport.setKey(key, false)
+      advanceVirtualTime(30)
+    }
+    const report = (typed: HostEvent[]) =>
+      typed.flatMap((e) => ('Keyboard' in e && e.Keyboard.keys.length ? [[e.Keyboard.mods, ...e.Keyboard.keys]] : []))
+    tap(0); tap(0) // n, the green one: the same key twice
+    tap(0); tap(1) // g
+    tap(5); tap(5) // t
+    tap(3); tap(0) // !, shifted
+    tap(2); tap(6) // a first press, then SPC types a space and ends it
+    tap(7) // DEL deletes
+    expect(report(typed)).toEqual([[0, 0x11], [0, 0x0a], [0, 0x17], [2, 0x1e], [0, 0x2c], [0, 0x2a]])
+  })
+})

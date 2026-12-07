@@ -4,9 +4,11 @@ import BluetoothCard from '../components/BluetoothCard.vue'
 import BoardDiagram, { type PinRole } from '../components/BoardDiagram.vue'
 import SmoothScrollCard from '../components/SmoothScrollCard.vue'
 import HalfSwitch from '../components/HalfSwitch.vue'
+import { displayPins } from '../lib/display'
 import { pointerPins } from '../lib/pointers'
 import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
+import DisplayCard from '../components/DisplayCard.vue'
 import { app, attempt, cabled, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
@@ -17,7 +19,7 @@ import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../li
 import { PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { addKey, canDisplay, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -100,6 +102,8 @@ const roles = computed(() => {
   const link = linkPins(hardware.value)
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
   props.session.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
+  const display = props.session.display.config
+  if (display) displayPins(display).forEach((pin) => map.set(pin, 'display'))
   return map
 })
 const hasPointers = computed(() => props.session.pointers.length > 0)
@@ -530,6 +534,7 @@ async function toBootloader(erase = false) {
         <TouchpadCard :session="session" />
       </div>
       <SmoothScrollCard v-if="smoothScrollHere" />
+      <DisplayCard v-if="canDisplay(session)" :session="session" />
 
       <div v-if="hardware.matrix !== 'None'" class="card col">
         <h2>A key is missing</h2>
@@ -665,6 +670,7 @@ async function toBootloader(erase = false) {
         <span class="chip"><i style="background: #ff8fb1" />cable</span>
         <span class="chip"><i style="background: var(--danger)" />protected</span>
         <span v-if="hasPointers" class="chip"><i style="background: #3cc8b4" />trackball / trackpad</span>
+        <span v-if="session.display.config" class="chip"><i style="background: #e0c341" />display</span>
       </div>
     </div>
   </div>

@@ -5,6 +5,10 @@ use jmk_core::{
     MouseReport,
     Output,
 };
+use jmk_device::display::{
+    Frame,
+    Screen,
+};
 use jmk_device::{
     Board,
     Config,
@@ -20,6 +24,7 @@ use jmk_proto::frame::{
 };
 use jmk_proto::{
     DeviceMessage,
+    DisplayConfig,
     Error,
     LinkConfig,
     Mcu,
@@ -326,6 +331,8 @@ impl VirtualKeyboard {
             let mut nowhere = HostLog::default();
             let host = if *usb { host } else { &mut nowhere };
             let event = |event| push(to_host, &DeviceMessage::Event(event));
+            // A simulated display is always there.
+            device.set_display_found(true);
             match link {
                 Some(link) => device.poll(*now, host, link, event),
                 None => device.poll(*now, host, &mut (), event),
@@ -338,6 +345,16 @@ impl VirtualKeyboard {
                 None => {}
             }
         }
+    }
+
+    /// What its display shows now, if it has one: the state it is drawn
+    /// from and the pixels, as the firmware draws them.
+    pub fn display(&self) -> Option<(DisplayConfig, Screen, Frame)> {
+        let config = self.device.display()?.clone();
+        let screen = self.device.screen();
+        let mut frame = Frame::new();
+        jmk_device::display::draw(&config, &screen, &mut frame);
+        Some((config, screen, frame))
     }
 
     /// Deliver one 64-byte report from the configurator.
