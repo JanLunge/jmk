@@ -86,6 +86,8 @@ usage: jmk [--device <chip id>] <command>
                                 add a Cirque trackpad on I2C; with scroll it turns the wheel
   add-spi-trackpad <sck> <mosi> <miso> <cs> [scroll]
                                 add a Cirque trackpad set for SPI (pads SCK, SI, SO, SS)
+  add-azoteq-trackpad <sda> <scl> [scroll]
+                                add an Azoteq trackpad (TPS43, TPS65) on I2C
   remove-pointer <number>       take out a trackball or trackpad, by its number in pointers
   pointer-setting <number> <setting> <value|default>
                                 glide-friction (1/256 counts per 10 ms, 0 cruises),
@@ -237,7 +239,7 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             for (number, PointerStatus { pointer, found }) in list.iter().enumerate() {
                 let what = match pointer.wiring.chip {
                     Chip::Pmw33xx => format!("trackball  {}, {} cpi", bus_text(&pointer.wiring.bus), pointer.cpi),
-                    Chip::Cirque => format!("trackpad   {}", bus_text(&pointer.wiring.bus)),
+                    Chip::Cirque | Chip::Iqs5xx => format!("trackpad   {}", bus_text(&pointer.wiring.bus)),
                 };
                 let ready = pointer.wiring.ready.map(|pin| format!(", ready {pin}")).unwrap_or_default();
                 let role = if pointer.scroll { "scrolls" } else { "points" };
@@ -256,6 +258,10 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
         ["add-spi-trackpad", sck, mosi, miso, cs, rest @ ..] => {
             let bus = Bus::Spi(SpiPins { sck: pin(sck)?, mosi: pin(mosi)?, miso: pin(miso)?, cs: pin(cs)? });
             add_pointer(open()?, PointerWiring::new(Chip::Cirque, bus), scroll_word(rest)?)
+        }
+        ["add-azoteq-trackpad", sda, scl, rest @ ..] => {
+            let bus = Bus::I2c(I2cPins { sda: pin(sda)?, scl: pin(scl)? });
+            add_pointer(open()?, PointerWiring::new(Chip::Iqs5xx, bus), scroll_word(rest)?)
         }
         ["remove-pointer", number] => {
             let number: usize = number.parse().map_err(|_| format!("bad number {number}"))?;
@@ -302,7 +308,7 @@ fn known_device(address: u8) -> Option<&'static str> {
         0x38..=0x3F => Some("PCF8574A pin expander, not supported yet"),
         0x50..=0x57 => Some("EEPROM, not supported yet"),
         0x5A => Some("DRV2605L haptic driver, not supported yet"),
-        0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65), not supported yet"),
+        0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65)"),
         _ => None,
     }
 }

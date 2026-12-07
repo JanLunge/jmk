@@ -33,7 +33,7 @@ struct Pointer: wiring cpi swap_xy invert_x invert_y scroll scroll_counts settin
 enum PointerSetting: GlideFriction GlideSpeedThreshold TapMs TapTravel TapDragMs Rotation
 struct PointerWiring: chip bus ready
 struct PointerStatus: pointer found
-enum Chip: Pmw33xx Cirque
+enum Chip: Pmw33xx Cirque Iqs5xx
 enum Bus: I2c Spi
 struct I2cPins: sda scl
 enum Action: Transparent Basic HoldTap

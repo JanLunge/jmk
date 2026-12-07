@@ -395,14 +395,16 @@ pub enum Chip {
     /// A Cirque Pinnacle trackpad, on I2C (at its address 0x2A) or on SPI,
     /// as the module is set.
     Cirque,
+    /// An Azoteq IQS5xx trackpad (TPS43, TPS65), on I2C at its address 0x74.
+    Iqs5xx,
 }
 
 impl Chip {
     /// Whether the chip talks over this bus.
     pub fn takes(self, bus: &Bus) -> bool {
         match (self, bus) {
-            (Chip::Pmw33xx, Bus::Spi(_)) | (Chip::Cirque, _) => true,
-            (Chip::Pmw33xx, Bus::I2c(_)) => false,
+            (Chip::Pmw33xx, Bus::Spi(_)) | (Chip::Cirque, _) | (Chip::Iqs5xx, Bus::I2c(_)) => true,
+            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Iqs5xx, Bus::Spi(_)) => false,
         }
     }
 
@@ -411,6 +413,7 @@ impl Chip {
         match self {
             Chip::Pmw33xx => None,
             Chip::Cirque => Some(0x2A),
+            Chip::Iqs5xx => Some(0x74),
         }
     }
 }

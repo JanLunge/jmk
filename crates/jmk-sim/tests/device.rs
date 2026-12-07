@@ -2393,7 +2393,21 @@ fn a_chip_on_a_bus_it_does_not_talk_over_is_refused() {
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     let ball_on_i2c = Pointer::new(PointerWiring::new(Chip::Pmw33xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
     rig.refused(pointers(&[ball_on_i2c]), Error::OutOfRange);
+    let azoteq_on_spi = Pointer::new(spi(Chip::Iqs5xx, 8));
+    rig.refused(pointers(&[azoteq_on_spi]), Error::OutOfRange);
     assert_eq!(pointers_of(&mut rig), []);
+}
+
+#[test]
+fn an_azoteq_trackpad_shares_a_bus_with_a_cirque() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    // They answer at different addresses, 0x74 and 0x2A.
+    let azoteq = Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
+    rig.ok(pointers(&[pad(false), azoteq.clone()]));
+    assert_eq!(pointers_of(&mut rig), [pad(false), azoteq.clone()]);
+    // Two of them would not.
+    rig.refused(pointers(&[azoteq.clone(), azoteq]), Error::DuplicatePin(14));
 }
 
 #[test]

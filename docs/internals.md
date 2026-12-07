@@ -160,12 +160,17 @@ not know that yet, nor does it carry that image.
 ## Trackballs and trackpads
 
 A board (each half of a split) keeps a list of up to four pointers,
-`Request::SetPointers`: trackballs and Cirque trackpads, each with its own
+`Request::SetPointers`: trackballs and trackpads, each with its own
 settings (direction, pointing or scrolling, sensitivity). Each is a chip on a
-bus (`PointerWiring`): a trackball's sensor on SPI, a Cirque on I2C or on
-SPI as its module is set (one driver, `jmk-embassy/src/cirque.rs`, over either
-bus behind its `Registers`), with an optional ready pin that counts as used
-but that the drivers do not read yet.
+bus (`PointerWiring`):
+
+- a trackball's sensor on SPI
+- a Cirque on I2C or on SPI as its module is set (one driver,
+  `jmk-embassy/src/cirque.rs`, over either bus behind its `Registers`)
+- an Azoteq on I2C (`jmk-embassy/src/iqs5xx.rs`)
+
+Each may have a ready pin, which counts as used but which the drivers do
+not read yet.
 Tuning beyond the fields (glide, taps) is a list of `PointerSetting`s, only
 those changed from their defaults: a new setting is a new variant at the end
 of that enum, so it needs no new format.

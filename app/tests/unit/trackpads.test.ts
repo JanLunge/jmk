@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
 import { parseDefinition, pointersOf as filePointers, type Half } from '../../src/lib/definition'
-import { CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, withFoundTrackpads } from '../../src/lib/pointers'
+import { AZOTEQ_ADDRESS, CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, withFoundTrackpads } from '../../src/lib/pointers'
 import type { FoundSensor, Pointer } from '../../src/lib/protocol'
 import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, pinsInUse, removePointer, setPointers, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -42,12 +42,15 @@ const BALL: Pointer = newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs:
 const pointersOf = (session: Session) => session.pointers.map((status) => status.pointer)
 
 describe('trackpads found by the keyboard', () => {
-  it('are added once each, Cirques only, as far as the list has room', () => {
+  it('are added once each, trackpads only, as far as the list has room', () => {
     const oled = { address: 0x3c, sda: 2, scl: 3 }
     const added = withFoundTrackpads([BALL], [PAD, oled])
     expect(added).toEqual([BALL, newPointer(i2cTrackpadWiring(14, 15))])
     // Found again: already there.
     expect(withFoundTrackpads(added, [PAD])).toEqual(added)
+    // An Azoteq on the same bus is a trackpad of its own.
+    const azoteq = { address: AZOTEQ_ADDRESS, sda: 14, scl: 15 }
+    expect(withFoundTrackpads(added, [PAD, azoteq])).toEqual([...added, newPointer(i2cTrackpadWiring(14, 15, 'Iqs5xx'))])
     const many = Array.from({ length: 6 }, (_, at) => ({ address: CIRQUE_ADDRESS, sda: 2 * at, scl: 2 * at + 1 }))
     expect(withFoundTrackpads([], many)).toHaveLength(MAX_POINTERS)
   })

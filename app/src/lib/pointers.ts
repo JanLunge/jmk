@@ -3,7 +3,7 @@
 // has its own card in the Hardware tab; what every kind can be set to is in
 // PointerSettings.vue.
 
-import type { Bus, FoundSensor, I2cPins, Pin, Pointer, PointerWiring, PointingConfig, SpiPins } from './protocol'
+import type { Bus, Chip, FoundSensor, I2cPins, Pin, Pointer, PointerWiring, PointingConfig, SpiPins } from './protocol'
 
 /**
  * Firmware whose pointers this app reads and sets: a chip on a bus, with a
@@ -15,6 +15,13 @@ export const POINTERS_PROTOCOL = 31
 export const MAX_POINTERS = 4
 /** Where a Cirque Pinnacle answers on I2C. */
 export const CIRQUE_ADDRESS = 0x2a
+/** Where an Azoteq IQS5xx (TPS43, TPS65) answers on I2C. */
+export const AZOTEQ_ADDRESS = 0x74
+/** The trackpad chip that answers at each I2C address. */
+const TRACKPAD_AT = new Map<number, Chip>([
+  [CIRQUE_ADDRESS, 'Cirque'],
+  [AZOTEQ_ADDRESS, 'Iqs5xx'],
+])
 
 /** The usual settings, as the firmware's `Pointer::new`. */
 const DEFAULTS: Omit<Pointer, 'wiring' | 'settings'> = { cpi: 800, swap_xy: false, invert_x: false, invert_y: false, scroll: false, scroll_counts: 40 }
@@ -24,8 +31,8 @@ export const newPointer = (wiring: PointerWiring): Pointer => ({ wiring, ...DEFA
 
 /** A trackball's sensor on its four pins. */
 export const trackballWiring = (pins: SpiPins): PointerWiring => ({ chip: 'Pmw33xx', bus: { Spi: pins }, ready: null })
-/** A Cirque trackpad on I2C. */
-export const i2cTrackpadWiring = (sda: Pin, scl: Pin): PointerWiring => ({ chip: 'Cirque', bus: { I2c: { sda, scl } }, ready: null })
+/** A Cirque trackpad on I2C, or another chip's. */
+export const i2cTrackpadWiring = (sda: Pin, scl: Pin, chip: Chip = 'Cirque'): PointerWiring => ({ chip, bus: { I2c: { sda, scl } }, ready: null })
 
 /** The four pins of a pointer on SPI, or null for one on I2C. */
 export const spiPins = (pointer: Pointer): SpiPins | null => ('Spi' in pointer.wiring.bus ? pointer.wiring.bus.Spi : null)
@@ -36,7 +43,7 @@ export const i2cPins = (pointer: Pointer): I2cPins | null => ('I2c' in pointer.w
 export const sensorOf = (pointer: Pointer): SpiPins | null => (isTrackball(pointer) ? spiPins(pointer) : null)
 
 export const isTrackball = (pointer: Pointer) => pointer.wiring.chip === 'Pmw33xx'
-export const isTrackpad = (pointer: Pointer) => pointer.wiring.chip === 'Cirque'
+export const isTrackpad = (pointer: Pointer) => pointer.wiring.chip === 'Cirque' || pointer.wiring.chip === 'Iqs5xx'
 
 const busPins = (bus: Bus): Pin[] => ('Spi' in bus ? Object.values(bus.Spi) : [bus.I2c.sda, bus.I2c.scl])
 
@@ -53,15 +60,19 @@ export function fromPointing(config: PointingConfig): Pointer[] {
 }
 
 /**
- * `pointers` with a trackpad added for each Cirque a search found that the
+ * `pointers` with a trackpad added for each one a search found that the
  * list does not have yet, as far as the list has room.
  */
 export function withFoundTrackpads(pointers: Pointer[], found: FoundSensor[]): Pointer[] {
-  const known = (sda: Pin, scl: Pin) =>
+  const known = (chip: Chip, sda: Pin, scl: Pin) =>
     pointers.some((pointer) => {
       const pins = i2cPins(pointer)
-      return isTrackpad(pointer) && pins?.sda === sda && pins.scl === scl
+      return pointer.wiring.chip === chip && pins?.sda === sda && pins.scl === scl
     })
-  const added = found.filter((sensor) => sensor.address === CIRQUE_ADDRESS && !known(sensor.sda, sensor.scl)).map((sensor) => newPointer(i2cTrackpadWiring(sensor.sda, sensor.scl)))
+  const added: Pointer[] = []
+  for (const sensor of found) {
+    const chip = TRACKPAD_AT.get(sensor.address)
+    if (chip && !known(chip, sensor.sda, sensor.scl)) added.push(newPointer(i2cTrackpadWiring(sensor.sda, sensor.scl, chip)))
+  }
   return [...pointers, ...added].slice(0, MAX_POINTERS)
 }
