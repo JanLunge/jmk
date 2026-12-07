@@ -12,6 +12,7 @@ use jmk_core::{
     MacroStep,
 };
 use jmk_proto::{
+    DisplayConfig,
     Doubles,
     HardwareConfig,
     Indicators,
@@ -83,6 +84,8 @@ pub struct Config {
     /// instead; a save from it becomes the first entry here (see
     /// `storage::jmk1`).
     pub pointers: Vec<Pointer, MAX_POINTERS>,
+    /// This board's display; each half has its own.
+    pub display: Option<DisplayConfig>,
     /// How the battery is measured and when the board sleeps; each half
     /// has its own.
     pub power: PowerConfig,
@@ -216,6 +219,7 @@ impl Config {
             layers_with: [0; MAX_LAYERS],
             scan: ScanConfig { inverted: Vec::new(), settle_us: 0, drive_idle_high: false },
             pointers: Vec::new(),
+            display: None,
             power: PowerConfig::DEFAULT,
             light_power: None,
             revision: 0,
@@ -248,11 +252,13 @@ impl Config {
             layers_with,
             scan,
             pointers,
+            display,
             power,
             light_power,
             revision,
             base,
         } = self;
+        *display = None;
         *hardware = Self::EMPTY_HARDWARE;
         *layer_count = 1;
         actions.iter_mut().flatten().for_each(|a| *a = Action::Transparent);

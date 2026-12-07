@@ -270,6 +270,7 @@ name = "jmk-wasm"
 version = "0.1.0"
 dependencies = [
  "jmk-core",
+ "jmk-device",
  "jmk-proto",
  "jmk-sim",
  "serde",

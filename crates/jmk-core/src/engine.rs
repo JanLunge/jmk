@@ -232,6 +232,12 @@ impl Engine {
         layers
     }
 
+    /// The modifiers the computer was last told are held, one bit each as
+    /// in a keyboard report: Ctrl, Shift, Alt, GUI, then the right-hand ones.
+    pub fn mods(&self) -> u8 {
+        self.last_report.mods
+    }
+
     /// The mouse keys held now. Turning these into movement takes time and
     /// settings, which is left to the caller.
     pub fn mouse_keys(&self) -> MouseKeys {

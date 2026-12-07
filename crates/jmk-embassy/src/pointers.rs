@@ -1,5 +1,6 @@
 //! Runs every pointing device of the configuration: trackballs and
-//! trackpads, each with its own driver, side by side.
+//! trackpads, each with its own driver, side by side, and the display, which
+//! may share an I2C bus with a trackpad.
 //!
 //! Every kind of pointing device is a [`PointingDevice`]: a struct in a file
 //! of its own that holds its bus and settings, and runs by reading the bus
@@ -27,18 +28,19 @@ use embedded_hal_async::i2c::I2c;
 use heapless::Vec;
 use jmk_proto::{
     Pin,
-    Pointer,
     PointerWiring,
     SensorWiring,
     MAX_POINTERS,
 };
 
 use crate::cirque::Cirque;
+use crate::display::Oled;
 use crate::pmw33xx::{
     Pmw33xx,
     SensorBus,
 };
 use crate::wiring::{
+    Parts,
     Report,
     Wiring,
 };
@@ -89,19 +91,19 @@ pub trait PointerPort {
     fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<Self::I2c>;
 }
 
-/// Run the pointing devices of the configuration, forever.
+/// Run the pointing devices and the display of the configuration, forever.
 pub async fn run(wiring: &Wiring, port: &mut impl PointerPort) -> ! {
-    let mut pointers = wiring.pointers().await;
+    let mut parts = wiring.parts().await;
     loop {
         // Ends with a new list, or with a stuck bus. Dropping the drivers and
         // buses lets the old pins go at once.
-        match select(drive_all(wiring, port, &pointers), wiring.pointers()).await {
+        match select(drive_all(wiring, port, &parts), wiring.parts()).await {
             Either::First(BusStuck) => {
                 log::warn!("a bus is stuck: opening the buses again");
                 // A new list meanwhile waits in `wiring` until it is asked for.
                 Timer::after_secs(1).await;
             }
-            Either::Second(new) => pointers = new,
+            Either::Second(new) => parts = new,
         }
     }
 }
@@ -110,11 +112,14 @@ pub async fn run(wiring: &Wiring, port: &mut impl PointerPort) -> ! {
 type Bus<P> = ((Pin, Pin), Mutex<NoopRawMutex, <P as PointerPort>::I2c>);
 
 /// Ends when a driver finds its bus stuck.
-async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Pointer]) -> BusStuck {
+async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, parts: &Parts) -> BusStuck {
+    let pointers = &parts.pointers;
     wiring.forget_reports();
+    wiring.set_display_found(false);
     // The I2C buses first: the devices on them borrow them.
-    let mut buses: Vec<Bus<P>, MAX_POINTERS> = Vec::new();
-    for (sda, scl) in pointers.iter().filter_map(|pointer| pointer.wiring.i2c()) {
+    let mut buses: Vec<Bus<P>, { MAX_POINTERS + 1 }> = Vec::new();
+    let display_bus = parts.display.as_ref().map(|display| (display.sda, display.scl));
+    for (sda, scl) in pointers.iter().filter_map(|pointer| pointer.wiring.i2c()).chain(display_bus) {
         if buses.iter().any(|(pins, _)| *pins == (sda, scl)) {
             continue;
         }
@@ -135,7 +140,20 @@ async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, pointers: &[Po
         }
     });
     let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));
-    select_array(runs).await.0
+    let display =
+        parts.display.as_ref().and_then(|display| Some(Oled::new(shared(display.sda, display.scl)?, display)));
+    match select(select_array(runs), run_display(display, wiring)).await {
+        Either::First((stuck, _)) | Either::Second(stuck) => stuck,
+    }
+}
+
+/// Run the display, or nothing without one or when its bus could not be
+/// opened.
+async fn run_display(display: Option<Oled<impl I2c>>, wiring: &Wiring) -> BusStuck {
+    match display {
+        Some(mut display) => display.run(wiring).await,
+        None => core::future::pending().await,
+    }
 }
 
 /// Run one pointing device, or nothing for an empty place in the list or a
