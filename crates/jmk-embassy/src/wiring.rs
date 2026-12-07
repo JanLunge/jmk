@@ -1,20 +1,26 @@
 //! The pins the port runs a driver on: the cable of a split, the chain of
-//! lights and the pointing devices. They can be changed while the keyboard
+//! lights, the pointing devices and the display. They can be changed while the keyboard
 //! runs. The main loop tells here what is configured, and the port's task
 //! for each waits for it. The pointing devices' drivers hand their movement
-//! back here, each through its own [`Report`].
+//! back here, each through its own [`Report`]. The display's driver finds
+//! here what to show.
 //!
 //! A task must let go of its old pins as soon as it is woken with a new
 //! setting, before it waits for anything else: the main loop hands those
 //! pins to the keyboard wiring one pass later.
 
-use core::cell::Cell;
+use core::cell::{
+    Cell,
+    RefCell,
+};
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use heapless::Vec;
+use jmk_device::display::Screen;
 use jmk_proto::{
     Battery,
+    DisplayConfig,
     LinkConfig,
     Pin,
     Pointer,
@@ -24,13 +30,26 @@ use jmk_proto::{
 /// The pointing devices as configured.
 pub type Pointers = Vec<Pointer, MAX_POINTERS>;
 
+/// The parts on I2C and the trackballs, which one task drives because they
+/// may share a bus: the pointing devices and the display.
+#[derive(Clone, Default, PartialEq)]
+pub struct Parts {
+    pub pointers: Pointers,
+    pub display: Option<DisplayConfig>,
+}
+
 pub struct Wiring {
     link: Signal<NoopRawMutex, Option<LinkConfig>>,
     light: Signal<NoopRawMutex, Option<Pin>>,
-    pointers: Signal<NoopRawMutex, Pointers>,
+    parts: Signal<NoopRawMutex, Parts>,
     /// What each pointing device reported, by its place in the list.
     reports: [Reported; MAX_POINTERS],
     battery: Signal<NoopRawMutex, Battery>,
+    /// What the display shows and how; a change wakes its driver.
+    display: RefCell<Option<DisplayConfig>>,
+    screen: Cell<Screen>,
+    screen_changed: Signal<NoopRawMutex, ()>,
+    display_found: Cell<bool>,
 }
 
 /// What one pointing device's driver reported.
@@ -79,9 +98,13 @@ impl Wiring {
         Self {
             link: Signal::new(),
             light: Signal::new(),
-            pointers: Signal::new(),
+            parts: Signal::new(),
             reports: [const { Reported::new() }; MAX_POINTERS],
             battery: Signal::new(),
+            display: RefCell::new(None),
+            screen: Cell::new(Screen { on: false, layer: 0, mods: 0, caps_lock: false, half: None }),
+            screen_changed: Signal::new(),
+            display_found: Cell::new(false),
         }
     }
 
@@ -96,13 +119,51 @@ impl Wiring {
         self.light.wait().await
     }
 
-    /// The pointing devices as they are configured from now on.
-    pub async fn pointers(&self) -> Pointers {
-        self.pointers.wait().await
+    /// The pointing devices and the display as they are wired from now on.
+    pub async fn parts(&self) -> Parts {
+        self.parts.wait().await
     }
 
-    pub(crate) fn set_pointers(&self, pointers: Pointers) {
-        self.pointers.signal(pointers);
+    pub(crate) fn set_parts(&self, parts: Parts) {
+        self.parts.signal(parts);
+    }
+
+    /// What the display is to show now.
+    pub fn screen(&self) -> Screen {
+        self.screen.get()
+    }
+
+    /// Returns once what the display shows has changed since the last call.
+    pub async fn screen_changed(&self) {
+        self.screen_changed.wait().await
+    }
+
+    /// Call `draw` with the display's settings, if there is a display.
+    pub fn with_display(&self, draw: impl FnOnce(&DisplayConfig)) {
+        if let Some(config) = self.display.borrow().as_ref() {
+            draw(config);
+        }
+    }
+
+    pub(crate) fn set_screen(&self, screen: Screen) {
+        if self.screen.replace(screen) != screen {
+            self.screen_changed.signal(());
+        }
+    }
+
+    /// The display's settings changed, e.g. which widgets it shows.
+    pub(crate) fn set_display(&self, display: Option<DisplayConfig>) {
+        *self.display.borrow_mut() = display;
+        self.screen_changed.signal(());
+    }
+
+    /// Whether the display answers.
+    pub fn set_display_found(&self, found: bool) {
+        self.display_found.set(found);
+    }
+
+    pub(crate) fn display_found(&self) -> bool {
+        self.display_found.get()
     }
 
     /// Where the driver of the pointing device at `index` reports.

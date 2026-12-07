@@ -64,6 +64,10 @@ What has actually run on hardware:
   to one axis or let it go free, and slow down or speed up the pointer;
   high-resolution scrolling where the computer supports it (Windows, Linux),
   and pixel-smooth scrolling on macOS through the desktop app
+- small OLED displays (SSD1306 and SH1106, 128 by 32 or 64) on RP2040
+  boards: the keyboard finds one by itself and shows the layer (by a name
+  you give it), held modifiers, Caps Lock and which half of a split it is;
+  not yet tried on a real display
 - virtual keyboards that run the real firmware logic, so you can try all of
   it without hardware
 

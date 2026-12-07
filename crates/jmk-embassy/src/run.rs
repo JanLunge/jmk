@@ -29,6 +29,7 @@ use jmk_proto::frame::{
 };
 use jmk_proto::{
     DeviceMessage,
+    DisplayConfig,
     Error,
     Event,
     Pointer,
@@ -39,6 +40,7 @@ use jmk_proto::{
 
 use crate::queue::ConfigQueues;
 use crate::wiring::{
+    Parts,
     Pointers,
     Wiring,
 };
@@ -97,10 +99,12 @@ pub async fn run<P: Pins, F: NorFlash>(
     let pointers = |device: &Device<'_, P, F>| -> Pointers { device.pointers().iter().copied().collect() };
     wiring.set_link(device.hardware().split.link());
     wiring.set_light(device.lighting().pin);
-    wiring.set_pointers(pointers(device));
+    let parts = |device: &Device<'_, P, F>| Parts { pointers: pointers(device), display: device.display().cloned() };
+    wiring.set_parts(parts(device));
+    wiring.set_display(device.display().cloned());
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
-    // The pointers as the drivers were last set up with them.
-    let mut running = pointers(device);
+    // The pointers and the display as the drivers were last set up with them.
+    let mut running = parts(device);
     wiring.set_battery(device.power().battery);
     let mut battery = device.power().battery;
     // The number of the next log message to send, while someone listens.
@@ -127,7 +131,9 @@ pub async fn run<P: Pins, F: NorFlash>(
                 }
                 device.set_sensor_buttons(wiring.buttons());
                 device.set_found(wiring.found());
+                device.set_display_found(wiring.display_found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
+                wiring.set_screen(device.screen());
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
                         reboot(bootloader);
@@ -195,16 +201,29 @@ pub async fn run<P: Pins, F: NorFlash>(
             yield_now().await;
             device.claim_pins();
         }
-        let current = pointers(device);
-        if drivers_need_restart(&running, &current) {
-            wiring.set_pointers(current.clone());
-            running = current;
+        let current = parts(device);
+        if current.display != running.display {
+            wiring.set_display(current.display.clone());
         }
+        if drivers_need_restart(&running.pointers, &current.pointers)
+            || display_moved(running.display.as_ref(), current.display.as_ref())
+        {
+            wiring.set_parts(current.clone());
+        }
+        running = current;
         if let Some(bootloader) = device.take_reboot() {
             // Give the reply time to reach the host, or the other half, first.
             reboot_at = Some((Instant::now() + Duration::from_millis(100), bootloader));
         }
     }
+}
+
+/// Whether the display needs its driver set up again: on other pins, at
+/// another address, or set up another way. What it shows changes without.
+fn display_moved(before: Option<&DisplayConfig>, after: Option<&DisplayConfig>) -> bool {
+    let wired =
+        |display: Option<&DisplayConfig>| display.map(|d| (d.sda, d.scl, d.address, d.controller, d.height, d.flip));
+    wired(before) != wired(after)
 }
 
 /// Whether changing the pointers from `before` to `after` needs their

@@ -41,8 +41,8 @@ use serde::{
 /// 28 [`Request::GetWireless`] and [`Request::Wireless`];
 /// 29 where the keys go, in [`WirelessStatus`];
 /// 30 lights that show Bluetooth, [`Shows::Profile`] and after, and
-/// [`Request::ForgetOtherHalf`].
-pub const PROTOCOL_VERSION: u16 = 30;
+/// [`Request::ForgetOtherHalf`]; 31 an OLED display, [`Request::SetDisplay`].
+pub const PROTOCOL_VERSION: u16 = 31;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -51,7 +51,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 4);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 5);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -468,6 +468,81 @@ impl Pointer {
 pub struct PointerStatus {
     pub pointer: Pointer,
     /// It answers on its pins.
+    pub found: bool,
+}
+
+/// The chip behind a small OLED display. Both take the same commands, but
+/// the SH1106 keeps 132 columns of which the screen shows the middle 128.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayController {
+    Ssd1306,
+    Sh1106,
+}
+
+/// Characters of a layer's name a display has room for.
+pub const MAX_DISPLAY_NAME: usize = 10;
+
+/// An OLED display, 128 pixels wide, on I2C. The app chooses what it shows
+/// from a few widgets; the firmware draws them. Each half of a split has its
+/// own. Other I2C devices (a trackpad) may share its two pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayConfig {
+    pub sda: Pin,
+    pub scl: Pin,
+    /// Its 7-bit address: 0x3C, or 0x3D when the module is set to it.
+    pub address: u8,
+    pub controller: DisplayController,
+    /// 32 or 64 pixels.
+    pub height: u8,
+    /// Turned round by 180 degrees.
+    pub flip: bool,
+    /// What it shows, one bit each: [`DisplayConfig::LAYER`] and the others.
+    pub widgets: u8,
+    /// What to call each layer, by its number; a layer without a name shows
+    /// as "Layer 2". Printable ASCII; other characters show as "?".
+    pub layer_names: Vec<String<MAX_DISPLAY_NAME>, MAX_LAYERS>,
+}
+
+impl DisplayConfig {
+    /// The active layer, by its name.
+    pub const LAYER: u8 = 1;
+    /// The modifiers held.
+    pub const MODS: u8 = 2;
+    /// Whether Caps Lock is on.
+    pub const CAPS: u8 = 4;
+    /// On a split: which half this is, and whether the other one is there.
+    pub const HALF: u8 = 8;
+    pub const ALL_WIDGETS: u8 = 15;
+    pub const ADDRESSES: [u8; 2] = [0x3C, 0x3D];
+
+    /// The usual display: an SSD1306 of 128 by 32 at 0x3C, showing everything.
+    pub fn new(sda: Pin, scl: Pin) -> Self {
+        DisplayConfig {
+            sda,
+            scl,
+            address: 0x3C,
+            controller: DisplayController::Ssd1306,
+            height: 32,
+            flip: false,
+            widgets: Self::ALL_WIDGETS,
+            layer_names: Vec::new(),
+        }
+    }
+
+    /// Whether the firmware can drive it as set.
+    pub fn fits(&self) -> bool {
+        Self::ADDRESSES.contains(&self.address)
+            && matches!(self.height, 32 | 64)
+            && self.widgets & !Self::ALL_WIDGETS == 0
+            && self.sda != self.scl
+    }
+}
+
+/// [`Response::Display`]: the display as configured, if there is one, and
+/// whether it answers on its pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayStatus {
+    pub config: Option<DisplayConfig>,
     pub found: bool,
 }
 
@@ -1071,6 +1146,13 @@ pub enum Request {
     /// told: one that still holds the old keys turns the other away.
     /// Refused with [`Error::Unsupported`] by a board without a radio.
     ForgetOtherHalf,
+    /// The display, answered with [`Response::Display`].
+    GetDisplay,
+    /// Set up the display, or remove it with `None`. Takes effect at once.
+    /// Its pins must be free like those of the wiring, but may be shared
+    /// with a trackpad on the same two pins. Firmware before protocol 31
+    /// does not know this request.
+    SetDisplay(Option<DisplayConfig>),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1139,6 +1221,7 @@ pub enum Response {
     Sensors(Vec<FoundSensor, MAX_FOUND_SENSORS>),
     Pointers(Vec<PointerStatus, MAX_POINTERS>),
     Wireless(WirelessStatus),
+    Display(DisplayStatus),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

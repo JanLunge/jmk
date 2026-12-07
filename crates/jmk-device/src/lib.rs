@@ -11,6 +11,7 @@
 mod config;
 mod cursor;
 mod device;
+pub mod display;
 mod i2c;
 mod lights;
 mod link;

@@ -4,6 +4,7 @@
 use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
 use jmk_proto::{
+    DisplayStatus,
     Error,
     Info,
     Pointer,
@@ -75,6 +76,11 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 Ok(Response::Pointers(list))
             }
             Request::SetPointers(pointers) => self.set_pointers(pointers),
+            Request::GetDisplay => Ok(Response::Display(DisplayStatus {
+                config: self.config.display.clone(),
+                found: self.display_found && self.config.display.is_some(),
+            })),
+            Request::SetDisplay(display) => self.set_display(display),
             Request::HostScroll(on) => {
                 self.host_scroll = on.then_some(self.now + HOST_SCROLL_MS);
                 Ok(Response::Ok)

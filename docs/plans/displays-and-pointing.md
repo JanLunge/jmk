@@ -1,6 +1,11 @@
 # Plan: displays and pointing devices
 
-Not started. Written down on 2026-11-27 so the reasoning is not lost.
+Written down on 2026-11-27 so the reasoning is not lost. Pointing devices
+(trackballs, the Cirque trackpad) are in; the first display step, an
+SSD1306 or SH1106 OLED with four widgets on the RP2040 and RP2350, is in as
+of protocol 31 (see "Displays" in `docs/internals.md`). Not yet: displays on
+the nRF52840, the display in the keyboard file, pictures, the Sharp memory
+display and e-paper.
 
 ## Goal
 

@@ -1,6 +1,7 @@
 //! What every Embassy-based port shares: the three USB HID interfaces, the
 //! queues between the keyboard logic and the transports, the main loop, the
-//! pump for the split cable and the pointing devices' drivers.
+//! pump for the split cable, and the drivers of the pointing devices and
+//! the display.
 //!
 //! A port adds the chip: GPIO by number, flash, the USB driver, the UART and
 //! how to reset.
@@ -10,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod cirque;
+pub mod display;
 pub mod link;
 pub mod logger;
 pub mod pmw33xx;
