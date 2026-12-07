@@ -79,10 +79,12 @@ impl<P: Pins> Spi for BitBang<P> {
             self.pins.set_clock(!rest);
             self.pins.set_data_out(byte >> bit & 1 != 0);
             self.pins.half_period();
-            // Second edge: both sides read.
+            // Second edge: both sides read, at the edge as an SPI block
+            // does. Half a period later the Cirque has already begun its
+            // next bit, which cost the first bit of every byte it sent.
             self.pins.set_clock(rest);
-            self.pins.half_period();
             got = got << 1 | self.pins.data_in() as u8;
+            self.pins.half_period();
         }
         got
     }
@@ -135,9 +137,9 @@ mod tests {
     }
 
     /// One bit as it goes over the wires: first edge and our bit, wait,
-    /// second edge, wait, read.
+    /// second edge and the read, wait.
     fn bit(rest: bool, out: bool) -> [Event; 6] {
-        [Clock(!rest), Out(out), Wait, Clock(rest), Wait, In]
+        [Clock(!rest), Out(out), Wait, Clock(rest), In, Wait]
     }
 
     fn exchange(mode: Mode, byte: u8, reply: u8) -> (u8, Vec<Event>) {
@@ -155,9 +157,8 @@ mod tests {
     }
 
     #[test]
-    fn mode_3_clocks_as_the_trackball_always_had_it() {
-        // Clock low and the bit out, then clock high and the read: as in the
-        // RP2040's sensor bus before this module.
+    fn mode_3_puts_bits_out_on_the_low_edge_and_reads_on_the_high() {
+        // Clock low and the bit out, then clock high and the read.
         let (got, events) = exchange(Mode::Three, 0b1010_0110, 0b0110_1001);
         assert_eq!(got, 0b0110_1001);
         let expected: Vec<Event> = bits(0b1010_0110).into_iter().flat_map(|out| bit(true, out)).collect();
