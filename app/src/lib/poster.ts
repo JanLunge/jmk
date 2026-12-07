@@ -24,7 +24,22 @@ export interface PosterOptions {
   /** Every layer as its own keyboard, or all layers printed on one. */
   mode: 'grid' | 'stacked'
   dark: boolean
+  /** Side by side: layers per row. Left out: a count that suits the keyboard's width. */
+  columns?: number
+  /** What the keyboard is doing right now, for the picture on screen; a saved picture leaves it out. */
+  live?: LiveKeys
 }
+
+/**
+ * Keys held right now (or let go a moment ago, `fresh` false), each with the
+ * layer that typed it, and the layers that are on, one bit each.
+ */
+export interface LiveKeys {
+  active: number
+  keys: { pos: number; layer: number; fresh: boolean }[]
+}
+
+const PRESSED = '#ef8f4c'
 
 export interface Poster {
   svg: string
@@ -149,6 +164,21 @@ function knobLegend(theme: Theme, source: PosterSource, scale: number, layer: nu
 
 const layerTitle = (index: number) => (index === 0 ? 'Layer 0 · base' : `Layer ${index}`)
 
+/**
+ * The number of layers per row that shows them largest in a box of
+ * `width` by `height`, and how much larger or smaller that draws the
+ * picture. Fewer columns win a tie.
+ */
+export function bestColumns(source: PosterSource, options: Omit<PosterOptions, 'columns'>, width: number, height: number): { columns: number; scale: number } {
+  let best = { columns: 1, scale: 0 }
+  for (let columns = 1; columns <= Math.max(1, source.layers.length); columns++) {
+    const poster = keymapPoster(source, { ...options, columns })
+    const scale = Math.min(width / poster.width, height / poster.height)
+    if (scale > best.scale * 1.001) best = { columns, scale }
+  }
+  return best
+}
+
 export function keymapPoster(source: PosterSource, options: PosterOptions): Poster {
   const theme = options.dark ? DARK : LIGHT
   const colors = source.layerColors
@@ -161,6 +191,11 @@ export function keymapPoster(source: PosterSource, options: PosterOptions): Post
   parts.push(text(PAD, y + 12, 24, theme.text, title, 'font-weight="700" text-anchor="start"'))
   y += 44
 
+  /** The live key at a position of a layer: held there, or just let go. */
+  const hit = (layer: number, pos: number) => options.live?.keys.find((key) => key.pos === pos && key.layer === layer)
+  const pressedLook = (key: LiveKeys['keys'][number] | undefined) =>
+    key && { fill: key.fresh ? PRESSED : mix(PRESSED, theme.cap, 0.4), edge: mix(PRESSED, '#000000', 0.75), dashed: false }
+
   const dot = (x: number, cy: number, layer: number) => `<circle cx="${n(x)}" cy="${n(cy)}" r="6" fill="${layerHex(colors, layer) ?? theme.muted}"/>`
 
   if (options.mode === 'grid') {
@@ -170,7 +205,8 @@ export function keymapPoster(source: PosterSource, options: PosterOptions): Post
     const panelH = box.h * scale + 62
     const count = source.layers.length
     // Wide keyboards go under each other, small ones side by side.
-    const columns = Math.max(1, Math.min(count, panelW > 620 ? (count > 4 ? 2 : 1) : panelW > 380 ? 2 : 3))
+    const suited = panelW > 620 ? (count > 4 ? 2 : 1) : panelW > 380 ? 2 : 3
+    const columns = Math.max(1, Math.min(count, options.columns ?? suited))
     source.layers.forEach((_, layer) => {
       const px = PAD + (layer % columns) * (panelW + 18)
       const py = y + Math.floor(layer / columns) * (panelH + 18)
@@ -180,18 +216,24 @@ export function keymapPoster(source: PosterSource, options: PosterOptions): Post
         (pos) => {
           if (source.knobs.includes(pos)) return knobLegend(theme, source, scale, layer, pos)
           const { action, through } = resolved(source, layer, pos)
-          return plainLegend(theme, labelBox(source.layout[pos]), scale, legend(action), through)
+          return plainLegend(theme, labelBox(source.layout[pos]), scale, legend(action), through && !hit(layer, pos))
         },
         (pos) => {
           const { action, through } = resolved(source, layer, pos)
-          return capLook(theme, colors, legend(action), through && !source.knobs.includes(pos))
+          return pressedLook(hit(layer, pos)) ?? capLook(theme, colors, legend(action), through && !source.knobs.includes(pos))
         },
       )
       const tint = layerHex(colors, layer)
+      // A layer above the base that is on now: a bright edge and a tag.
+      const on = layer > 0 && options.live && options.live.active & (1 << layer)
+      const edge = on ? (tint ?? PRESSED) : tint ? mix(tint, theme.panel, 0.6) : theme.edge
+      const tag = on
+        ? `<rect x="${n(panelW - 50)}" y="13" width="36" height="22" rx="11" fill="${edge}"/>` + text(panelW - 32, 24, 12, '#ffffff', 'on', 'font-weight="700"')
+        : ''
       parts.push(
-        `<g transform="translate(${n(px)} ${n(py)})">` +
-          `<rect width="${n(panelW)}" height="${n(panelH)}" rx="14" fill="${theme.panel}" stroke="${tint ? mix(tint, theme.panel, 0.6) : theme.edge}" stroke-width="1.5"/>` +
-          dot(22, 24, layer) + text(36, 24, 14, theme.text, layerTitle(layer), 'font-weight="600" text-anchor="start"') +
+        `<g transform="translate(${n(px)} ${n(py)})" data-layer="${layer}"${on ? ' data-on="true"' : ''}>` +
+          `<rect width="${n(panelW)}" height="${n(panelH)}" rx="14" fill="${on ? mix(edge, theme.panel, 0.12) : theme.panel}" stroke="${edge}" stroke-width="${on ? 4 : 1.5}"/>` +
+          dot(22, 24, layer) + text(36, 24, 14, theme.text, layerTitle(layer), 'font-weight="600" text-anchor="start"') + tag +
           `<g transform="translate(16 46)">${drawn.body}</g></g>`,
       )
     })
@@ -230,7 +272,7 @@ export function keymapPoster(source: PosterSource, options: PosterOptions): Post
         })
         return out.join('')
       },
-      (pos) => capLook(theme, colors, { ...legend(source.layers[0]?.[pos] ?? 'Transparent'), layer: undefined }, false),
+      (pos) => pressedLook(options.live?.keys.find((key) => key.pos === pos)) ?? capLook(theme, colors, { ...legend(source.layers[0]?.[pos] ?? 'Transparent'), layer: undefined }, false),
     )
     parts.push(`<g transform="translate(${PAD} ${n(y)})">${drawn.body}</g>`)
     width = Math.max(PAD * 2 + drawn.w, lx + PAD)

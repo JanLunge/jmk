@@ -175,10 +175,11 @@ export function chipLabel(mcu: Mcu): string {
   return mcu === 'Nrf52840' ? 'nRF52840' : mcu === 'Rp2350' ? 'RP2350' : 'RP2040'
 }
 
+/** The chip a board counts as: virtual keyboards behave like an RP2040. */
+export const chipFamily = (mcu: Mcu): Exclude<Mcu, 'Simulated'> => (mcu === 'Simulated' ? 'Rp2040' : mcu)
+
 export function boardsFor(mcu: Mcu): Board[] {
-  // Virtual keyboards behave like an RP2040.
-  const family = mcu === 'Simulated' ? 'Rp2040' : mcu
-  return BOARDS.filter((board) => board.mcu === family)
+  return BOARDS.filter((board) => board.mcu === chipFamily(mcu))
 }
 
 export function findBoard(id: string, mcu: Mcu, usablePins: number): Board {
