@@ -26,6 +26,7 @@ use jmk_proto::{
     Pin,
     Request,
     Response,
+    MAX_POINTERS,
 };
 use serde::{
     Deserialize,
@@ -128,6 +129,8 @@ pub struct VirtualKeyboard {
     /// and a change of main half that is still waiting, with when it lands.
     radio_part: Option<bool>,
     radio_change: Option<(Option<bool>, u64)>,
+    /// Whether a finger is on each pointing device, as its driver would say.
+    touching: [Option<bool>; MAX_POINTERS],
 }
 
 impl VirtualKeyboard {
@@ -153,6 +156,7 @@ impl VirtualKeyboard {
             encoder_phase,
             radio_part: None,
             radio_change: None,
+            touching: [None; MAX_POINTERS],
         }
     }
 
@@ -266,6 +270,14 @@ impl VirtualKeyboard {
     /// in its own axes. It counts on the next millisecond.
     pub fn move_pointer(&mut self, index: usize, x: i32, y: i32) {
         self.device.add_motion(index, x, y);
+    }
+
+    /// A finger touches the pointing device at `index` (`Some(true)`), lifts
+    /// off it (`Some(false)`), or its driver cannot tell (`None`, as a
+    /// trackball's). Counts on the next millisecond.
+    pub fn touch_pointer(&mut self, index: usize, touching: Option<bool>) {
+        self.touching[index] = touching;
+        self.device.set_touching(self.touching);
     }
 
     /// The mouse buttons this board's sensor holds, such as a trackpad's

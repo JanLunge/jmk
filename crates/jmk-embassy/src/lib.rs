@@ -10,11 +10,13 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod cirque;
+pub mod iqs5xx;
 pub mod link;
 pub mod logger;
 pub mod pmw33xx;
 pub mod pointers;
 pub mod queue;
 pub mod run;
+pub mod spi;
 pub mod usb;
 pub mod wiring;

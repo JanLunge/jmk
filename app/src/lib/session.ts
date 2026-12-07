@@ -567,7 +567,7 @@ export function removePointer(session: Session, index: number): Promise<void> {
 }
 
 /**
- * Look for trackpads on the pins nothing else uses, and add each Cirque found
+ * Look for trackpads on the pins nothing else uses, and add each one found
  * that the board does not have yet. Returns how many were added, or null for
  * a keyboard that cannot search (firmware without the search, or a chip
  * without a rule for its I2C pins, such as the nRF52840 for now).

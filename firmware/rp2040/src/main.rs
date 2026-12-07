@@ -18,7 +18,7 @@ mod i2c;
 mod lights;
 mod link;
 mod pins;
-mod sensor;
+mod spi;
 
 use embassy_executor::Spawner;
 use embassy_futures::join::{

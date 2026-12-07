@@ -9,7 +9,7 @@ import { openSession, type Session } from '../../src/lib/session'
 import { GESTURE_END_MS, hasTrackball, PixelScroller, pixelsFor, acceleration, ACCEL_FROM, ACCEL_MAX } from '../../src/lib/smoothscroll'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
-import { newPointer } from '../../src/lib/pointers'
+import { newPointer, trackballWiring } from '../../src/lib/pointers'
 
 beforeAll(async () => {
   await loadBridge(readFileSync(new URL('../../src/wasm/jmk.wasm', import.meta.url)))
@@ -21,7 +21,7 @@ afterEach(() => {
 })
 
 /** A ball that turns the wheel, one step per 10 counts, on pins the macro pad leaves free. */
-const scrollingBall: Pointer = { ...newPointer({ Pmw33xx: { sck: 2, mosi: 3, miso: 4, cs: 5 } }), scroll: true, scroll_counts: 10 }
+const scrollingBall: Pointer = { ...newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 })), scroll: true, scroll_counts: 10 }
 
 let uid = 200
 async function open(): Promise<{ session: Session; transport: VirtualTransport }> {
@@ -77,7 +77,7 @@ describe('the keyboard scrolling through the app', () => {
     expect(session.pointers).toEqual([])
     expect((await during(session.client.pointers()))[0].pointer.scroll).toBe(true)
     expect(hasTrackball([session])).toBe(false)
-    session.pointers = [{ pointer: newPointer({ Pmw33xx: { sck: 2, mosi: 3, miso: 4, cs: 5 } }), found: true }]
+    session.pointers = [{ pointer: newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 })), found: true }]
     expect(hasTrackball([session])).toBe(true)
   })
 })

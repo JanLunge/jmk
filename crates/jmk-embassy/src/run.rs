@@ -94,7 +94,7 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut assembler = Assembler::new();
     let mut reboot_at: Option<(Instant, bool)> = None;
-    let pointers = |device: &Device<'_, P, F>| -> Pointers { device.pointers().iter().copied().collect() };
+    let pointers = |device: &Device<'_, P, F>| -> Pointers { device.pointers().iter().cloned().collect() };
     wiring.set_link(device.hardware().split.link());
     wiring.set_light(device.lighting().pin);
     wiring.set_pointers(pointers(device));
@@ -125,6 +125,7 @@ pub async fn run<P: Pins, F: NorFlash>(
                     let (x, y) = wiring.take_motion(index);
                     device.add_motion(index, x, y);
                 }
+                device.set_touching(wiring.touching());
                 device.set_sensor_buttons(wiring.buttons());
                 device.set_found(wiring.found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
