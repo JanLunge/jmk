@@ -4,7 +4,7 @@ import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, w
 import type { PinRole } from '../../components/BoardDiagram.vue'
 import type { PictureBoard } from '../../components/SplitPicture.vue'
 import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
-import { boardsFor, chipLabel, findBoard, genericBoard, pinLabel, pinsOfAnyShape, shapeFromPins, wirablePins } from '../../lib/boards'
+import { boardsFor, chipFamily, chipLabel, findBoard, genericBoard, pinLabel, pinsOfAnyShape, shapeFromPins, wirablePins } from '../../lib/boards'
 import type { BootDrive } from '../../lib/desktop'
 import { localPositions, parseDefinition, type Definition } from '../../lib/definition'
 import { arrivals as allArrivals, installArrival, installOnBoard, updateDue, updateFirmware } from '../../lib/firmware'
@@ -1166,7 +1166,7 @@ export function createWizard(props: { session: Session }) {
     if (!file) return
     try {
       const chosen = parseDefinition(await file.text())
-      if (chosen.mcu !== info.mcu) throw new Error(`This file is for a ${chipLabel(chosen.mcu)} controller.`)
+      if (chipFamily(chosen.mcu) !== chipFamily(info.mcu)) throw new Error(`This file is for a ${chipLabel(chosen.mcu)} controller.`)
       if (chosen.halves.length < halves.value.length) throw new Error('This file is for a keyboard in one piece, but two halves are being set up.')
       backup.value = chosen
     } catch (error) {
