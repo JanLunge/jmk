@@ -155,6 +155,10 @@ pub struct Engine {
     queue: Vec<Event, QUEUE_LEN>,
     toggled_layers: u32,
     oneshot_mods: u8,
+    /// A [`Basic::OneShotKey`] waiting for the next key, 0 when there is none.
+    oneshot_key: u8,
+    /// A [`Basic::OneShotLayer`] waiting for the next key.
+    oneshot_layer: Option<u8>,
     last_key_press: Option<Millis>,
     last_report: KeyboardReport,
     playback: Option<Playback>,
@@ -211,8 +215,11 @@ impl Engine {
     /// Bitmask of active layers. Layer 0 is always active.
     pub fn active_layers(&self, keymap: &impl Keymap) -> u32 {
         let mut layers = 1 | self.toggled_layers;
+        if let Some(layer) = self.oneshot_layer {
+            layers |= layer_bit(layer);
+        }
         for held in &self.held {
-            if let Basic::MomentaryLayer(layer) = held.action {
+            if let Basic::MomentaryLayer(layer) | Basic::OneShotLayer(layer) = held.action {
                 layers |= layer_bit(layer);
             }
         }
@@ -345,18 +352,37 @@ impl Engine {
         if self.held.push(Held { src: ev.src, action }).is_err() {
             return;
         }
+        // Any other key uses up a one-shot layer: it was resolved on that layer.
+        if !matches!(
+            action,
+            Basic::OneShotLayer(_)
+                | Basic::OneShotMods(_)
+                | Basic::OneShotKey(_)
+                | Basic::MomentaryLayer(_)
+                | Basic::Mods(_)
+        ) {
+            self.oneshot_layer = None;
+        }
         match action {
             Basic::Key(_) | Basic::ModKey { .. } => {
                 self.last_key_press = Some(ev.time);
                 self.report(out);
-                if self.oneshot_mods != 0 {
+                if self.oneshot_mods != 0 || self.oneshot_key != 0 {
                     self.oneshot_mods = 0;
+                    self.oneshot_key = 0;
                     self.report(out);
                 }
             }
             Basic::OneShotMods(mods) => {
                 self.oneshot_mods |= mods;
                 self.report(out);
+            }
+            Basic::OneShotKey(key) => {
+                self.oneshot_key = if self.oneshot_key == key { 0 } else { key };
+                self.report(out);
+            }
+            Basic::OneShotLayer(layer) => {
+                self.oneshot_layer = if self.oneshot_layer == Some(layer) { None } else { Some(layer) };
             }
             Basic::Consumer(usage) => out.consumer(usage),
             Basic::ToggleLayer(layer) => self.toggled_layers ^= layer_bit(layer),
@@ -432,9 +458,10 @@ impl Engine {
         for key in &self.macro_keys {
             add_key(&mut report, *key);
         }
+        add_key(&mut report, self.oneshot_key);
         for held in &self.held {
             match held.action {
-                Basic::Key(key) => add_key(&mut report, key),
+                Basic::Key(key) | Basic::OneShotKey(key) => add_key(&mut report, key),
                 Basic::Mods(mods) | Basic::OneShotMods(mods) => report.mods |= mods,
                 Basic::ModKey { mods, key } => {
                     report.mods |= mods;

@@ -378,6 +378,9 @@ export const canShareWire = (session: Session) => session.info.protocol >= ONE_W
 /** From this protocol on, keys can be mouse buttons, move the cursor and scroll. */
 export const MOUSE_PROTOCOL = 17
 export const canMouse = (session: Session) => session.info.protocol >= MOUSE_PROTOCOL
+/** From this protocol on, any key and any layer can be one-shot: for the next key only. */
+export const ONE_SHOT_PROTOCOL = 31
+export const canOneShot = (session: Session) => session.info.protocol >= ONE_SHOT_PROTOCOL
 /** Firmware that drives trackballs and has keys for them. */
 export const canTrackball = (session: Session) => session.info.protocol >= POINTING_PROTOCOL
 /** Firmware that keeps a list of trackballs and trackpads, set up from the Hardware tab. */

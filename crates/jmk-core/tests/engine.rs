@@ -321,6 +321,88 @@ fn one_shot_mod_applies_to_next_key_only() {
 }
 
 #[test]
+fn one_shot_key_stays_down_until_the_next_key() {
+    let mut rig = Rig::new(vec![vec![basic(Basic::OneShotKey(0x3c)), key(0x0b)]]);
+    rig.press(0, 0);
+    rig.release(0, 10);
+    assert_eq!(rig.out(), ["00:3c"]);
+    // F3 and H reach the computer together, then F3 lets go.
+    rig.press(1, 20);
+    rig.release(1, 30);
+    rig.press(1, 40);
+    assert_eq!(rig.out(), ["00:3c,0b", "00:0b", "00:", "00:0b"]);
+}
+
+#[test]
+fn one_shot_key_tapped_twice_is_one_tap() {
+    let mut rig = Rig::new(vec![vec![basic(Basic::OneShotKey(0x3c)), key(0x0b)]]);
+    rig.press(0, 0);
+    rig.release(0, 10);
+    rig.press(0, 20);
+    rig.release(0, 30);
+    assert_eq!(rig.out(), ["00:3c", "00:"]);
+    rig.press(1, 40);
+    assert_eq!(rig.out(), ["00:0b"]);
+}
+
+#[test]
+fn one_shot_key_held_is_an_ordinary_key() {
+    let mut rig = Rig::new(vec![vec![basic(Basic::OneShotKey(0x3c)), key(0x0b), key(kc::A)]]);
+    rig.press(0, 0);
+    rig.press(1, 10);
+    rig.release(1, 20);
+    rig.press(2, 30);
+    rig.release(0, 40);
+    assert_eq!(rig.out(), ["00:3c", "00:3c,0b", "00:3c", "00:3c,04", "00:04"]);
+}
+
+#[test]
+fn one_shot_layer_is_on_for_the_next_key_only() {
+    let mut rig = Rig::new(vec![
+        vec![basic(Basic::OneShotLayer(1)), key(kc::A), key(kc::B)],
+        vec![Action::Transparent, key(kc::F1), Action::Transparent],
+    ]);
+    rig.press(0, 0);
+    rig.release(0, 10);
+    rig.press(1, 20);
+    rig.release(1, 30);
+    rig.press(1, 40);
+    rig.release(1, 50);
+    assert_eq!(rig.out(), ["00:3a", "00:", "00:04", "00:"]);
+    // A see-through key on the layer uses it up as well.
+    rig.press(0, 60);
+    rig.release(0, 70);
+    rig.press(2, 80);
+    rig.release(2, 90);
+    rig.press(1, 100);
+    assert_eq!(rig.out(), ["00:05", "00:", "00:04"]);
+}
+
+#[test]
+fn one_shot_layer_held_or_tapped_twice() {
+    let mut rig =
+        Rig::new(vec![vec![basic(Basic::OneShotLayer(1)), key(kc::A)], vec![Action::Transparent, key(kc::F1)]]);
+    // Held, the layer stays on for every key pressed meanwhile.
+    rig.press(0, 0);
+    rig.press(1, 10);
+    rig.release(1, 20);
+    rig.press(1, 30);
+    rig.release(1, 40);
+    rig.release(0, 50);
+    assert_eq!(rig.out(), ["00:3a", "00:", "00:3a", "00:"]);
+    rig.press(1, 60);
+    rig.release(1, 70);
+    assert_eq!(rig.out(), ["00:04", "00:"]);
+    // Tapped twice, it is off again.
+    rig.press(0, 80);
+    rig.release(0, 90);
+    rig.press(0, 100);
+    rig.release(0, 110);
+    rig.press(1, 120);
+    assert_eq!(rig.out(), ["00:04"]);
+}
+
+#[test]
 fn consumer_and_custom_actions() {
     let mut rig = Rig::new(vec![vec![basic(Basic::Consumer(0xE9)), basic(Basic::Custom(7))]]);
     rig.press(0, 0);

@@ -41,8 +41,9 @@ use serde::{
 /// 28 [`Request::GetWireless`] and [`Request::Wireless`];
 /// 29 where the keys go, in [`WirelessStatus`];
 /// 30 lights that show Bluetooth, [`Shows::Profile`] and after, and
-/// [`Request::ForgetOtherHalf`].
-pub const PROTOCOL_VERSION: u16 = 30;
+/// [`Request::ForgetOtherHalf`]; 31 [`jmk_core::Basic::OneShotKey`] and
+/// [`jmk_core::Basic::OneShotLayer`].
+pub const PROTOCOL_VERSION: u16 = 31;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -51,7 +52,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 4);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 5);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;

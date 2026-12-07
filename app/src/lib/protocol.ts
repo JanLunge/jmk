@@ -26,6 +26,10 @@ export type Basic =
   /** Changes what the trackballs do. */
   | { Pointing: PointingKey }
   | { Wireless: Wireless }
+  /** A key that stays down after a tap until the next key, so the two go together (F3, then H: F3+H). */
+  | { OneShotKey: number }
+  /** A layer that is on for the next key only. */
+  | { OneShotLayer: number }
 
 export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
 /**
