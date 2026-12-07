@@ -216,6 +216,10 @@ export async function installVirtual(bench: Bench, index: number): Promise<void>
     power(bench)
     if (half.usb) attempt(() => attach(bench, half))
   }, RESTART_MS)
+  // A real board restarts the moment the last block arrives, and the copy can
+  // then end in an error although it went through. Tests make a virtual one
+  // do the same by setting `__pogCopyError` to its place on the desk.
+  if ((globalThis as { __pogCopyError?: number }).__pogCopyError === index) throw new Error('The operation was interrupted.')
 }
 
 export function demoById(id: string): Demo | undefined {
@@ -423,7 +427,8 @@ export function addSession(session: Session, front = true): void {
   // was in front, the view.
   session.id = old.id
   app.sessions.splice(index, 1, session)
-  app.currentId ??= session.id
+  // Not while a board waits for its firmware on the first screen: then it is listed there.
+  if (!app.holding) app.currentId ??= session.id
   old.client.close().catch(() => {})
   relink()
 }

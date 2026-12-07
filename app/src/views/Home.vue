@@ -79,21 +79,32 @@ async function install() {
   // Two new boards at once are most likely the halves of one keyboard:
   // their setup opens once both are ready, not after the first.
   copying.value = true
+  let problem = ''
   try {
     await Promise.all(arrivals.value.map(installArrival))
-    // The boards restart as JMK keyboards and open by themselves.
-    installing.value = 'done'
   } catch (error) {
-    installing.value = 'idle'
-    installError.value = error instanceof Error ? error.message : String(error)
+    // A board restarts the moment the last block arrives, and the copy can
+    // end in an error ("interrupted") although it went through. Whether it
+    // did shows once the boards come back as keyboards.
+    problem = error instanceof Error ? error.message : String(error)
   }
+  // The boards restart as JMK keyboards and open by themselves.
+  installing.value = 'done'
   // The boards come back one by one, seconds after the copy. Two that were
   // flashed together are most likely the halves of one keyboard: wait for
   // both, so their setup opens once and as a pair.
   const expected = seen.size
   const back = () => app.sessions.filter((session) => !before.has(session.id) && !session.closed)
-  for (let waited = 0; installing.value === 'done' && back().length < expected && waited < 15_000; waited += 100) {
+  // After an error, a board still waiting for its firmware a few seconds on did not get it.
+  const failed = (waited: number) => !!problem && waited >= 3000 && arrivals.value.length > 0
+  for (let waited = 0; back().length < expected && !failed(waited) && waited < 15_000; waited += 100) {
     await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  if (problem && (arrivals.value.length || !back().length)) {
+    installing.value = 'idle'
+    installError.value = problem
+    // Those that came back are keyboards now and listed as such.
+    for (const key of [...seen.keys()]) if (!arrivals.value.some((arrival) => arrival.key === key)) seen.delete(key)
   }
   copying.value = false
   if (!app.currentId && back().length) app.currentId = back()[0].id
