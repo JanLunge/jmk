@@ -388,7 +388,7 @@ export const canShareWire = (session: Session) => session.info.protocol >= ONE_W
 export const MOUSE_PROTOCOL = 17
 export const canMouse = (session: Session) => session.info.protocol >= MOUSE_PROTOCOL
 /** From this protocol on, any key and any layer can be one-shot: for the next key only. */
-export const ONE_SHOT_PROTOCOL = 31
+export const ONE_SHOT_PROTOCOL = 32
 export const canOneShot = (session: Session) => session.info.protocol >= ONE_SHOT_PROTOCOL
 /** Firmware that drives trackballs and has keys for them. */
 export const canTrackball = (session: Session) => session.info.protocol >= POINTING_PROTOCOL
@@ -581,7 +581,7 @@ export function removePointer(session: Session, index: number): Promise<void> {
 }
 
 /**
- * Look for trackpads on the pins nothing else uses, and add each Cirque found
+ * Look for trackpads on the pins nothing else uses, and add each one found
  * that the board does not have yet. Returns how many were added, or null for
  * a keyboard that cannot search (firmware without the search, or a chip
  * without a rule for its I2C pins, such as the nRF52840 for now).
@@ -596,7 +596,7 @@ export async function addFoundTrackpads(session: Session): Promise<number | null
   return pointers.length - now.length
 }
 
-/** From protocol 31 the RP2040 and RP2350 firmware drive an OLED display (see display.ts). */
+/** From protocol 32 the RP2040 and RP2350 firmware drive an OLED display (see display.ts). */
 export const canDisplay = (session: Pick<Session, 'info'>) => drivesDisplay(session.info)
 
 /**

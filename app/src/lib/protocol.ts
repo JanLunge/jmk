@@ -305,8 +305,13 @@ export interface SplitStatus {
  */
 export type SplitSync = 'Unknown' | 'Same' | 'Behind' | 'Ahead' | 'Conflict'
 
-/** The four pins of a trackball's sensor. */
-export interface SensorWiring {
+/** The two pins of an I2C bus. */
+export interface I2cPins {
+  sda: Pin
+  scl: Pin
+}
+/** The four pins of an SPI device, such as a trackball's sensor. */
+export interface SpiPins {
   sck: Pin
   mosi: Pin
   miso: Pin
@@ -316,7 +321,7 @@ export type SensorModel = 'Pmw3360' | 'Pmw3389'
 /** One trackball, as keyboard files from before the list of pointers have it (see pointers.ts). */
 export interface PointingConfig {
   /** null for a board without one. */
-  sensor: SensorWiring | null
+  sensor: SpiPins | null
   cpi: number
   swap_xy: boolean
   invert_x: boolean
@@ -326,9 +331,37 @@ export interface PointingConfig {
   /** Sensor counts per step of the wheel. */
   scroll_counts: number
 }
-/** What a pointing device is and how it is wired. I2C devices on the same two pins share them. */
-export type PointerWiring = { Pmw33xx: SensorWiring } | { Cirque: { sda: Pin; scl: Pin } }
+/** The chip of a pointing device: a trackball's sensor, or a trackpad (on I2C or SPI, as its module is set). */
+export type Chip = 'Pmw33xx' | 'Cirque' | 'Iqs5xx'
+/** The wires a pointing device talks over: two I2C pins, which devices at other addresses may share, or four SPI pins of its own. */
+export type Bus = { I2c: I2cPins } | { Spi: SpiPins }
+/**
+ * What a pointing device is and how it is wired (protocol 31). `ready` is the
+ * chip's "data waiting" pin, if wired: it counts as a used pin, and is not read yet.
+ */
+export interface PointerWiring {
+  chip: Chip
+  bus: Bus
+  ready: Pin | null
+}
 /** A trackball or trackpad on one board (one half of a split); the settings are those of a trackball. */
+/**
+ * A setting of a pointing device beyond its fields; one of each at most.
+ * GlideFriction: speed lost per 10 ms in 1/256 counts (default 102; 0 never
+ * slows). GlideSpeedThreshold: counts per 10 ms a finger needs at the lift
+ * to glide (default 10; 65535 never). TapMs: a tap is shorter (default 200;
+ * 0 no taps). TapTravel: counts a tap may move (default 10). TapDragMs: how
+ * long after a tap a moving touch drags and a second tap double-clicks; the
+ * click waits this long (default 200; 0 no drags, click at once). Rotation: tenths
+ * of a degree, -1800 to 1800, not used yet.
+ */
+export type PointerSetting =
+  | { GlideFriction: number }
+  | { GlideSpeedThreshold: number }
+  | { TapMs: number }
+  | { TapTravel: number }
+  | { TapDragMs: number }
+  | { Rotation: number }
 export interface Pointer {
   wiring: PointerWiring
   /** A trackball's counts per inch; a trackpad has its own. */
@@ -338,6 +371,8 @@ export interface Pointer {
   invert_y: boolean
   scroll: boolean
   scroll_counts: number
+  /** Its other settings, those changed from their defaults (jmk-proto `PointerSetting`). */
+  settings: PointerSetting[]
 }
 export interface PointerStatus {
   pointer: Pointer
@@ -453,7 +488,7 @@ export type Request =
   /** Send the firmware's log as `Log` events: the messages it still keeps, then new ones. */
   | { WatchLog: boolean }
   | 'GetDisplay'
-  /** Set up the display, or remove it with null (protocol 31). */
+  /** Set up the display, or remove it with null (protocol 32). */
   | { SetDisplay: DisplayConfig | null }
 
 export type DeviceError =

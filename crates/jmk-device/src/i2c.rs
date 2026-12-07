@@ -44,8 +44,9 @@ const ADDRESSES: [core::ops::RangeInclusive<u8>; 8] = [
     0x74..=0x74, // Azoteq IQS5xx trackpad, or an IS31FL3731 LED driver
 ];
 /// How long a device may hold the clock low (clock stretching) before its
-/// pin is given up.
-const STRETCH_LIMIT_US: u16 = 1000;
+/// pin is given up. An Azoteq trackpad holds it until its next window, up
+/// to a cycle (measured 11 ms).
+const STRETCH_LIMIT_US: u16 = 20_000;
 const STRETCH_STEP_US: u16 = 10;
 
 /// The devices that answer on the `free` pins (one bit per pin), with data

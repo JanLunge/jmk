@@ -10,6 +10,8 @@ use jmk_core::{
 };
 use jmk_proto::{
     Battery,
+    Bus,
+    Chip,
     ColorOrder,
     Contact,
     DiodeDirection,
@@ -21,6 +23,7 @@ use jmk_proto::{
     Error,
     Event,
     HardwareConfig,
+    I2cPins,
     Indicator,
     Indicators,
     KeyGeometry,
@@ -33,14 +36,15 @@ use jmk_proto::{
     Meta,
     Pin,
     Pointer,
+    PointerSetting,
     PointerWiring,
     PointingConfig,
     PowerConfig,
     Request,
     Response,
     ScanConfig,
-    SensorWiring,
     Shows,
+    SpiPins,
     SplitConfig,
     SplitStatus,
     SplitSync,
@@ -2014,22 +2018,23 @@ fn an_answer_that_never_comes_ends_in_an_error() {
 
 /// A trackball on four free pins, pointing at 800 CPI.
 fn ball(scroll: bool) -> Pointer {
-    Pointer {
-        scroll,
-        scroll_counts: 10,
-        ..Pointer::new(PointerWiring::Pmw33xx(SensorWiring { sck: 20, mosi: 21, miso: 22, cs: 23 }))
-    }
+    Pointer { scroll, scroll_counts: 10, ..Pointer::new(spi(Chip::Pmw33xx, 20)) }
+}
+
+/// A chip on SPI, its four pins from `first` up.
+fn spi(chip: Chip, first: u8) -> PointerWiring {
+    PointerWiring::new(chip, Bus::Spi(SpiPins { sck: first, mosi: first + 1, miso: first + 2, cs: first + 3 }))
 }
 
 /// The request that gives a board these pointers.
 fn pointers(list: &[Pointer]) -> Request {
-    Request::SetPointers(list.iter().copied().collect())
+    Request::SetPointers(list.iter().cloned().collect())
 }
 
 /// The pointers a board holds.
 fn pointers_of(rig: &mut Rig) -> Vec<Pointer> {
     match rig.kb.request(Request::GetPointers) {
-        Response::Pointers(list) => list.iter().map(|status| status.pointer).collect(),
+        Response::Pointers(list) => list.iter().map(|status| status.pointer.clone()).collect(),
         other => panic!("expected the pointers, got {other:?}"),
     }
 }
@@ -2127,8 +2132,10 @@ fn the_sensor_is_turned_and_its_pins_are_its_own() {
     rig.run(5);
     assert_eq!(mouse_total(&mut rig), (7, -4, 0, 0));
     // A pin the keys use cannot be the sensor's, nor the other way round.
-    let clash =
-        Pointer { wiring: PointerWiring::Pmw33xx(SensorWiring { sck: 2, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
+    let clash = Pointer {
+        wiring: PointerWiring::new(Chip::Pmw33xx, Bus::Spi(SpiPins { sck: 2, mosi: 21, miso: 22, cs: 23 })),
+        ..ball(false)
+    };
     rig.refused(pointers(&[clash]), Error::DuplicatePin(2));
     rig.refused(Request::SetHardware(direct(&[2, 3, 20])), Error::DuplicatePin(20));
     // Nonsense settings are refused.
@@ -2159,7 +2166,12 @@ fn an_older_app_still_reads_and_sets_the_first_trackball() {
 
 /// A Cirque trackpad on pins 14 and 15, turning the wheel or not.
 fn pad(scroll: bool) -> Pointer {
-    Pointer { scroll, scroll_counts: 10, ..Pointer::new(PointerWiring::Cirque { sda: 14, scl: 15 }) }
+    Pointer { scroll, scroll_counts: 10, ..Pointer::new(i2c(14, 15)) }
+}
+
+/// A Cirque on I2C.
+fn i2c(sda: u8, scl: u8) -> PointerWiring {
+    PointerWiring::new(Chip::Cirque, Bus::I2c(I2cPins { sda, scl }))
 }
 
 #[test]
@@ -2174,21 +2186,261 @@ fn a_trackpad_scrolls_while_the_trackball_beside_it_points() {
     assert_eq!(mouse_total(&mut rig), (5, 0, 2, 0));
 }
 
+/// A finger on the pointing device at `index` moving `(x, y)` every 10 ms
+/// for `reports` reports, then lifting.
+fn flick(rig: &mut Rig, index: usize, (x, y): (i32, i32), reports: usize) {
+    rig.kb.touch_pointer(index, Some(true));
+    for _ in 0..reports {
+        rig.kb.move_pointer(index, x, y);
+        rig.run(10);
+    }
+    rig.kb.touch_pointer(index, Some(false));
+    rig.run(1);
+}
+
+#[test]
+fn a_trackpad_glides_on_after_a_flick_and_stops() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    assert_eq!(mouse_total(&mut rig), (100, 0, 0, 0));
+    // It goes on by itself, the way it went, and slows to a stop.
+    rig.run(1000);
+    let (glided, y, _, _) = mouse_total(&mut rig);
+    assert!((200..=600).contains(&glided), "glided {glided}");
+    assert_eq!(y, 0);
+    rig.run(1000);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+/// A trackpad with these settings.
+fn tuned_pad(settings: &[PointerSetting]) -> Pointer {
+    Pointer { settings: settings.iter().copied().collect(), ..pad(false) }
+}
+
+#[test]
+fn without_friction_a_glide_cruises_on_until_a_touch() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[tuned_pad(&[PointerSetting::GlideFriction(0)])]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    mouse_total(&mut rig);
+    // Ten seconds on, still at the flick's speed: 20 counts every 10 ms.
+    rig.run(10_000);
+    assert_eq!(mouse_total(&mut rig), (20_000, 0, 0, 0));
+    rig.kb.touch_pointer(0, Some(true));
+    rig.run(1);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_speed_threshold_no_finger_reaches_turns_gliding_off() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[tuned_pad(&[PointerSetting::GlideSpeedThreshold(u16::MAX)])]));
+    rig.run(10);
+    flick(&mut rig, 0, (200, 0), 5);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn more_friction_glides_less_far() {
+    let glided = |settings: &[PointerSetting]| {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[tuned_pad(settings)]));
+        rig.run(10);
+        flick(&mut rig, 0, (20, 0), 5);
+        mouse_total(&mut rig);
+        rig.run(5000);
+        mouse_total(&mut rig).0
+    };
+    let usual = glided(&[]);
+    let heavy = glided(&[PointerSetting::GlideFriction(408)]);
+    // Four times the friction, about a quarter of the way.
+    assert!(heavy * 3 < usual && heavy * 5 > usual, "{heavy} against {usual}");
+}
+
+#[test]
+fn a_drag_does_not_glide_on_after_its_lift() {
+    // A fast drag, the button held (tap, then touch and move); the button
+    // lets go with the lift, or the pass before it.
+    for release_first in [false, true] {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[pad(false)]));
+        rig.run(10);
+        rig.kb.touch_pointer(0, Some(true));
+        rig.kb.set_sensor_buttons(1);
+        for _ in 0..5 {
+            rig.kb.move_pointer(0, 20, 0);
+            rig.run(10);
+        }
+        if release_first {
+            rig.kb.set_sensor_buttons(0);
+            rig.run(1);
+        }
+        rig.kb.touch_pointer(0, Some(false));
+        rig.kb.set_sensor_buttons(0);
+        rig.run(1);
+        mouse_total(&mut rig);
+        rig.run(500);
+        assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0), "released first: {release_first}");
+        // The next flick, without a button, glides as usual.
+        flick(&mut rig, 0, (20, 0), 5);
+        mouse_total(&mut rig);
+        rig.run(500);
+        assert!(mouse_total(&mut rig).0 > 100);
+    }
+}
+
+#[test]
+fn touching_the_trackpad_again_stops_its_glide() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    rig.run(50);
+    mouse_total(&mut rig);
+    rig.kb.touch_pointer(0, Some(true));
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_slow_movement_or_a_device_that_cannot_tell_a_lift_does_not_glide() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[ball(false), pad(false)]));
+    rig.run(10);
+    // A trackball's driver never says whether a finger is on it.
+    for _ in 0..5 {
+        rig.kb.move_pointer(0, 20, 0);
+        rig.run(10);
+    }
+    flick(&mut rig, 1, (2, 0), 5);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn a_trackpad_that_scrolls_glides_as_scrolling() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(true)]));
+    rig.run(10);
+    flick(&mut rig, 0, (0, -20), 5);
+    let (_, _, wheel, _) = mouse_total(&mut rig);
+    assert_eq!(wheel, 10);
+    rig.run(1000);
+    let (x, y, glided, _) = mouse_total(&mut rig);
+    assert_eq!((x, y), (0, 0));
+    assert!(glided >= 20, "glided {glided} notches");
+}
+
+#[test]
+fn new_pointers_stop_a_glide() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    flick(&mut rig, 0, (20, 0), 5);
+    rig.ok(pointers(&[pad(false)]));
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
 #[test]
 fn a_trackpads_pins_are_its_own() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     // Two Cirques on one bus would answer at the same address.
-    rig.refused(Request::SetPointers([pad(false), pad(true)].into_iter().collect()), Error::DuplicatePin(14));
-    rig.ok(Request::SetPointers([pad(false)].into_iter().collect()));
+    rig.refused(pointers(&[pad(false), pad(true)]), Error::DuplicatePin(14));
+    rig.ok(pointers(&[pad(false)]));
     // Two buses that share only one line are wired wrong.
-    let other = Pointer::new(PointerWiring::Cirque { sda: 14, scl: 17 });
-    rig.refused(Request::SetPointers([pad(false), other].into_iter().collect()), Error::DuplicatePin(14));
+    let other = Pointer::new(i2c(14, 17));
+    rig.refused(pointers(&[pad(false), other]), Error::DuplicatePin(14));
     // The keys cannot take a trackpad's pins, nor the other way round.
     rig.refused(Request::SetHardware(direct(&[2, 3, 15])), Error::DuplicatePin(15));
-    let clash = Pointer::new(PointerWiring::Cirque { sda: 2, scl: 15 });
-    rig.refused(Request::SetPointers([clash].into_iter().collect()), Error::DuplicatePin(2));
+    let clash = Pointer::new(i2c(2, 15));
+    rig.refused(pointers(&[clash]), Error::DuplicatePin(2));
     assert_eq!(pointers_of(&mut rig), [pad(false)]);
+}
+
+#[test]
+fn a_trackpad_on_spi_has_four_pins_of_its_own() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let spi_pad = Pointer::new(spi(Chip::Cirque, 8));
+    rig.ok(pointers(&[ball(false), spi_pad.clone(), pad(true)]));
+    assert_eq!(pointers_of(&mut rig), [ball(false), spi_pad, pad(true)]);
+    // Unlike I2C pins, SPI pins are not shared.
+    let twin = Pointer::new(spi(Chip::Cirque, 20));
+    rig.refused(pointers(&[ball(false), twin]), Error::DuplicatePin(20));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 9])), Error::DuplicatePin(9));
+}
+
+#[test]
+fn a_chip_on_a_bus_it_does_not_talk_over_is_refused() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let ball_on_i2c = Pointer::new(PointerWiring::new(Chip::Pmw33xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
+    rig.refused(pointers(&[ball_on_i2c]), Error::OutOfRange);
+    let azoteq_on_spi = Pointer::new(spi(Chip::Iqs5xx, 8));
+    rig.refused(pointers(&[azoteq_on_spi]), Error::OutOfRange);
+    assert_eq!(pointers_of(&mut rig), []);
+}
+
+#[test]
+fn an_azoteq_trackpad_shares_a_bus_with_a_cirque() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    // They answer at different addresses, 0x74 and 0x2A.
+    let azoteq = Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(I2cPins { sda: 14, scl: 15 })));
+    rig.ok(pointers(&[pad(false), azoteq.clone()]));
+    assert_eq!(pointers_of(&mut rig), [pad(false), azoteq.clone()]);
+    // Two of them would not.
+    rig.refused(pointers(&[azoteq.clone(), azoteq]), Error::DuplicatePin(14));
+}
+
+#[test]
+fn a_pointers_settings_are_kept_and_one_twice_is_refused() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let tuned = Pointer {
+        settings: [PointerSetting::GlideFriction(0), PointerSetting::TapMs(150)].into_iter().collect(),
+        ..pad(false)
+    };
+    rig.ok(pointers(std::slice::from_ref(&tuned)));
+    assert_eq!(pointers_of(&mut rig), std::slice::from_ref(&tuned));
+    let twice = Pointer {
+        settings: [PointerSetting::TapMs(150), PointerSetting::TapMs(100)].into_iter().collect(),
+        ..pad(false)
+    };
+    rig.refused(pointers(&[twice]), Error::OutOfRange);
+    assert_eq!(pointers_of(&mut rig), [tuned]);
+}
+
+#[test]
+fn a_ready_pin_counts_as_used() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let with_ready = Pointer::new(PointerWiring { ready: Some(16), ..spi(Chip::Pmw33xx, 20) });
+    rig.ok(pointers(&[pad(false), with_ready]));
+    rig.refused(Request::SetHardware(direct(&[2, 3, 16])), Error::DuplicatePin(16));
+    // It cannot be a pin of another device's bus.
+    let clash = Pointer::new(PointerWiring { ready: Some(14), ..spi(Chip::Pmw33xx, 20) });
+    rig.refused(pointers(&[pad(false), clash]), Error::DuplicatePin(14));
 }
 
 #[test]
@@ -2508,8 +2760,10 @@ fn a_displays_pins_are_its_own_but_a_trackpad_may_share_them() {
     rig.refused(Request::SetHardware(direct(&[2, 3, 15])), Error::DuplicatePin(15));
     let lights = LightingConfig { pin: Some(14), ..LightingConfig::NONE };
     assert!(matches!(rig.kb.request(Request::SetLighting(lights)), Response::Error(_)));
-    let clash =
-        Pointer { wiring: PointerWiring::Pmw33xx(SensorWiring { sck: 15, mosi: 21, miso: 22, cs: 23 }), ..ball(false) };
+    let clash = Pointer {
+        wiring: PointerWiring::new(Chip::Pmw33xx, Bus::Spi(SpiPins { sck: 15, mosi: 21, miso: 22, cs: 23 })),
+        ..ball(false)
+    };
     rig.refused(pointers(&[pad(false), clash]), Error::DuplicatePin(15));
     // Without the trackpad the display keeps its pins.
     rig.ok(pointers(&[]));

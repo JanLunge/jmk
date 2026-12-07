@@ -39,6 +39,10 @@ use crate::display::{
     Half,
     Screen,
 };
+use crate::glide::{
+    Glide,
+    GlideConfig,
+};
 use crate::lights::{
     IndicatorLooks,
     Lights,
@@ -173,6 +177,16 @@ pub struct Device<'a, P, F> {
     /// and the lock keys, on the half that does not type as the other one
     /// says.
     shown: (u8, u8),
+    /// Whether a finger is on each pointing device, as far as its driver
+    /// says (`None`: it cannot tell, as a trackball's), and what the finger
+    /// did up to the pass before.
+    touching: [Option<bool>; MAX_POINTERS],
+    fingers: [Finger; MAX_POINTERS],
+    /// The mouse buttons the sensors hold now, such as a trackpad's tap.
+    sensor_buttons: u8,
+    /// The inertia of each pointing device. Only one whose driver says when
+    /// a finger lifts glides.
+    glides: [Glide; MAX_POINTERS],
     /// The balls swap roles; see [`PointingKey::SwapRoles`].
     swapped: bool,
     /// Scrolling keeps to one axis; see [`PointingKey::AxisLock`].
@@ -214,6 +228,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         let stored_digest = config.shared_digest();
         // A half first listens for the other one; see `Split::leading`.
         let leading = config.hardware.split == SplitConfig::None;
+        let glides = glides_for(&config.pointers);
         Self {
             board,
             pins,
@@ -252,6 +267,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             found: [false; MAX_POINTERS],
             display_found: false,
             shown: (1, 0),
+            touching: [None; MAX_POINTERS],
+            fingers: [Finger::default(); MAX_POINTERS],
+            sensor_buttons: 0,
+            glides,
             swapped: false,
             axis_lock: true,
             speed: crate::cursor::NORMAL_SPEED,
@@ -324,6 +343,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// The mouse buttons the sensor holds now, such as a trackpad's tap.
     /// They are added to those of the mouse keys, on whichever half types.
     pub fn set_sensor_buttons(&mut self, buttons: u8) {
+        self.sensor_buttons = buttons;
         self.split.set_buttons(buttons);
     }
 
@@ -364,6 +384,13 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             half: (hardware.split != SplitConfig::None)
                 .then(|| Half { first: hardware.split.offset() == 0, connected: self.split.connected(self.now) }),
         }
+    }
+
+    /// Whether a finger is on each pointing device, by its place in
+    /// [`Device::pointers`]; `None` for one whose driver cannot tell. Give
+    /// it after the movement of the same pass ([`Device::add_motion`]).
+    pub fn set_touching(&mut self, touching: [Option<bool>; MAX_POINTERS]) {
+        self.touching = touching;
     }
 
     /// Tell the device what its computer is doing, e.g. whether USB is
@@ -420,10 +447,21 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         } = self;
         // This board's pointing devices, with their axes as the user sees them.
         let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = Vec::new();
-        for (pointer, motion) in config.pointers.iter().zip(core::mem::take(&mut self.motion)) {
+        for (index, (pointer, motion)) in config.pointers.iter().zip(core::mem::take(&mut self.motion)).enumerate() {
             let (x, y) = if pointer.swap_xy { (motion.1, motion.0) } else { motion };
             let x = if pointer.invert_x { -x } else { x };
             let y = if pointer.invert_y { -y } else { y };
+            // Inertia, before the movement goes to the pointer or the wheel,
+            // so a pointer that scrolls glides as scrolling.
+            let (glide_x, glide_y) = glide_on(
+                &mut self.glides[index],
+                &mut self.fingers[index],
+                self.touching[index],
+                self.sensor_buttons != 0,
+                (x, y),
+                now,
+            );
+            let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
             if (x, y) != (0, 0) {
                 let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                 let _ = motions.push(Motion {
@@ -556,6 +594,12 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 let keys = engine.mouse_keys();
                 // The trackball keys that act once per press.
                 let pressed = keys.pointing & !*pointing_held;
+                // A glide keeps to the role it started in: a held scroll key
+                // let go, or the roles swapped, stops it.
+                let scroll_key = PointingKey::Scroll.bit();
+                if (keys.pointing ^ *pointing_held) & scroll_key != 0 || pressed & PointingKey::SwapRoles.bit() != 0 {
+                    self.glides.iter_mut().for_each(Glide::touched);
+                }
                 *pointing_held = keys.pointing;
                 let now_pressed = |key: PointingKey| pressed & key.bit() != 0;
                 if now_pressed(PointingKey::SwapRoles) {
@@ -810,6 +854,63 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// Pending reboot request, if any: `Some(true)` for the bootloader.
     pub fn take_reboot(&mut self) -> Option<bool> {
         self.reboot.take()
+    }
+}
+
+/// A [`Glide`] for each pointing device, with its settings, standing still.
+pub(crate) fn glides_for(pointers: &[Pointer]) -> [Glide; MAX_POINTERS] {
+    core::array::from_fn(|index| match pointers.get(index) {
+        Some(pointer) => Glide::new(GlideConfig::of(pointer)),
+        None => Glide::new(GlideConfig::DEFAULT),
+    })
+}
+
+/// What a finger on a pointing device did up to the pass before.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Finger {
+    /// It was on the device.
+    down: bool,
+    /// A sensor button was held while it was: it dragged (tap, then touch and
+    /// move), so its lift does not glide on after the button let go.
+    dragged: bool,
+}
+
+/// Tell a pointing device's [`Glide`] what the finger did this pass, and
+/// return the glide's movement, if any. A device that cannot tell whether a
+/// finger is on it never glides.
+fn glide_on(
+    glide: &mut Glide,
+    finger: &mut Finger,
+    touching: Option<bool>,
+    button_held: bool,
+    moved: (i32, i32),
+    now: Millis,
+) -> (i32, i32) {
+    let Some(touching) = touching else { return (0, 0) };
+    if touching || finger.down {
+        // A lift is seen after the movement of the same pass.
+        if moved != (0, 0) {
+            glide.moved(moved.0, moved.1, now);
+        } else if touching {
+            glide.touched();
+        }
+    }
+    if touching && button_held {
+        finger.dragged = true;
+    }
+    if finger.down && !touching {
+        if finger.dragged {
+            glide.touched();
+        } else {
+            glide.lifted(now);
+        }
+        finger.dragged = false;
+    }
+    finger.down = touching;
+    if touching {
+        (0, 0)
+    } else {
+        glide.step(now)
     }
 }
 

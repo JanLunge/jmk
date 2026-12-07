@@ -3,14 +3,14 @@
 // app chooses what it shows from a few widgets; the firmware draws them
 // (crates/jmk-device/src/display.rs), and so does the preview here, through
 // the same code compiled to WebAssembly. GetDisplay / SetDisplay, from
-// protocol 31; the RP2040 and RP2350 firmware drive it, and virtual
+// protocol 32; the RP2040 and RP2350 firmware drive it, and virtual
 // keyboards draw it.
 
 import type { DisplayConfig, FoundSensor, Mcu, Pin } from './protocol'
 import { bridge } from './wasm'
 
 /** Firmware that knows the display. */
-export const DISPLAY_PROTOCOL = 31
+export const DISPLAY_PROTOCOL = 32
 /** The addresses a display answers at: 0x3C, or 0x3D when set to it. */
 export const DISPLAY_ADDRESSES = [0x3c, 0x3d]
 /** Characters of a layer's name the display has room for (jmk-proto `MAX_DISPLAY_NAME`). */

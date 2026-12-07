@@ -71,7 +71,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                     .pointers
                     .iter()
                     .zip(self.found)
-                    .map(|(pointer, found)| PointerStatus { pointer: *pointer, found })
+                    .map(|(pointer, found)| PointerStatus { pointer: pointer.clone(), found })
                     .collect();
                 Ok(Response::Pointers(list))
             }

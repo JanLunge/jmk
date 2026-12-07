@@ -41,9 +41,13 @@ use serde::{
 /// 28 [`Request::GetWireless`] and [`Request::Wireless`];
 /// 29 where the keys go, in [`WirelessStatus`];
 /// 30 lights that show Bluetooth, [`Shows::Profile`] and after, and
-/// [`Request::ForgetOtherHalf`]; 31 [`jmk_core::Basic::OneShotKey`],
-/// [`jmk_core::Basic::OneShotLayer`] and an OLED display, [`Request::SetDisplay`].
-pub const PROTOCOL_VERSION: u16 = 31;
+/// [`Request::ForgetOtherHalf`]; 31 a pointer is a chip on a bus, with a
+/// ready pin ([`PointerWiring`]), in [`Request::SetPointers`] and
+/// [`Response::Pointers`]. An app for 27 to 30 sends the shape before, which
+/// this firmware does not read: it must not set pointers;
+/// 32 [`jmk_core::Basic::OneShotKey`], [`jmk_core::Basic::OneShotLayer`]
+/// and an OLED display, [`Request::SetDisplay`].
+pub const PROTOCOL_VERSION: u16 = 32;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -266,10 +270,10 @@ impl ScanConfig {
     pub const MAX_SETTLE_US: u16 = 200;
 }
 
-/// A PixArt PMW3360 or PMW3389 motion sensor, as in most trackballs, on four
-/// pins of its own. The firmware tells the two apart by what they report.
+/// The four pins of an SPI device, such as a trackball's sensor. Called
+/// `SensorWiring` up to protocol 30; the same bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SensorWiring {
+pub struct SpiPins {
     /// Clock, data to the sensor, data from it, and chip select.
     pub sck: Pin,
     pub mosi: Pin,
@@ -277,7 +281,7 @@ pub struct SensorWiring {
     pub cs: Pin,
 }
 
-impl SensorWiring {
+impl SpiPins {
     pub fn pins(&self) -> [Pin; 4] {
         [self.sck, self.mosi, self.miso, self.cs]
     }
@@ -320,7 +324,7 @@ pub const MAX_FOUND_SENSORS: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointingConfig {
     /// `None` for a board without one.
-    pub sensor: Option<SensorWiring>,
+    pub sensor: Option<SpiPins>,
     /// Counts per inch the sensor reports; rounded to what it can do.
     pub cpi: u16,
     /// How the sensor sits: its axes are swapped first, then turned round.
@@ -369,13 +373,14 @@ impl PointingConfig {
     pub fn pointer(&self) -> Option<Pointer> {
         let Self { sensor, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = self.clone();
         Some(Pointer {
-            wiring: PointerWiring::Pmw33xx(sensor?),
+            wiring: PointerWiring::new(Chip::Pmw33xx, Bus::Spi(sensor?)),
             cpi,
             swap_xy,
             invert_x,
             invert_y,
             scroll,
             scroll_counts,
+            settings: Vec::new(),
         })
     }
 }
@@ -383,45 +388,164 @@ impl PointingConfig {
 /// Pointing devices a board (each half of a split) holds at most.
 pub const MAX_POINTERS: usize = 4;
 
+/// The chip of a pointing device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Chip {
+    /// A PixArt PMW3360 or PMW3389 trackball sensor, on SPI. The firmware
+    /// tells the two apart by what they report.
+    Pmw33xx,
+    /// A Cirque Pinnacle trackpad, on I2C (at its address 0x2A) or on SPI,
+    /// as the module is set.
+    Cirque,
+    /// An Azoteq IQS5xx trackpad (TPS43, TPS65), on I2C at its address 0x74.
+    Iqs5xx,
+}
+
+impl Chip {
+    /// Whether the chip talks over this bus.
+    pub fn takes(self, bus: &Bus) -> bool {
+        match (self, bus) {
+            (Chip::Pmw33xx, Bus::Spi(_)) | (Chip::Cirque, _) | (Chip::Iqs5xx, Bus::I2c(_)) => true,
+            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Iqs5xx, Bus::Spi(_)) => false,
+        }
+    }
+
+    /// Where it answers on I2C, for a chip that talks I2C.
+    pub fn address(self) -> Option<u8> {
+        match self {
+            Chip::Pmw33xx => None,
+            Chip::Cirque => Some(0x2A),
+            Chip::Iqs5xx => Some(0x74),
+        }
+    }
+}
+
+/// The two pins of an I2C bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct I2cPins {
+    pub sda: Pin,
+    pub scl: Pin,
+}
+
+/// The wires a pointing device talks over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bus {
+    /// Two pins, which other I2C devices may share at other addresses.
+    I2c(I2cPins),
+    /// Four pins of its own.
+    Spi(SpiPins),
+}
+
 /// What a pointing device is, and how it is wired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PointerWiring {
-    /// A PixArt PMW3360 or PMW3389 trackball sensor, on four pins of its own.
-    Pmw33xx(SensorWiring),
-    /// A Cirque Pinnacle trackpad on I2C, at its address 0x2A. Other I2C
-    /// devices may share its two pins.
-    Cirque { sda: Pin, scl: Pin },
+pub struct PointerWiring {
+    pub chip: Chip,
+    pub bus: Bus,
+    /// The chip's "data waiting" output (a PMW's MOTION, a Cirque's DR), if
+    /// it is wired. It counts as a used pin; the drivers do not read it yet.
+    pub ready: Option<Pin>,
 }
 
 impl PointerWiring {
+    /// A device without a ready pin.
+    pub const fn new(chip: Chip, bus: Bus) -> Self {
+        Self { chip, bus, ready: None }
+    }
+
+    /// Whether the chip talks over its bus. A wiring that does not is
+    /// refused.
+    pub fn fits(&self) -> bool {
+        self.chip.takes(&self.bus)
+    }
+
     /// The I2C bus it sits on, as (SDA, SCL), if it is an I2C device.
     pub fn i2c(&self) -> Option<(Pin, Pin)> {
-        match *self {
-            PointerWiring::Pmw33xx(_) => None,
-            PointerWiring::Cirque { sda, scl } => Some((sda, scl)),
+        match self.bus {
+            Bus::I2c(I2cPins { sda, scl }) => Some((sda, scl)),
+            Bus::Spi(_) => None,
         }
     }
 
     /// Its I2C address, if it is an I2C device. Two devices on one bus need
     /// different ones.
     pub fn address(&self) -> Option<u8> {
-        match *self {
-            PointerWiring::Pmw33xx(_) => None,
-            PointerWiring::Cirque { .. } => Some(0x2A),
+        self.i2c().and(self.chip.address())
+    }
+
+    /// The pins of its bus.
+    pub fn bus_pins(&self) -> Vec<Pin, 4> {
+        match self.bus {
+            Bus::I2c(I2cPins { sda, scl }) => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+            Bus::Spi(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
         }
     }
 
-    pub fn pins(&self) -> Vec<Pin, 4> {
-        match *self {
-            PointerWiring::Pmw33xx(wiring) => Vec::from_slice(&wiring.pins()).unwrap_or_default(),
-            PointerWiring::Cirque { sda, scl } => Vec::from_slice(&[sda, scl]).unwrap_or_default(),
+    /// Every pin it uses: its bus's and its ready pin.
+    pub fn pins(&self) -> Vec<Pin, 5> {
+        let mut pins: Vec<Pin, 5> = self.bus_pins().into_iter().collect();
+        if let Some(pin) = self.ready {
+            let _ = pins.push(pin);
         }
+        pins
+    }
+}
+
+/// Settings a pointer holds at most.
+pub const MAX_POINTER_SETTINGS: usize = 16;
+
+/// A setting of a pointing device beyond [`Pointer`]'s fields. A pointer
+/// lists only the settings it changes from their defaults, each at most once.
+///
+/// The list grows without changing the format: a new setting goes at the end.
+/// A payload never changes; a setting whose meaning or range must change gets
+/// a new variant, and the old one is still read (from saves and older apps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerSetting {
+    /// How quickly a glide slows down: speed lost per 10 ms step, in 1/256
+    /// counts. Default 102 (as QMK). 0 never slows: the movement cruises on
+    /// until a finger touches again.
+    GlideFriction(u16),
+    /// The speed a finger must have when it lifts for the movement to glide
+    /// on: counts per 10 ms, over the last 50 ms. Default 10. `u16::MAX`:
+    /// never glides.
+    GlideSpeedThreshold(u16),
+    /// A tap is a touch shorter than this, in ms. Default 200. 0: no taps.
+    TapMs(u16),
+    /// Counts a finger may move during a tap. Default 10.
+    TapTravel(u16),
+    /// How long after a tap a touch that moves drags (the button held until
+    /// it lifts) and a second quick tap double-clicks, in ms. A tap's click
+    /// waits this long for them. Default 200. 0: no drags, and a tap clicks
+    /// at once.
+    TapDragMs(u16),
+    /// Not used yet: the movement turned clockwise by this much, in tenths
+    /// of a degree (-1800 to 1800), after `swap_xy` and the inverts; for a
+    /// trackpad mounted at an angle.
+    Rotation(i16),
+}
+
+impl PointerSetting {
+    /// Whether its value is one the firmware takes.
+    pub fn fits(&self) -> bool {
+        match *self {
+            PointerSetting::Rotation(tenths) => (-1800..=1800).contains(&tenths),
+            PointerSetting::GlideFriction(_)
+            | PointerSetting::GlideSpeedThreshold(_)
+            | PointerSetting::TapMs(_)
+            | PointerSetting::TapTravel(_)
+            | PointerSetting::TapDragMs(_) => true,
+        }
+    }
+
+    /// Whether the two are the same setting, whatever their values.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        core::mem::discriminant(self) == core::mem::discriminant(other)
     }
 }
 
 /// A pointing device of this board: a trackball, a trackpad. Each half of a
 /// split has its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pointer {
     pub wiring: PointerWiring,
     /// Counts per inch a trackball's sensor reports; rounded to what it can
@@ -437,6 +561,9 @@ pub struct Pointer {
     pub scroll: bool,
     /// Counts per step of the wheel while scrolling.
     pub scroll_counts: u8,
+    /// Its other settings, those changed from their defaults; see
+    /// [`PointerSetting`].
+    pub settings: Vec<PointerSetting, MAX_POINTER_SETTINGS>,
 }
 
 impl Pointer {
@@ -450,22 +577,31 @@ impl Pointer {
             invert_y: false,
             scroll: false,
             scroll_counts: PointingConfig::DEFAULT_SCROLL_COUNTS,
+            settings: Vec::new(),
         }
     }
-}
 
-impl Pointer {
+    /// Whether its settings are ones the firmware takes: each in range, and
+    /// none twice.
+    pub fn settings_fit(&self) -> bool {
+        let settings = &self.settings;
+        settings
+            .iter()
+            .enumerate()
+            .all(|(at, setting)| setting.fits() && !settings[..at].iter().any(|before| before.same_kind(setting)))
+    }
+
     /// A trackball as firmware before the list of pointers kept its one;
     /// `None` for a pointing device that is not a trackball.
     pub fn pointing(&self) -> Option<PointingConfig> {
-        let Self { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts } = *self;
-        let PointerWiring::Pmw33xx(sensor) = wiring else { return None };
+        let Self { wiring, cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts, .. } = *self;
+        let PointerWiring { chip: Chip::Pmw33xx, bus: Bus::Spi(sensor), ready: None } = wiring else { return None };
         Some(PointingConfig { sensor: Some(sensor), cpi, swap_xy, invert_x, invert_y, scroll, scroll_counts })
     }
 }
 
 /// A pointing device as [`Response::Pointers`] lists it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerStatus {
     pub pointer: Pointer,
     /// It answers on its pins.
@@ -1132,7 +1268,8 @@ pub enum Request {
     /// The pointing devices of this board, trackballs and trackpads. Takes
     /// effect at once: each is set up again on its pins. Their pins must be
     /// free like those of the wiring; I2C devices may share two pins, at
-    /// different addresses.
+    /// different addresses. A chip on a bus it does not talk over is
+    /// refused with [`Error::OutOfRange`].
     SetPointers(Vec<Pointer, MAX_POINTERS>),
     /// Which hosts a keyboard with a radio is paired with; answered with
     /// [`Response::Wireless`]. Refused with [`Error::Unsupported`] by a
@@ -1151,7 +1288,7 @@ pub enum Request {
     GetDisplay,
     /// Set up the display, or remove it with `None`. Takes effect at once.
     /// Its pins must be free like those of the wiring, but may be shared
-    /// with a trackpad on the same two pins. Firmware before protocol 31
+    /// with a trackpad on the same two pins. Firmware before protocol 32
     /// does not know this request.
     SetDisplay(Option<DisplayConfig>),
 }
@@ -1307,6 +1444,52 @@ pub enum LogLevel {
 pub enum DeviceMessage {
     Response(Response),
     Event(Event),
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    fn with(settings: &[PointerSetting]) -> Pointer {
+        let bus = Bus::I2c(I2cPins { sda: 14, scl: 15 });
+        Pointer { settings: settings.iter().copied().collect(), ..Pointer::new(PointerWiring::new(Chip::Cirque, bus)) }
+    }
+
+    #[test]
+    fn settings_fit_in_range_and_once_each() {
+        use PointerSetting::*;
+        assert!(with(&[]).settings_fit());
+        assert!(with(&[GlideFriction(0), GlideSpeedThreshold(u16::MAX), TapMs(0), TapTravel(4)]).settings_fit());
+        assert!(with(&[Rotation(-1800), TapMs(150)]).settings_fit());
+        assert!(!with(&[Rotation(1801)]).settings_fit());
+        // The same setting twice, even with the same value.
+        assert!(!with(&[TapMs(150), GlideFriction(0), TapMs(150)]).settings_fit());
+    }
+
+    #[test]
+    fn a_setting_is_sent_as_its_place_and_its_value() {
+        // Its place in the enum, then the value; growing the enum at its end
+        // leaves these bytes as they are.
+        let mut buf = [0u8; 8];
+        assert_eq!(postcard::to_slice(&PointerSetting::GlideFriction(0), &mut buf).unwrap(), &[0, 0]);
+        assert_eq!(postcard::to_slice(&PointerSetting::TapMs(200), &mut buf).unwrap(), &[2, 200, 1]);
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn named_pins_are_sent_as_the_fields_they_replaced() {
+        // I2cPins took the place of fields in the variant, SpiPins is the
+        // renamed SensorWiring: the bytes are the same either way.
+        let mut buf = [0u8; 8];
+        let i2c = Bus::I2c(I2cPins { sda: 14, scl: 15 });
+        assert_eq!(postcard::to_slice(&i2c, &mut buf).unwrap(), &[0, 14, 15]);
+        let spi = Bus::Spi(SpiPins { sck: 2, mosi: 3, miso: 4, cs: 5 });
+        assert_eq!(postcard::to_slice(&spi, &mut buf).unwrap(), &[1, 2, 3, 4, 5]);
+    }
 }
 
 #[cfg(test)]

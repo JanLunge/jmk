@@ -33,11 +33,11 @@ function finds(session: Session, found: FoundSensor[]) {
 }
 
 describe('which keyboards drive a display', () => {
-  it('needs firmware from protocol 31 on an RP2040 or RP2350', () => {
-    expect(drivesDisplay({ protocol: 31, mcu: 'Rp2040' })).toBe(true)
-    expect(drivesDisplay({ protocol: 31, mcu: 'Rp2350' })).toBe(true)
-    expect(drivesDisplay({ protocol: 30, mcu: 'Rp2040' })).toBe(false)
-    expect(drivesDisplay({ protocol: 31, mcu: 'Nrf52840' })).toBe(false)
+  it('needs firmware from protocol 32 on an RP2040 or RP2350', () => {
+    expect(drivesDisplay({ protocol: 32, mcu: 'Rp2040' })).toBe(true)
+    expect(drivesDisplay({ protocol: 32, mcu: 'Rp2350' })).toBe(true)
+    expect(drivesDisplay({ protocol: 31, mcu: 'Rp2040' })).toBe(false)
+    expect(drivesDisplay({ protocol: 32, mcu: 'Nrf52840' })).toBe(false)
   })
 })
 

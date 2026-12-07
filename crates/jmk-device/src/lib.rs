@@ -12,6 +12,7 @@ mod config;
 mod cursor;
 mod device;
 pub mod display;
+pub mod glide;
 mod i2c;
 mod lights;
 mod link;
@@ -21,6 +22,7 @@ mod probe;
 mod scan;
 mod storage;
 mod sync;
+pub mod tap;
 
 pub use config::Config;
 pub use device::{

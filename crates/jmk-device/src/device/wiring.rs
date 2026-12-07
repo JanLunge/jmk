@@ -110,6 +110,10 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         }
         self.check_pointers(&pointers)?;
         self.config.pointers = pointers;
+        // Glides with the new settings, standing still: nothing glides on
+        // into the new list.
+        self.glides = super::glides_for(&self.config.pointers);
+        self.fingers = [super::Finger::default(); MAX_POINTERS];
         Ok(Response::Ok)
     }
 
@@ -339,7 +343,8 @@ fn pointer_pins(pointers: &[Pointer]) -> impl Iterator<Item = Pin> + Clone + '_ 
     pointers.iter().enumerate().flat_map(move |(index, pointer)| {
         let bus = pointer.wiring.i2c();
         let shared = bus.is_some() && pointers[..index].iter().any(|before| before.wiring.i2c() == bus);
-        let pins = if shared { Vec::new() } else { pointer.wiring.pins() };
+        // A device on a bus listed before brings only its ready pin.
+        let pins = if shared { pointer.wiring.ready.into_iter().collect() } else { pointer.wiring.pins() };
         pins.into_iter()
     })
 }

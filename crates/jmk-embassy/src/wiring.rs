@@ -59,11 +59,14 @@ struct Reported {
     /// Mouse buttons it holds, such as a trackpad's tap.
     buttons: Cell<u8>,
     found: Cell<bool>,
+    /// Whether a finger is on it; `None` until its driver says, and for one
+    /// that cannot tell.
+    touching: Cell<Option<bool>>,
 }
 
 impl Reported {
     const fn new() -> Self {
-        Self { motion: Cell::new((0, 0)), buttons: Cell::new(0), found: Cell::new(false) }
+        Self { motion: Cell::new((0, 0)), buttons: Cell::new(0), found: Cell::new(false), touching: Cell::new(None) }
     }
 }
 
@@ -90,6 +93,12 @@ impl Report<'_> {
     /// Whether it answers on its pins.
     pub fn set_found(&self, found: bool) {
         self.reported.found.set(found);
+    }
+
+    /// Whether a finger is on it, for a device that can tell (a trackpad).
+    /// Only such a device glides on after a flick.
+    pub fn set_touching(&self, touching: bool) {
+        self.reported.touching.set(Some(touching));
     }
 }
 
@@ -178,6 +187,7 @@ impl Wiring {
             reported.buttons.set(0);
             reported.found.set(false);
             reported.motion.set((0, 0));
+            reported.touching.set(None);
         }
     }
 
@@ -193,6 +203,11 @@ impl Wiring {
     /// Which pointing devices answer, by their place in the list.
     pub(crate) fn found(&self) -> [bool; MAX_POINTERS] {
         core::array::from_fn(|index| self.reports[index].found.get())
+    }
+
+    /// Whether a finger is on each pointing device, by its place in the list.
+    pub(crate) fn touching(&self) -> [Option<bool>; MAX_POINTERS] {
+        core::array::from_fn(|index| self.reports[index].touching.get())
     }
 
     /// How the battery is measured from now on. The first call returns once

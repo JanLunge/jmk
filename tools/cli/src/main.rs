@@ -47,18 +47,23 @@ use jmk_proto::frame::{
 /// The protocol's fixed-capacity vector.
 use jmk_proto::Vec as PinVec;
 use jmk_proto::{
+    Bus,
+    Chip,
     DeviceMessage,
     DiodeDirection,
     Event,
     HardwareConfig,
+    I2cPins,
     Info,
     MatrixConfig,
     Pin,
     Pointer,
+    PointerSetting,
     PointerStatus,
     PointerWiring,
     Request,
     Response,
+    SpiPins,
 };
 
 const USAGE: &str = "\
@@ -78,8 +83,17 @@ usage: jmk [--device <chip id>] <command>
   find-sensors                  I2C devices, such as touchpads, on pins not in use or reserved
   pointers                      trackballs and trackpads, and whether each answers
   add-trackpad <sda> <scl> [scroll]
-                                add a Cirque trackpad; with scroll it turns the wheel
+                                add a Cirque trackpad on I2C; with scroll it turns the wheel
+  add-spi-trackpad <sck> <mosi> <miso> <cs> [scroll]
+                                add a Cirque trackpad set for SPI (pads SCK, SI, SO, SS)
+  add-azoteq-trackpad <sda> <scl> [scroll]
+                                add an Azoteq trackpad (TPS43, TPS65) on I2C
   remove-pointer <number>       take out a trackball or trackpad, by its number in pointers
+  pointer-setting <number> <setting> <value|default>
+                                glide-friction (1/256 counts per 10 ms, 0 cruises),
+                                glide-speed-threshold (counts per 10 ms, 65535 never),
+                                tap-ms (0: no taps), tap-travel (counts),
+                                tap-drag-ms (0: no drags, taps click at once)
   save                          write the configuration to flash
   factory-reset                 erase the saved configuration
   reboot                        restart the firmware
@@ -223,31 +237,31 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
                 println!("no trackball or trackpad");
             }
             for (number, PointerStatus { pointer, found }) in list.iter().enumerate() {
-                let what = match pointer.wiring {
-                    PointerWiring::Pmw33xx(pins) => format!(
-                        "trackball  SCK {}, MOSI {}, MISO {}, CS {}, {} cpi",
-                        pins.sck, pins.mosi, pins.miso, pins.cs, pointer.cpi
-                    ),
-                    PointerWiring::Cirque { sda, scl } => format!("trackpad   SDA {sda}, SCL {scl}"),
+                let what = match pointer.wiring.chip {
+                    Chip::Pmw33xx => format!("trackball  {}, {} cpi", bus_text(&pointer.wiring.bus), pointer.cpi),
+                    Chip::Cirque | Chip::Iqs5xx => format!("trackpad   {}", bus_text(&pointer.wiring.bus)),
                 };
+                let ready = pointer.wiring.ready.map(|pin| format!(", ready {pin}")).unwrap_or_default();
                 let role = if pointer.scroll { "scrolls" } else { "points" };
                 let found = if *found { "answers" } else { "does not answer" };
-                println!("{number}: {what}; {role}, {found}");
+                println!("{number}: {what}{ready}; {role}, {found}");
+                for setting in &pointer.settings {
+                    println!("     {}", setting_text(setting));
+                }
             }
             Ok(())
         }
         ["add-trackpad", sda, scl, rest @ ..] => {
-            let scroll = match rest {
-                [] => false,
-                ["scroll"] => true,
-                _ => return Err(USAGE.into()),
-            };
-            let pin = |text: &str| text.parse::<Pin>().map_err(|_| format!("bad pin {text}"));
-            let pad = Pointer { scroll, ..Pointer::new(PointerWiring::Cirque { sda: pin(sda)?, scl: pin(scl)? }) };
-            let mut keyboard = open()?;
-            let mut pointers = keyboard.pointer_list()?;
-            pointers.push(pad).map_err(|_| "the keyboard holds no more trackballs and trackpads")?;
-            keyboard.ok(Request::SetPointers(pointers))
+            let bus = Bus::I2c(I2cPins { sda: pin(sda)?, scl: pin(scl)? });
+            add_pointer(open()?, PointerWiring::new(Chip::Cirque, bus), scroll_word(rest)?)
+        }
+        ["add-spi-trackpad", sck, mosi, miso, cs, rest @ ..] => {
+            let bus = Bus::Spi(SpiPins { sck: pin(sck)?, mosi: pin(mosi)?, miso: pin(miso)?, cs: pin(cs)? });
+            add_pointer(open()?, PointerWiring::new(Chip::Cirque, bus), scroll_word(rest)?)
+        }
+        ["add-azoteq-trackpad", sda, scl, rest @ ..] => {
+            let bus = Bus::I2c(I2cPins { sda: pin(sda)?, scl: pin(scl)? });
+            add_pointer(open()?, PointerWiring::new(Chip::Iqs5xx, bus), scroll_word(rest)?)
         }
         ["remove-pointer", number] => {
             let number: usize = number.parse().map_err(|_| format!("bad number {number}"))?;
@@ -257,6 +271,20 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
                 return Err(format!("there is no pointer {number}; see `jmk pointers`"));
             }
             pointers.remove(number);
+            keyboard.ok(Request::SetPointers(pointers))
+        }
+        ["pointer-setting", number, name, value] => {
+            let number: usize = number.parse().map_err(|_| format!("bad number {number}"))?;
+            let mut keyboard = open()?;
+            let mut pointers = keyboard.pointer_list()?;
+            let pointer =
+                pointers.get_mut(number).ok_or(format!("there is no pointer {number}; see `jmk pointers`"))?;
+            let setting = parse_setting(name, value)?;
+            // One of each: the new value takes the old one's place, or goes.
+            pointer.settings.retain(|old| !old.same_kind(&setting.0));
+            if let Some(setting) = setting.1 {
+                pointer.settings.push(setting).map_err(|_| "the pointer holds no more settings")?;
+            }
             keyboard.ok(Request::SetPointers(pointers))
         }
         ["save"] => open()?.ok(Request::Save),
@@ -280,9 +308,65 @@ fn known_device(address: u8) -> Option<&'static str> {
         0x38..=0x3F => Some("PCF8574A pin expander, not supported yet"),
         0x50..=0x57 => Some("EEPROM, not supported yet"),
         0x5A => Some("DRV2605L haptic driver, not supported yet"),
-        0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65), not supported yet"),
+        0x74 => Some("Azoteq IQS5xx trackpad (TPS43, TPS65)"),
         _ => None,
     }
+}
+
+fn bus_text(bus: &Bus) -> String {
+    match bus {
+        Bus::I2c(I2cPins { sda, scl }) => format!("SDA {sda}, SCL {scl}"),
+        Bus::Spi(pins) => format!("SCK {}, MOSI {}, MISO {}, CS {}", pins.sck, pins.mosi, pins.miso, pins.cs),
+    }
+}
+
+/// A setting as the command line names it, and its value: `None` for
+/// `default`, which takes it out of the list. The first is the setting
+/// itself, to find one of its kind.
+fn parse_setting(name: &str, value: &str) -> Result<(PointerSetting, Option<PointerSetting>)> {
+    let number = |value: &str| value.parse::<u16>().map_err(|_| format!("bad value {value}"));
+    let make: fn(u16) -> PointerSetting = match name {
+        "glide-friction" => PointerSetting::GlideFriction,
+        "glide-speed-threshold" => PointerSetting::GlideSpeedThreshold,
+        "tap-ms" => PointerSetting::TapMs,
+        "tap-travel" => PointerSetting::TapTravel,
+        "tap-drag-ms" => PointerSetting::TapDragMs,
+        _ => return Err(format!("no setting {name}; see the usage")),
+    };
+    let value = if value == "default" { None } else { Some(make(number(value)?)) };
+    Ok((make(0), value))
+}
+
+fn setting_text(setting: &PointerSetting) -> String {
+    match *setting {
+        PointerSetting::GlideFriction(friction) => format!("glide-friction {friction}"),
+        PointerSetting::GlideSpeedThreshold(speed) => format!("glide-speed-threshold {speed}"),
+        PointerSetting::TapMs(ms) => format!("tap-ms {ms}"),
+        PointerSetting::TapTravel(travel) => format!("tap-travel {travel}"),
+        PointerSetting::TapDragMs(ms) => format!("tap-drag-ms {ms}"),
+        PointerSetting::Rotation(tenths) => format!("rotation {tenths} (tenths of a degree, not used yet)"),
+    }
+}
+
+fn pin(text: &str) -> Result<Pin> {
+    text.parse::<Pin>().map_err(|_| format!("bad pin {text}"))
+}
+
+/// Whether a pointer added from the command line turns the wheel: `scroll` after its pins.
+fn scroll_word(rest: &[&str]) -> Result<bool> {
+    match rest {
+        [] => Ok(false),
+        ["scroll"] => Ok(true),
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// Add a pointer with the usual settings at the end of the keyboard's list.
+fn add_pointer(mut keyboard: Keyboard, wiring: PointerWiring, scroll: bool) -> Result<()> {
+    let mut pointers = keyboard.pointer_list()?;
+    let pointer = Pointer { scroll, ..Pointer::new(wiring) };
+    pointers.push(pointer).map_err(|_| "the keyboard holds no more trackballs and trackpads")?;
+    keyboard.ok(Request::SetPointers(pointers))
 }
 
 fn unexpected<T>() -> Result<T> {
@@ -396,7 +480,7 @@ impl Keyboard {
 
     /// The pointing devices as `SetPointers` takes them.
     fn pointer_list(&mut self) -> Result<jmk_proto::Vec<Pointer, { jmk_proto::MAX_POINTERS }>> {
-        Ok(self.pointers()?.iter().map(|status| status.pointer).collect())
+        Ok(self.pointers()?.iter().map(|status| status.pointer.clone()).collect())
     }
 
     fn set_matrix(&mut self, matrix: MatrixConfig) -> Result<()> {

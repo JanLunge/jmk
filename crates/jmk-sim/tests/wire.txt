@@ -27,11 +27,15 @@ enum Battery: None Vddh Divider
 struct FoundSensor: address sda scl
 struct PointingConfig: sensor cpi swap_xy invert_x invert_y scroll scroll_counts
 struct PointingStatus: config found
-struct SensorWiring: sck mosi miso cs
+struct SpiPins: sck mosi miso cs
 enum SensorModel: Pmw3360 Pmw3389
-struct Pointer: wiring cpi swap_xy invert_x invert_y scroll scroll_counts
-enum PointerWiring: Pmw33xx Cirque
+struct Pointer: wiring cpi swap_xy invert_x invert_y scroll scroll_counts settings
+enum PointerSetting: GlideFriction GlideSpeedThreshold TapMs TapTravel TapDragMs Rotation
+struct PointerWiring: chip bus ready
 struct PointerStatus: pointer found
+enum Chip: Pmw33xx Cirque Iqs5xx
+enum Bus: I2c Spi
+struct I2cPins: sda scl
 struct DisplayConfig: sda scl address controller height flip widgets layer_names
 enum DisplayController: Ssd1306 Sh1106
 struct DisplayStatus: config found
