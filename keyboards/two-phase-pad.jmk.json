@@ -1,0 +1,395 @@
+{
+ "schema": 1,
+ "name": "Two-phase pad",
+ "controller": "generic",
+ "mcu": "Rp2040",
+ "halves": [
+  {
+   "hardware": {
+    "matrix": {
+     "Direct": {
+      "pins": [
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9
+      ],
+      "active_high": false
+     }
+    },
+    "reserved_pins": [],
+    "debounce_ms": 5,
+    "encoders": [],
+    "split": "None"
+   }
+  }
+ ],
+ "layout": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 100,
+   "y": 0,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 0,
+   "y": 100,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 100,
+   "y": 100,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 0,
+   "y": 200,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 100,
+   "y": 200,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 0,
+   "y": 300,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  },
+  {
+   "x": 100,
+   "y": 300,
+   "w": 100,
+   "h": 100,
+   "r": 0
+  }
+ ],
+ "keymap": {
+  "layers": [
+   [
+    {
+     "Basic": {
+      "OneShotLayer": 1
+     }
+    },
+    {
+     "Basic": {
+      "OneShotLayer": 2
+     }
+    },
+    {
+     "Basic": {
+      "OneShotLayer": 3
+     }
+    },
+    {
+     "Basic": {
+      "OneShotLayer": 4
+     }
+    },
+    {
+     "Basic": {
+      "OneShotLayer": 5
+     }
+    },
+    {
+     "Basic": {
+      "OneShotLayer": 6
+     }
+    },
+    {
+     "Basic": {
+      "Key": 44
+     }
+    },
+    {
+     "Basic": {
+      "Key": 42
+     }
+    }
+   ],
+   [
+    {
+     "Basic": {
+      "Key": 17
+     }
+    },
+    {
+     "Basic": {
+      "Key": 10
+     }
+    },
+    {
+     "Basic": {
+      "Key": 7
+     }
+    },
+    {
+     "Basic": {
+      "Key": 25
+     }
+    },
+    {
+     "Basic": {
+      "Key": 55
+     }
+    },
+    {
+     "Basic": {
+      "Key": 52
+     }
+    },
+    "Transparent",
+    "Transparent"
+   ],
+   [
+    {
+     "Basic": {
+      "Key": 19
+     }
+    },
+    {
+     "Basic": {
+      "Key": 4
+     }
+    },
+    {
+     "Basic": {
+      "Key": 13
+     }
+    },
+    {
+     "Basic": {
+      "Key": 15
+     }
+    },
+    {
+     "Basic": {
+      "Key": 54
+     }
+    },
+    {
+     "Basic": {
+      "ModKey": {
+       "mods": 2,
+       "key": 56
+      }
+     }
+    },
+    "Transparent",
+    "Transparent"
+   ],
+   [
+    {
+     "Basic": {
+      "Key": 14
+     }
+    },
+    {
+     "Basic": {
+      "Key": 20
+     }
+    },
+    {
+     "Basic": {
+      "Key": 12
+     }
+    },
+    {
+     "Basic": {
+      "Key": 5
+     }
+    },
+    {
+     "Basic": {
+      "Key": 6
+     }
+    },
+    {
+     "Basic": {
+      "Key": 29
+     }
+    },
+    "Transparent",
+    "Transparent"
+   ],
+   [
+    {
+     "Basic": {
+      "ModKey": {
+       "mods": 2,
+       "key": 30
+      }
+     }
+    },
+    {
+     "Basic": {
+      "Key": 28
+     }
+    },
+    {
+     "Basic": {
+      "Key": 21
+     }
+    },
+    {
+     "Basic": {
+      "Key": 8
+     }
+    },
+    {
+     "Basic": {
+      "Key": 27
+     }
+    },
+    {
+     "Basic": {
+      "Key": 22
+     }
+    },
+    "Transparent",
+    "Transparent"
+   ],
+   [
+    {
+     "Basic": {
+      "ModKey": {
+       "mods": 2,
+       "key": 51
+      }
+     }
+    },
+    {
+     "Basic": {
+      "Key": 45
+     }
+    },
+    {
+     "Basic": {
+      "Key": 24
+     }
+    },
+    {
+     "Basic": {
+      "Key": 16
+     }
+    },
+    {
+     "Basic": {
+      "Key": 18
+     }
+    },
+    {
+     "Basic": {
+      "Key": 9
+     }
+    },
+    "Transparent",
+    "Transparent"
+   ],
+   [
+    {
+     "Basic": {
+      "ModKey": {
+       "mods": 2,
+       "key": 38
+      }
+     }
+    },
+    {
+     "Basic": {
+      "ModKey": {
+       "mods": 2,
+       "key": 39
+      }
+     }
+    },
+    {
+     "Basic": {
+      "Key": 51
+     }
+    },
+    {
+     "Basic": {
+      "Key": 11
+     }
+    },
+    {
+     "Basic": {
+      "Key": 26
+     }
+    },
+    {
+     "Basic": {
+      "Key": 23
+     }
+    },
+    "Transparent",
+    "Transparent"
+   ]
+  ],
+  "profiles": [
+   {
+    "flavor": "Balanced",
+    "tapping_term_ms": 200,
+    "require_prior_idle_ms": 0
+   },
+   {
+    "flavor": "Balanced",
+    "tapping_term_ms": 200,
+    "require_prior_idle_ms": 0
+   },
+   {
+    "flavor": "Balanced",
+    "tapping_term_ms": 200,
+    "require_prior_idle_ms": 0
+   },
+   {
+    "flavor": "Balanced",
+    "tapping_term_ms": 200,
+    "require_prior_idle_ms": 0
+   }
+  ],
+  "combos": [],
+  "macros": [
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   []
+  ]
+ }
+}
