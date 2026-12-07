@@ -121,6 +121,20 @@ test('split keyboard: new boards are found, flashed and joined without questions
   await expect(page.locator('h1')).toHaveText('Press every key once.')
 })
 
+test('split keyboard: a copy that ends in an error although the halves restart still sets them up together', async ({ page }) => {
+  await page.goto('/')
+  await pickDemo(page, 'split')
+  await page.click('[data-test=usb-0]')
+  await page.click('[data-test=usb-1]')
+  await expect(page.locator('[data-test=found-boot]')).toContainText('Found both halves.')
+  // Real boards restart the moment the last block arrives, and the copy can report an error then.
+  await page.evaluate(() => ((globalThis as { __pogCopyError?: number }).__pogCopyError = 1))
+  await page.click('[data-test=install-found]')
+  await expect(page.locator('[data-test=split-searching] [data-test=picture-cable-found]')).toHaveAttribute('data-found', 'true', { timeout: 20_000 })
+  await expect(page.locator('[data-test=keys-heading]')).toHaveText('Press any key under your left hand.', { timeout: 20_000 })
+  await expect(page.locator('[data-test=rail-keyboard]')).toHaveCount(1)
+})
+
 test('split setup waits for the second half', async ({ page }) => {
   // One board alone: the page says what to do to get the other half in.
   await openDemo(page, 'macropad')

@@ -191,7 +191,12 @@ async function flash(_event, mcu, onto) {
       // which the small file system of a bootloader drive refuses.
       const data = mcu === 'nrf52840' ? await nrfImage(drive) : await fs.promises.readFile(image)
       await fs.promises.writeFile(path.join(drive, path.basename(image)), data).catch(async (error) => {
-        if (!(await reachable(drive))) return
+        // The drive goes away as the board restarts, which can take a moment
+        // after the error ("interrupted", "input/output error").
+        for (let waited = 0; waited < 3000; waited += 200) {
+          if (!(await reachable(drive))) return
+          await new Promise((resolve) => setTimeout(resolve, 200))
+        }
         // macOS asks once whether an app may use removable drives; a "no" (or
         // an app started from a program that has none) ends up here.
         if (process.platform === 'darwin' && (error.code === 'EPERM' || error.code === 'EACCES')) {
