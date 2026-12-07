@@ -187,6 +187,8 @@ test('an OLED display is set up by hand, previewed and removed', async ({ page }
   // A name for the base layer shows in place of its number; a taller display has room below.
   await card.locator('summary', { hasText: 'Layer names' }).click()
   await card.locator('[data-test=display-name-0]').fill('Base')
+  // The live preview redraws meanwhile; what was typed stays.
+  await page.waitForTimeout(300)
   await card.locator('[data-test=display-name-0]').press('Tab')
   await expect.poll(drawn).not.toBe(unnamed)
   await card.locator('summary', { hasText: 'Pins and kind' }).click()

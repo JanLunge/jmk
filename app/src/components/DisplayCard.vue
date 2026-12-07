@@ -64,7 +64,14 @@ const toggleWidget = (bit: number, on: boolean) => config.value && change({ widg
 
 const layerCount = computed(() => Math.max(1, props.session.layers.length))
 const nameOf = (layer: number) => config.value?.layer_names[layer] ?? ''
+/**
+ * Names being typed, until they go to the keyboard. The preview redraws ten
+ * times a second on a virtual keyboard, and a redraw puts a bound value back
+ * into its field, so a field shows its draft rather than the kept name.
+ */
+const drafts = ref<Record<number, string>>({})
 function rename(layer: number, given: string) {
+  delete drafts.value[layer]
   if (!config.value) return
   const names = [...Array(layerCount.value).keys()].map((index) => (index === layer ? given : nameOf(index)))
   const fitted = layerNames(names)
@@ -88,7 +95,8 @@ const transport = props.session.transport
 if (transport instanceof VirtualTransport) {
   const timer = setInterval(() => {
     try {
-      live.value = virtualDisplay(transport.id)
+      const shown = virtualDisplay(transport.id)
+      if (JSON.stringify(shown) !== JSON.stringify(live.value)) live.value = shown
     } catch {
       live.value = null
     }
@@ -171,9 +179,10 @@ const lit = computed(() =>
             <input
               class="input"
               :maxlength="MAX_DISPLAY_NAME"
-              :value="nameOf(layer - 1)"
+              :value="drafts[layer - 1] ?? nameOf(layer - 1)"
               :placeholder="`Layer ${layer - 1}`"
               :data-test="'display-name-' + (layer - 1)"
+              @input="drafts[layer - 1] = ($event.target as HTMLInputElement).value"
               @change="rename(layer - 1, ($event.target as HTMLInputElement).value)"
             />
           </label>
