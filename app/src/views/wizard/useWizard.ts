@@ -14,7 +14,7 @@ import { acknowledge } from '../../lib/sound'
 import { inferWiring } from '../../lib/infer'
 import { moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
-import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
+import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows, suggestSplit } from '../../lib/starter'
 import { pictureOf, suggestions, type SuggestOptions } from '../../lib/suggest'
 import { keyboardsOf } from '../../lib/catalogue'
 import { setModel } from '../../lib/model'
@@ -36,6 +36,21 @@ interface HalfSetup {
 }
 
 /**
+ * One side of the keyboard as the setup shows it. Two controllers have one
+ * bank per board; one controller with two halves has two banks in one board,
+ * split at a point in the order the keys were pressed.
+ */
+export interface Bank {
+  id: string
+  session: Session
+  /** First key in the session's press order. */
+  from: number
+  /** End of the run, or undefined for all of the session's keys. */
+  to?: number
+  side: 'left' | 'right' | 'single'
+}
+
+/**
  * What a setup has found out so far, by the id of the board showing it. A
  * board that is unplugged in the middle comes back to its keys.
  */
@@ -52,6 +67,8 @@ interface Kept {
   mainId?: string
   /** The half of each key found, oldest first, for taking the last one back. */
   history: string[]
+  /** A split with one controller: the sides, where the second starts, and whether the sides are swapped. */
+  oneController?: { active: boolean; at?: number; swapped: boolean }
 }
 const kept = new Map<string, Kept>()
 /** The least time two halves with a radio are shown reaching for each other. */
@@ -184,7 +201,7 @@ export function createWizard(props: { session: Session }) {
   /** This is the setup of a split keyboard, whether or not both halves are here right now. */
   const intended = computed(() => !!secondId.value)
   /** The user said this board is to be set up alone, whatever it was before. */
-  const alone = ref(false)
+  const alone = ref(mine.oneController?.active ?? false)
   const cable = reactive({ state: 'idle' as 'idle' | 'searching' | 'found' | 'none' | 'failed', progress: 0, problem: '' })
   const halves = computed<Session[]>(() => (second.value ? [props.session, second.value] : [props.session]))
   const isSplit = computed(() => halves.value.length === 2)
@@ -456,26 +473,67 @@ export function createWizard(props: { session: Session }) {
   /** The half whose key was pressed first: its keys come first and are drawn on the left. */
   const firstId = ref(mine.firstId)
   watch(firstId, (id) => (mine.firstId = id))
-  /** The half that was pressed last; its board is the one drawn. */
+  /** A split with one controller: one board, two banks of keys. */
+  const oneControllerSplit = ref(mine.oneController?.active ?? false)
+  const splitAt = ref(mine.oneController?.at)
+  const swapped = ref(mine.oneController?.swapped ?? false)
+  watch(
+    [oneControllerSplit, splitAt, swapped],
+    () => (mine.oneController = { active: oneControllerSplit.value, at: splitAt.value, swapped: swapped.value }),
+  )
+  const splitProblem = ref('')
+  /** The bank that was pressed last; its board is the one drawn. */
   const shownId = ref(props.session.id)
   const ordered = computed(() => {
     const list = halves.value
     return list.length === 2 && firstId.value === list[1].id ? [list[1], list[0]] : list
   })
-  const shown = computed(() => halves.value.find((half) => half.id === shownId.value) ?? props.session)
-  const sideName = (half: Session) => (!isSplit.value ? '' : ordered.value[0] === half ? 'Left half' : 'Right half')
+  const bankKeys = (bank: Bank) => setupOf(bank.session).collector.keys.slice(bank.from, bank.to)
+  const bankCount = (bank: Bank) => bankKeys(bank).length
+  const bankLast = (bank: Bank) => {
+    const last = setupOf(bank.session).collector.last
+    return last !== undefined && last >= bank.from && (bank.to === undefined || last < bank.to) ? last - bank.from : undefined
+  }
+  const banks = computed<Bank[]>(() => {
+    if (oneControllerSplit.value) {
+      const session = props.session
+      const total = setupOf(session).collector.keys.length
+      const at = Math.min(splitAt.value ?? total, total)
+      const first: Bank = { id: `${session.id}:first`, session, from: 0, to: at, side: swapped.value ? 'right' : 'left' }
+      const second: Bank = { id: `${session.id}:second`, session, from: at, to: total, side: swapped.value ? 'left' : 'right' }
+      return swapped.value ? [second, first] : [first, second]
+    }
+    return ordered.value.map((half, index) => ({
+      id: half.id,
+      session: half,
+      from: 0,
+      to: undefined,
+      side: halves.value.length === 2 ? (index === 0 ? 'left' : 'right') : 'single',
+    }))
+  })
+  const shown = computed(() => banks.value.find((bank) => bank.id === shownId.value) ?? banks.value[0])
+  const sideName = (at: Bank | Session) => {
+    if ('session' in at) return at.side === 'left' ? 'Left half' : at.side === 'right' ? 'Right half' : ''
+    return !isSplit.value ? '' : ordered.value[0] === at ? 'Left half' : 'Right half'
+  }
+  const canSwap = computed(() => banks.value.length > 1)
+  const bankForIndex = (session: Session, index: number) =>
+    banks.value.find((bank) => bank.session === session && index >= bank.from && (bank.to === undefined || index < bank.to))
 
   /** The half that is unplugged right now, as far as its keys are known. */
   const awayKeys = computed(() => (intended.value && !second.value ? (setups.get(secondId.value!)?.collector.keys.length ?? 0) : undefined))
   /** Halves usually have the same number of keys; a difference may be a key not pressed yet. */
   const unequal = computed(() => {
-    if (!isSplit.value) return undefined
-    const [left, right] = ordered.value.map((half) => setupOf(half).collector.keys.length)
-    return left !== right && Math.max(left, right) >= 4 ? { left, right, more: Math.abs(left - right), on: left > right ? 'right' : 'left' } : undefined
+    const left = banks.value.find((bank) => bank.side === 'left')
+    const right = banks.value.find((bank) => bank.side === 'right')
+    if (!left || !right) return undefined
+    const [l, r] = [bankCount(left), bankCount(right)]
+    return l !== r && Math.max(l, r) >= 4 ? { left: l, right: r, more: Math.abs(l - r), on: l > r ? 'right' : 'left' } : undefined
   })
 
   function swapSides() {
-    if (ordered.value.length === 2) firstId.value = ordered.value[1].id
+    if (oneControllerSplit.value) swapped.value = !swapped.value
+    else if (ordered.value.length === 2) firstId.value = ordered.value[1].id
   }
 
   /** Take back the key found last. */
@@ -484,10 +542,80 @@ export function createWizard(props: { session: Session }) {
       const collector = setups.get(id)?.collector
       if (!collector?.keys.length) continue
       collector.remove(collector.keys.length - 1)
+      if (splitAt.value !== undefined) splitAt.value = Math.min(splitAt.value, collector.keys.length)
       break
     }
     if (keyTotal.value === 0) firstId.value = undefined
     bump.value++
+  }
+
+  /** Take one key back on the side it was found. */
+  function removeKey(bank: Bank, n: number) {
+    const index = bank.from + n
+    setupOf(bank.session).collector.remove(index)
+    if (splitAt.value !== undefined && index < splitAt.value) splitAt.value--
+    bump.value++
+  }
+
+  /** Take the other half out of the picture: this board is one keyboard with two banks of keys. */
+  function startOneControllerSplit() {
+    if (isSplit.value || oneControllerSplit.value) return
+    oneControllerSplit.value = true
+    splitAt.value = undefined
+    swapped.value = false
+    splitProblem.value = ''
+    // No second board is coming: let go of one that was paired before.
+    setUpAlone()
+    shownId.value = `${props.session.id}:first`
+    go('keys')
+  }
+
+  /** The left half has all its keys: the next ones pressed belong to the right half. */
+  function finishLeftHalf() {
+    if (!oneControllerSplit.value || splitAt.value !== undefined) return
+    splitAt.value = setupOf(props.session).collector.keys.length
+    splitProblem.value = ''
+    shownId.value = `${props.session.id}:second`
+  }
+
+  function undoSplit() {
+    if (!oneControllerSplit.value) return
+    splitAt.value = undefined
+    swapped.value = false
+    splitProblem.value = ''
+    shownId.value = `${props.session.id}:first`
+  }
+
+  function cancelOneControllerSplit() {
+    if (!oneControllerSplit.value) return
+    oneControllerSplit.value = false
+    splitAt.value = undefined
+    swapped.value = false
+    splitProblem.value = ''
+    shownId.value = props.session.id
+  }
+
+  /**
+   * Work out where one bank ends and the other starts from the wiring, for
+   * keys that were pressed in no particular order. The wiring has to make the
+   * cut clear: each half on its own rows or its own columns.
+   */
+  function findSplit() {
+    splitProblem.value = ''
+    const setup = setupOf(props.session)
+    const result = inferWiring(setup.collector.keys, moreWiringLimit(props.session.info.protocol) + 1, setup.collector.stuck)
+    if (!result.ok) {
+      splitProblem.value = result.problem
+      return
+    }
+    const at = suggestSplit(result.wiring.positions, result.wiring.matrix)
+    if (at === undefined) {
+      splitProblem.value = 'The wiring does not make a clear cut. Press the left half, mark it done, then press the right half.'
+      return
+    }
+    splitAt.value = at
+    swapped.value = false
+    shownId.value = `${props.session.id}:${at === 0 ? 'first' : 'second'}`
   }
 
   const candidatesOf = (half: Session) => {
@@ -523,7 +651,10 @@ export function createWizard(props: { session: Session }) {
         const keys = setup.collector.keys
         for (let i = keys.length - 1; i >= 0; i--) {
           const key = keys[i]
-          if (key.kind !== 'link' && pins.includes(key.pin)) setup.collector.remove(i)
+          if (key.kind !== 'link' && pins.includes(key.pin)) {
+            setup.collector.remove(i)
+            if (half === props.session && splitAt.value !== undefined && i < splitAt.value) splitAt.value--
+          }
         }
         halves.value.forEach((each) => (setupOf(each).finder = undefined))
       }
@@ -540,7 +671,8 @@ export function createWizard(props: { session: Session }) {
     if (setup.collector.presses > presses) acknowledge(setup.collector.keys.length > count ? 'new' : 'known')
     if (setup.collector.keys.length > count || setup.collector.last !== before) {
       firstId.value ??= half.id
-      shownId.value = half.id
+      const bank = setup.collector.last !== undefined ? bankForIndex(half, setup.collector.last) : undefined
+      if (bank) shownId.value = bank.id
     }
     if (setup.collector.keys.length > count) mine.history.push(half.id)
     bump.value++
@@ -562,68 +694,82 @@ export function createWizard(props: { session: Session }) {
    */
   /** The suggestion whose rows are the guess, once the user picked one. */
   const guessId = ref<string>()
-  function guessedEnds(half: Session): number[] {
+  function guessedEnds(bank: Bank): number[] {
     void bump.value
-    const count = setupOf(half).collector.keys.length
-    // Each half on its own: the other one's keys may not be pressed yet, and the halves of a split are usually alike.
-    const index = Math.max(0, results.value.findIndex((each) => each.half === half))
-    const likely = suggestions(isSplit.value ? [count, count] : [count])
+    const count = bankCount(bank)
+    // Each side on its own: the other one's keys may not be pressed yet, and the halves of a split are usually alike.
+    const two = oneControllerSplit.value || isSplit.value
+    const index = oneControllerSplit.value
+      ? bank.side === 'right'
+        ? 1
+        : 0
+      : Math.max(0, results.value.findIndex((each) => each.half === bank.session))
+    const likely = suggestions(two ? [count, count] : [count])
     // The shape picked on the rows screen, where several keyboards have this many keys; the likeliest until then.
-    const rows = (likely.find((each) => each.id === guessId.value) ?? likely[0])?.halves[isSplit.value ? index : 0]?.rows
+    const rows = (likely.find((each) => each.id === guessId.value) ?? likely[0])?.halves[two ? index : 0]?.rows
     if (!rows) return []
     let at = 0
     // The last row ends where the keys do, which needs no mark.
     return rows.slice(0, -1).map((length) => (at += length) - 1)
   }
   /** A row end that is the app's guess and not the user's doing. */
-  const isGuessedEnd = (half: Session, n: number) => endsOf(half).includes(n) && !rowEnds.value[half.id]?.set.includes(n)
+  const isGuessedEnd = (bank: Bank, n: number) => endsOf(bank).includes(n) && !rowEnds.value[bank.id]?.set.includes(n)
   /**
    * Where the rows probably end while keys are still being pressed: as
    * guessed for this many keys, and until there is a guess, after every
    * fifth key of a split's half, whose rows are five keys more often than not.
    */
-  function likelyEnds(half: Session): number[] {
-    const guessed = guessedEnds(half)
-    if (guessed.length || !isSplit.value) return guessed
-    const count = setupOf(half).collector.keys.length
+  function likelyEnds(bank: Bank): number[] {
+    const guessed = guessedEnds(bank)
+    if (guessed.length || (!isSplit.value && !oneControllerSplit.value)) return guessed
+    const count = bankCount(bank)
     return [...Array(Math.floor(count / 5)).keys()].map((row) => row * 5 + 4)
   }
-  function endsOf(half: Session): number[] {
-    const own = rowEnds.value[half.id]
-    const guessed = guessedEnds(half)
+  function endsOf(bank: Bank): number[] {
+    const own = rowEnds.value[bank.id]
+    const guessed = guessedEnds(bank)
     if (!own) return guessed
     return [...new Set([...own.set, ...guessed.filter((end) => !own.dropped.includes(end))])].sort((a, b) => a - b)
   }
   /** The rows are as the app guessed them, not as the user set them. */
-  const rowsGuessed = computed(() => halves.value.every((half) => !rowEnds.value[half.id]) && halves.value.some((half) => guessedEnds(half).length > 0))
-  const rowsOf = (half: Session) => splitRows(setupOf(half).collector.keys.length, endsOf(half))
-  const rowsMarked = computed(() => halves.value.some((half) => endsOf(half).length > 0))
+  const rowsGuessed = computed(() => banks.value.every((bank) => !rowEnds.value[bank.id]) && banks.value.some((bank) => guessedEnds(bank).length > 0))
+  const rowsOf = (bank: Bank) => splitRows(bankCount(bank), endsOf(bank))
+  const rowsMarked = computed(() => banks.value.some((bank) => endsOf(bank).length > 0))
   /** A key pressed here that was not pressed before: it joins the others, at the end. */
   const strayKey = ref(false)
   /** A name for a key that stays its own from step to step, whatever its place in the order. */
-  function morphId(half: Session, n: number): string | undefined {
-    const key = setupOf(half).collector.keys[n]
+  function morphId(bank: Bank, n: number): string | undefined {
+    const key = setupOf(bank.session).collector.keys[bank.from + n]
     if (!key) return undefined
     const pins = key.kind === 'link' ? `l${key.driven}-${key.sensed}` : `${key.kind[0]}${key.pin}`
-    return `${halves.value.indexOf(half)}:${pins}${key.inverted ? 'i' : ''}`
+    // The pins, not the bank: a key dragged across the cut keeps its name.
+    return `${bank.session.id}:${pins}${key.inverted ? 'i' : ''}`
   }
-  /** Drag a key to another place in the order it was pressed in. */
-  function moveKey(half: Session, from: number, to: number) {
-    setupOf(half).collector.move(from, to)
-    shownId.value = half.id
+  /** Drag a key to another place in the order it was pressed in, across the cut too. */
+  function moveKey(session: Session, from: number, to: number) {
+    const total = setupOf(session).collector.keys.length
+    if (from === to || from < 0 || to < 0 || from >= total || to >= total) return
+    setupOf(session).collector.move(from, to)
+    if (oneControllerSplit.value && splitAt.value !== undefined) {
+      // A key that changes sides takes the cut with it, so the number of keys on each side stays right.
+      if (from < splitAt.value && to >= splitAt.value) splitAt.value--
+      else if (from >= splitAt.value && to < splitAt.value) splitAt.value++
+    }
+    const bank = bankForIndex(session, to)
+    if (bank) shownId.value = bank.id
     bump.value++
   }
   /** A click on a key of the rows screen: it ends its row, or stops ending it. */
-  function toggleRowEnd(half: Session, n: number) {
-    const { set, dropped } = rowEnds.value[half.id] ?? { set: [], dropped: [] }
+  function toggleRowEnd(bank: Bank, n: number) {
+    const { set, dropped } = rowEnds.value[bank.id] ?? { set: [], dropped: [] }
     const without = (list: number[]) => list.filter((end) => end !== n)
     const next = set.includes(n)
       ? { set: without(set), dropped: [...dropped, n] }
-      : endsOf(half).includes(n)
+      : endsOf(bank).includes(n)
         ? { set, dropped: [...dropped, n] }
         : { set: [...set, n], dropped: without(dropped) }
-    rowEnds.value = { ...rowEnds.value, [half.id]: next }
-    shownId.value = half.id
+    rowEnds.value = { ...rowEnds.value, [bank.id]: next }
+    shownId.value = bank.id
   }
   /**
    * A key pressed on the keyboard, on the rows screen: its row ends there,
@@ -631,12 +777,12 @@ export function createWizard(props: { session: Session }) {
    * so a guessed end before this one that was not pressed itself is wrong
    * and goes; the guesses after it stay until their rows are reached.
    */
-  function pressRowEnd(half: Session, n: number) {
-    const { set, dropped } = rowEnds.value[half.id] ?? { set: [], dropped: [] }
-    if (set.includes(n)) return toggleRowEnd(half, n)
-    const passed = guessedEnds(half).filter((end) => end < n && !set.includes(end))
-    rowEnds.value = { ...rowEnds.value, [half.id]: { set: [...set, n], dropped: [...new Set([...dropped.filter((end) => end !== n), ...passed])] } }
-    shownId.value = half.id
+  function pressRowEnd(bank: Bank, n: number) {
+    const { set, dropped } = rowEnds.value[bank.id] ?? { set: [], dropped: [] }
+    if (set.includes(n)) return toggleRowEnd(bank, n)
+    const passed = guessedEnds(bank).filter((end) => end < n && !set.includes(end))
+    rowEnds.value = { ...rowEnds.value, [bank.id]: { set: [...set, n], dropped: [...new Set([...dropped.filter((end) => end !== n), ...passed])] } }
+    shownId.value = bank.id
   }
   function onRowPress(half: Session, contacts: Contact[]) {
     const collector = setupOf(half).collector
@@ -646,11 +792,15 @@ export function createWizard(props: { session: Session }) {
     if (collector.keys.length > count) {
       // A key that was missed before. It goes to the end, and is dragged from there to where it belongs.
       mine.history.push(half.id)
-      shownId.value = half.id
+      const bank = collector.last !== undefined ? bankForIndex(half, collector.last) : undefined
+      if (bank) shownId.value = bank.id
       strayKey.value = true
     } else if (collector.presses > presses && collector.last !== undefined) {
-      strayKey.value = false
-      pressRowEnd(half, collector.last)
+      const bank = bankForIndex(half, collector.last)
+      if (bank) {
+        strayKey.value = false
+        pressRowEnd(bank, collector.last - bank.from)
+      }
     }
     bump.value++
   }
@@ -677,7 +827,11 @@ export function createWizard(props: { session: Session }) {
         for (let index = collector.keys.length - 1; index >= 0; index--) {
           const key = collector.keys[index]
           const used = key.kind === 'link' ? [key.driven, key.sensed] : [key.pin]
-          if (!used.every((pin) => looked.has(pin))) collector.remove(index)
+          if (!used.every((pin) => looked.has(pin))) {
+            collector.remove(index)
+            // The cut counts keys in press order; taking one out before it moves it along.
+            if (half === props.session && splitAt.value !== undefined && index < splitAt.value) splitAt.value--
+          }
         }
       }
       for (const id of [...setups.keys()]) if (id !== props.session.id && id !== secondId.value) setups.delete(id)
@@ -811,7 +965,7 @@ export function createWizard(props: { session: Session }) {
 
   const roles = computed(() => {
     const map = new Map<Pin, PinRole>()
-    const half = step.value === 'keys' ? shown.value : props.session
+    const half = step.value === 'keys' ? shown.value.session : props.session
     if (step.value === 'keys') candidatesOf(half).forEach((pin) => map.set(pin, 'candidate'))
     reserved.forEach((pin) => map.set(pin, 'reserved'))
     const link = isSplit.value ? cableOf(half) : undefined
@@ -837,6 +991,8 @@ export function createWizard(props: { session: Session }) {
   /** What a keyboard with these many keys usually is, the likeliest first. */
   const offered = computed(() => {
     void bump.value
+    // One controller with two banks already is the picture the split suggestions describe; there is no one-half one.
+    if (oneControllerSplit.value) return []
     return suggestions(results.value.map(({ half }) => setupOf(half).collector.keys.length))
   })
   const suggestionId = ref<string>()
@@ -846,8 +1002,8 @@ export function createWizard(props: { session: Session }) {
   const fitting = computed(() =>
     offered.value.filter((each) =>
       each.halves.every((part, index) => {
-        const half = results.value[index]?.half
-        return !!half && rowsOf(half).map((row) => row.length).join() === part.rows.join()
+        const bank = banks.value[index]
+        return !!bank && rowsOf(bank).map((row) => row.length).join() === part.rows.join()
       }),
     ),
   )
@@ -953,21 +1109,41 @@ export function createWizard(props: { session: Session }) {
     const ids: (string | undefined)[] = []
     for (const [index, plan] of all.entries()) {
       const { half, hardware, positions, offset } = plan!
-      const shift = layout.length ? Math.round(bounds(layout.filter(hasKey)).w + 2 * UNIT) : 0
+      const count = localPositions(hardware) - 2 * hardware.encoders.length
+      const planBanks = banks.value.filter((bank) => bank.session === half)
+      const splitBanks = planBanks.length > 1
+      const withRows = planBanks.length > 0 && planBanks.every((bank) => endsOf(bank).length > 0)
       let own: KeyGeometry[]
       const part = suggested?.halves[index]
       if (part) {
-        own = Array.from({ length: localPositions(hardware) - 2 * hardware.encoders.length }, () => ({ ...NO_KEY }))
+        own = Array.from({ length: count }, () => ({ ...NO_KEY }))
         positions.forEach((pos, n) => (own[pos] = part.layout[n] ?? { ...NO_KEY }))
         hardware.encoders.forEach(() => own.push(knobSpot(own), { ...NO_KEY }))
-      } else if (endsOf(half).length) {
+      } else if (splitBanks) {
+        // Two banks on one board: each gets its own block, with a gap between them.
+        // A bank with one row needs no marks; it still sits in its own block.
+        own = Array.from({ length: count }, () => ({ ...NO_KEY }))
+        let across = 0
+        for (const bank of planBanks) {
+          const rows = rowsOf(bank).map((row) => row.map((n) => positions[bank.from + n]))
+          const block = rowLayout(rows, count, bank.side === 'left' ? 'right' : 'left')
+          const width = bounds(block.filter(hasKey)).w
+          block.forEach((key, pos) => {
+            if (hasKey(key)) own[pos] = { ...key, x: key.x + across }
+          })
+          across += Math.round(width + 2 * UNIT)
+        }
+        hardware.encoders.forEach(() => own.push(knobSpot(own), { ...NO_KEY }))
+      } else if (withRows) {
+        const bank = planBanks[0]
         // Rows as they were pressed. The left half of a split keeps its short rows at the inner edge.
-        const rows = rowsOf(half).map((row) => row.map((n) => positions[n]))
-        own = rowLayout(rows, localPositions(hardware) - 2 * hardware.encoders.length, isSplit.value && index === 0 ? 'right' : 'left')
+        const rows = rowsOf(bank).map((row) => row.map((n) => positions[bank.from + n]))
+        own = rowLayout(rows, count, (isSplit.value || oneControllerSplit.value) && bank.side === 'left' ? 'right' : 'left')
         hardware.encoders.forEach(() => own.push(knobSpot(own), { ...NO_KEY }))
       } else {
         own = starterLayout(hardware, positions)
       }
+      const shift = layout.length ? Math.round(bounds(layout.filter(hasKey)).w + 2 * UNIT) : 0
       layout.push(...own.map((key) => (hasKey(key) ? { ...key, x: key.x + shift } : key)))
       // Keys start empty; the letters step, or the keymap editor later, fills them.
       const mine: Action[] = Array(own.length).fill('Transparent')
@@ -979,7 +1155,10 @@ export function createWizard(props: { session: Session }) {
       }
       while (actions.length < offset) actions.push('Transparent')
       keys.push(...positions.map((pos) => offset + pos))
-      positions.forEach((pos, n) => (ids[offset + pos] = morphId(half, n)))
+      positions.forEach((pos, n) => {
+        const bank = planBanks.find((each) => n >= each.from && (each.to === undefined || n < each.to))
+        if (bank) ids[offset + pos] = morphId(bank, n - bank.from)
+      })
       if (part) {
         const [first, ...others] = part.layers(suggestOptions.value)
         positions.forEach((pos, n) => (mine[pos] = first[n] ?? { Basic: 'None' }))
@@ -1223,7 +1402,7 @@ export function createWizard(props: { session: Session }) {
   }
   /** Pins of the board in front that are not looked at for keys. */
   const takenPins = computed(() => {
-    const link = isSplit.value ? cableOf(shown.value) : undefined
+    const link = isSplit.value ? cableOf(shown.value.session) : undefined
     return [...reserved, ...(link ? [link.tx, link.rx] : [])]
   })
   /**
@@ -1249,7 +1428,11 @@ export function createWizard(props: { session: Session }) {
   const canContinue = computed(() => {
     if (cable.state === 'searching' || flashing.value !== 'idle') return false
     if (step.value === 'keys') {
-      return !lonelyHalf.value && !findingKnob.value && halves.value.every((half) => setupOf(half).collector.keys.length > 0)
+      if (findingKnob.value) return false
+      if (oneControllerSplit.value) {
+        return splitAt.value !== undefined && banks.value.length === 2 && banks.value.every((bank) => bankCount(bank) > 0)
+      }
+      return !lonelyHalf.value && halves.value.every((half) => setupOf(half).collector.keys.length > 0)
     }
     return true
   })
@@ -1308,6 +1491,20 @@ export function createWizard(props: { session: Session }) {
     cable,
     halves,
     isSplit,
+    oneControllerSplit,
+    splitAt,
+    splitProblem,
+    startOneControllerSplit,
+    finishLeftHalf,
+    undoSplit,
+    cancelOneControllerSplit,
+    findSplit,
+    banks,
+    bankKeys,
+    bankCount,
+    bankLast,
+    removeKey,
+    canSwap,
     lonelyHalf,
     setUpAlone,
     findCable,

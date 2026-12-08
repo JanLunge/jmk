@@ -10,17 +10,23 @@ import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins } = useWizard()
+const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, oneControllerSplit, splitAt, splitProblem, startOneControllerSplit, finishLeftHalf, undoSplit, cancelOneControllerSplit, findSplit, banks, bankCount, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins } = useWizard()
 </script>
 
 <template>
   <section v-if="part === 'head'" class="part centre">
-    <h1 data-test="keys-heading">{{ intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</h1>
+    <h1 data-test="keys-heading">
+      <template v-if="oneControllerSplit && splitAt === undefined">Press every key on the left half.</template>
+      <template v-else-if="oneControllerSplit && banks.length > 1 && bankCount(banks[1]) === 0">Press every key on the right half.</template>
+      <template v-else-if="oneControllerSplit">Check both halves, then continue.</template>
+      <template v-else>{{ intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</template>
+    </h1>
     <p v-if="!keyTotal" class="muted lead">
-      <template v-if="intended">That tells the app which half is the left one. Then every key once: row by row from the top, each row from left to right.</template>
+      <template v-if="oneControllerSplit">Start with the left half. When every key there has been pressed, mark it done and carry on with the right half.</template>
+      <template v-else-if="intended">That tells the app which half is the left one. Then every key once: row by row from the top, each row from left to right.</template>
       <template v-else>Row by row from the top, each row from left to right. The app works out the rest.</template>
     </p>
-    <span v-if="intended && !keyTotal" class="muted small" data-test="experimental">Split keyboards are experimental.</span>
+    <span v-if="(intended || oneControllerSplit) && !keyTotal" class="muted small" data-test="experimental">Split keyboards are experimental.</span>
 
     <div class="tally row">
       <strong class="count" data-test="count">
@@ -29,6 +35,22 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
       </strong>
       <span v-if="!keyTotal" class="waiting">Waiting for the first key…</span>
     </div>
+
+    <div v-if="oneControllerSplit" class="row centre-row split-actions">
+      <template v-if="splitAt === undefined">
+        <button class="btn small primary" data-test="left-half-done" :disabled="!keyTotal" @click="finishLeftHalf">Done with the left half</button>
+        <button class="btn small ghost" data-test="work-out-halves" :disabled="!keyTotal" @click="findSplit">Work out the halves</button>
+      </template>
+      <template v-else>
+        <span class="chip accent">Left half done</span>
+        <button class="btn small ghost" data-test="undo-split" @click="undoSplit">Undo</button>
+      </template>
+      <button class="link" data-test="cancel-one-controller-split" @click="cancelOneControllerSplit">This board is not split</button>
+      <span v-if="splitProblem" class="muted small" data-test="split-problem">{{ splitProblem }}</span>
+    </div>
+    <button v-if="!oneControllerSplit && !isSplit && session.hardware.split === 'None'" class="link split-intro" data-test="split-one-controller" @click="startOneControllerSplit">
+      This keyboard is split with one controller
+    </button>
 
     <Transition name="rise">
       <div v-if="picture && !isSplit" class="col arrival" data-test="arrival">
@@ -98,14 +120,14 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
       </div>
     </div>
 
-    <div class="under row" :class="{ single: !isSplit }">
+    <div class="under row" :class="{ single: !isSplit && !oneControllerSplit }">
       <span v-if="unequal" class="muted small hint" data-test="unequal">
         Left {{ unequal.left }} · right {{ unequal.right }}. Halves usually match: {{ unequal.more }} to go on the {{ unequal.on }}?
       </span>
       <span class="grow" />
       <!-- A nod to how this works: the pins light up as keys are pressed. -->
       <button class="mcu row" data-test="show-pins" @click="pins = true">
-        <BoardThumb :board="boardOf(shown)" :active="[...setupOf(shown).collector.active]" :taken="takenPins" />
+        <BoardThumb :board="boardOf(shown.session)" :active="[...setupOf(shown.session).collector.active]" :taken="takenPins" />
         <span class="muted small">{{ boardName }} · <span class="more">how it finds the keys ›</span></span>
       </button>
     </div>
@@ -117,6 +139,15 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
 <style scoped>
 .centre-row {
   justify-content: center;
+}
+
+.split-actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.split-intro {
+  margin-top: -4px;
 }
 
 .under {
