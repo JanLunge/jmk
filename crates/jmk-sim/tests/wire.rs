@@ -39,6 +39,7 @@ use jmk_proto::{
     DiodeDirection,
     DisplayConfig,
     DisplayController,
+    DisplayLook,
     DisplayStatus,
     Effect,
     EncoderConfig,
@@ -177,6 +178,7 @@ fn types() -> Vec<(&'static str, Shape)> {
         I2cPins,
         DisplayConfig,
         DisplayController,
+        DisplayLook,
         DisplayStatus,
         // The keymap.
         Action,

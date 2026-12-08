@@ -6,7 +6,7 @@ import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
-import { displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
+import { DEFAULT_LOOK, DISPLAY_LOOK_PROTOCOL, displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, partPins, pointersOf, wiringParts } from './definition'
@@ -27,6 +27,7 @@ import type {
   MacroStep,
   Meta,
   DisplayConfig,
+  DisplayLook,
   DisplayStatus,
   Pointer,
   PointerStatus,
@@ -69,6 +70,8 @@ export interface Session {
   pointers: PointerStatus[]
   /** This board's display and whether it answers; none on firmware or chips that cannot drive one. */
   display: DisplayStatus
+  /** How the display looks and when it rests; the usual look on firmware from before protocol 33. */
+  displayLook: DisplayLook
   /** How the battery is measured and when the board sleeps; on boards with a radio. */
   power: PowerConfig
   /** The pin that switches the light chain's power; null for none, or on firmware from before it. */
@@ -442,6 +445,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     indicators: { pin: null, active_low: false, list: [] },
     pointers: [],
     display: { config: null, found: false },
+    displayLook: { ...DEFAULT_LOOK },
     power: { ...DEFAULT_POWER },
     lightPower: null,
     bootLightPin: null,
@@ -529,6 +533,7 @@ export async function refresh(session: Session): Promise<void> {
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
   if (canSetPointers(session)) session.pointers = await client.pointers()
   if (canDisplay(session)) session.display = await client.display()
+  if (canStyleDisplay(session)) session.displayLook = await client.displayLook()
   session.pressed.clear()
   session.usedLayer.clear()
   for (const listener of listeners) listener(session, 'reset')
@@ -612,6 +617,30 @@ export async function setDisplay(session: Session, config: DisplayConfig | null)
   await new Promise((resolve) => setTimeout(resolve, 400))
   session.display = await session.client.display()
 }
+
+/** From protocol 33 the display's brightness, text size and times to dim and go dark can be set. */
+export const canStyleDisplay = (session: Pick<Session, 'info'>) => canDisplay(session) && session.info.protocol >= DISPLAY_LOOK_PROTOCOL
+
+/**
+ * Set how the display looks and when it rests; it takes effect at once and is
+ * kept by Save. The session has it before the keyboard answers, so that a
+ * second change made meanwhile builds on this one; a refused one is undone.
+ */
+export async function setDisplayLook(session: Session, look: DisplayLook): Promise<void> {
+  const before = session.displayLook
+  const change = (lookChanges.get(session) ?? 0) + 1
+  lookChanges.set(session, change)
+  session.displayLook = look
+  try {
+    await session.client.setDisplayLook(look)
+  } catch (error) {
+    if (lookChanges.get(session) === change) session.displayLook = before
+    throw error
+  }
+  touch(session)
+}
+/** Changes to each session's display look so far, to tell whether a later one came meanwhile. */
+const lookChanges = new WeakMap<Session, number>()
 
 /**
  * Look for a display on the pins nothing else uses and set up the first one

@@ -1,17 +1,18 @@
 <script setup lang="ts">
 // The OLED display of one board (one half of a split), as a card of the
 // Hardware tab: where it is wired, what kind it is, and which widgets it
-// shows, with a preview drawn by the firmware's own code (display.ts). The
+// shows, how it looks (brightness, the size of the layer's name) and when it
+// dims and goes dark, with a preview drawn by the firmware's own code (display.ts). The
 // keyboard finds a display by itself on its free pins (Look for a display);
 // pins can also be chosen by hand. Every change goes to the keyboard at once,
 // like the rest of the Hardware tab, and is kept by Save.
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
-import { clockPins, dataPins, DISPLAY_ADDRESSES, displayI2c, displayPins, drawDisplay, isBus, virtualDisplay, layerNames, MAX_DISPLAY_NAME, newDisplay, WIDGETS, type Screen } from '../lib/display'
+import { AFTER_CHOICES, afterLabel, clockPins, dataPins, DISPLAY_ADDRESSES, displayI2c, displayPins, drawDisplay, isBus, virtualDisplay, layerNames, MAX_DISPLAY_NAME, newDisplay, WIDGETS, type Screen } from '../lib/display'
 import { isTrackpad, pointerPins } from '../lib/pointers'
-import type { DisplayConfig, Pin } from '../lib/protocol'
-import { addFoundDisplay, pinsInUse, role, setDisplay, type Session } from '../lib/session'
+import type { DisplayConfig, DisplayLook, Pin } from '../lib/protocol'
+import { addFoundDisplay, canStyleDisplay, pinsInUse, role, setDisplay, setDisplayLook, type Session } from '../lib/session'
 import { VirtualTransport } from '../lib/transport'
 
 const props = defineProps<{ session: Session }>()
@@ -64,6 +65,21 @@ const remove = () => attempt(() => setDisplay(props.session, null))
 const hasWidget = (bit: number) => !!config.value && (config.value.widgets & bit) !== 0
 const toggleWidget = (bit: number, on: boolean) => config.value && change({ widgets: on ? config.value.widgets | bit : config.value.widgets & ~bit })
 
+const styled = computed(() => canStyleDisplay(props.session))
+const appearance = computed(() => props.session.displayLook)
+const changeLook = (patch: Partial<DisplayLook>) => attempt(() => setDisplayLook(props.session, { ...appearance.value, ...patch }))
+const TEXT_SIZES = [
+  { size: 1, name: 'Small' },
+  { size: 2, name: 'Medium' },
+  { size: 3, name: 'Large' },
+]
+/** Brightness as the slider shows it while it is dragged; it goes to the keyboard when let go. */
+const brightness = ref<number | null>(null)
+const percent = (level: number) => Math.round((level / 255) * 100)
+/** Waits offered, with the one set if it is not among them. */
+const afterChoices = (now: number) => [...new Set([...AFTER_CHOICES, now])].sort((a, b) => a - b)
+const afterText = (seconds: number, never: string) => (seconds ? `after ${afterLabel(seconds)}` : never)
+
 const layerCount = computed(() => Math.max(1, props.session.layers.length))
 const nameOf = (layer: number) => config.value?.layer_names[layer] ?? ''
 /**
@@ -85,6 +101,8 @@ const screen = computed<Screen>(() => {
   const split = role(props.session)
   return {
     on: true,
+    brightness: appearance.value.brightness,
+    text_size: appearance.value.text_size,
     layer: 31 - Math.clz32(props.session.activeLayers || 1),
     mods: 0,
     caps_lock: false,
@@ -159,7 +177,7 @@ const lit = computed(() =>
       <figure class="screen" data-test="display-preview">
         <svg :viewBox="`0 0 128 ${config.height}`" shape-rendering="crispEdges" role="img" :aria-label="`Preview of the ${config.height === 64 ? '128 by 64' : '128 by 32'} display`">
           <rect width="128" :height="config.height" class="glass" />
-          <path :d="lit" class="pixel" />
+          <path :d="lit" class="pixel" :style="{ opacity: 0.35 + 0.65 * ((brightness ?? appearance.brightness) / 255) }" />
         </svg>
         <figcaption v-if="live" class="muted small">This virtual keyboard's display as it is now, drawn by the firmware's own code.</figcaption>
         <figcaption v-else class="muted small">Preview of the active layer, drawn by the firmware's own code. Modifiers and Caps Lock show on the keyboard while held or on.</figcaption>
@@ -172,6 +190,47 @@ const lit = computed(() =>
           {{ widget.name }} <span class="muted small">{{ widget.hint }}</span>
         </label>
       </fieldset>
+
+      <fieldset v-if="styled" class="look" data-test="display-look-settings">
+        <legend>Look and rest</legend>
+        <div class="grid">
+          <label v-if="hasWidget(1)" class="field">
+            Layer name size
+            <select class="input" :value="appearance.text_size" data-test="display-text-size" @change="changeLook({ text_size: Number(($event.target as HTMLSelectElement).value) })">
+              <option v-for="choice in TEXT_SIZES" :key="choice.size" :value="choice.size">{{ choice.name }}</option>
+            </select>
+          </label>
+          <label class="field">
+            Brightness {{ percent(brightness ?? appearance.brightness) }}%
+            <input
+              type="range"
+              min="0"
+              max="255"
+              :value="brightness ?? appearance.brightness"
+              data-test="display-brightness"
+              @input="brightness = Number(($event.target as HTMLInputElement).value)"
+              @change="changeLook({ brightness: Number(($event.target as HTMLInputElement).value) }).finally(() => (brightness = null))"
+            />
+          </label>
+          <label class="field">
+            Dim
+            <select class="input" :value="appearance.dim_after_s" data-test="display-dim-after" @change="changeLook({ dim_after_s: Number(($event.target as HTMLSelectElement).value) })">
+              <option v-for="seconds in afterChoices(appearance.dim_after_s)" :key="seconds" :value="seconds">{{ afterText(seconds, 'never') }}</option>
+            </select>
+          </label>
+          <label class="field">
+            Turn off
+            <select class="input" :value="appearance.off_after_s" data-test="display-off-after" @change="changeLook({ off_after_s: Number(($event.target as HTMLSelectElement).value) })">
+              <option v-for="seconds in afterChoices(appearance.off_after_s)" :key="seconds" :value="seconds">{{ afterText(seconds, 'with the board') }}</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted small">
+          Times count from the last key; any key brings the display back at full brightness. A layer name too long for
+          the size chosen is drawn smaller. Even at 0% the display still shows a little.
+        </p>
+      </fieldset>
+      <p v-else class="muted small" data-test="display-look-update">Update the keyboard's firmware to set the display's brightness, text size and its own times to dim and turn off.</p>
 
       <details v-if="hasWidget(1)" class="names">
         <summary>Layer names</summary>
@@ -238,7 +297,7 @@ const lit = computed(() =>
         </p>
       </details>
 
-      <p class="muted small">The display goes dark while the computer sleeps and after the board's sleep time without a key.</p>
+      <p class="muted small">The display also goes dark while the computer sleeps and after the board's sleep time without a key.</p>
       <div class="row">
         <button class="btn" data-test="display-remove" @click="remove">Remove the display</button>
       </div>
@@ -291,6 +350,22 @@ const lit = computed(() =>
   margin-left: 4px;
 }
 
+.look {
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+.look legend {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.look input[type='range'] {
+  width: 100%;
+}
+
+.look .grid,
 .names .grid,
 .kind .grid {
   display: grid;

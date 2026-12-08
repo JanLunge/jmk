@@ -1,5 +1,5 @@
-enum Request: GetInfo Reboot GetHardware SetHardware GetLayerCount SetLayerCount GetActions SetActions GetHoldTapProfiles SetHoldTapProfile GetCombos SetCombos GetMacro SetMacro GetMeta SetMeta GetLayout SetLayout GetSplitStatus Save FactoryReset WatchKeys StartProbe StopProbe HoldLow GetLighting SetLighting IdentifyLed GetLayerColors SetLayerColors GetMacroName SetMacroName GetLetterRows SetLetterRows ResolveSplit SplitAgreed GetMoreWiring SetMoreWiring GetComboOptions SetComboOptions GetDoubles SetDoubles GetIndicators SetIndicators GetLayersWith SetLayersWith GetScan SetScan Peer GetPointing SetPointing HostScroll GetKeyParts SetKeyParts WatchLog GetPower GetBattery SetPower GetLightPower SetLightPower GetIndicatorLevels SetIndicatorLevels FindSensors GetPointers SetPointers GetWireless Wireless ForgetOtherHalf GetDisplay SetDisplay
-enum Response: Ok Error Info Hardware LayerCount Actions HoldTapProfiles Combos Macro Meta Layout SplitStatus Lighting LayerColors MacroName LetterRows MoreWiring ComboOptions Doubles Indicators LayersWith Scan Pointing KeyParts Power Battery LightPower IndicatorLevels Sensors Pointers Wireless Display
+enum Request: GetInfo Reboot GetHardware SetHardware GetLayerCount SetLayerCount GetActions SetActions GetHoldTapProfiles SetHoldTapProfile GetCombos SetCombos GetMacro SetMacro GetMeta SetMeta GetLayout SetLayout GetSplitStatus Save FactoryReset WatchKeys StartProbe StopProbe HoldLow GetLighting SetLighting IdentifyLed GetLayerColors SetLayerColors GetMacroName SetMacroName GetLetterRows SetLetterRows ResolveSplit SplitAgreed GetMoreWiring SetMoreWiring GetComboOptions SetComboOptions GetDoubles SetDoubles GetIndicators SetIndicators GetLayersWith SetLayersWith GetScan SetScan Peer GetPointing SetPointing HostScroll GetKeyParts SetKeyParts WatchLog GetPower GetBattery SetPower GetLightPower SetLightPower GetIndicatorLevels SetIndicatorLevels FindSensors GetPointers SetPointers GetWireless Wireless ForgetOtherHalf GetDisplay SetDisplay GetDisplayLook SetDisplayLook
+enum Response: Ok Error Info Hardware LayerCount Actions HoldTapProfiles Combos Macro Meta Layout SplitStatus Lighting LayerColors MacroName LetterRows MoreWiring ComboOptions Doubles Indicators LayersWith Scan Pointing KeyParts Power Battery LightPower IndicatorLevels Sensors Pointers Wireless Display DisplayLook
 enum Error: Malformed OutOfRange UnusablePin ReservedPin DuplicatePin TooManyKeys Full Unsupported Storage NotConnected
 enum Event: Key Probe Resolved Layers Peer Scroll Log
 enum DeviceMessage: Response Event
@@ -38,6 +38,7 @@ enum Bus: I2c Spi
 struct I2cPins: sda scl
 struct DisplayConfig: bus address controller height flip widgets layer_names
 enum DisplayController: Ssd1306 Sh1106
+struct DisplayLook: brightness text_size dim_after_s off_after_s
 struct DisplayStatus: config found
 enum Action: Transparent Basic HoldTap
 enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom MouseButtons MouseMove MouseWheel Pointing Wireless OneShotKey OneShotLayer

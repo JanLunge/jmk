@@ -401,6 +401,17 @@ export interface DisplayConfig {
   /** What it calls each layer, by number; up to 10 printable ASCII characters each. */
   layer_names: string[]
 }
+/** How a display looks and when it rests (protocol 33); each half has its own. */
+export interface DisplayLook {
+  /** How bright lit pixels are, 0 to 255 (the controller's contrast). */
+  brightness: number
+  /** How many times the font's size the layer's name is drawn, 1 to 3; a name too wide is drawn smaller. */
+  text_size: number
+  /** Dim to a quarter after this many seconds without a key; 0 never. */
+  dim_after_s: number
+  /** Go dark after this many seconds without a key; 0 only with the board's sleep time. */
+  off_after_s: number
+}
 export interface DisplayStatus {
   config: DisplayConfig | null
   /** It answers on its pins. */
@@ -493,6 +504,9 @@ export type Request =
   | 'GetDisplay'
   /** Set up the display, or remove it with null (protocol 32). */
   | { SetDisplay: DisplayConfig | null }
+  | 'GetDisplayLook'
+  /** How the display looks and when it dims and goes dark (protocol 33). */
+  | { SetDisplayLook: DisplayLook }
 
 export type DeviceError =
   | 'Malformed'
@@ -538,6 +552,7 @@ export type Response =
   | { Pointers: PointerStatus[] }
   | { Wireless: WirelessStatus }
   | { Display: DisplayStatus }
+  | { DisplayLook: DisplayLook }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

@@ -81,6 +81,14 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 found: self.display_found && self.config.display.is_some(),
             })),
             Request::SetDisplay(display) => self.set_display(display),
+            Request::GetDisplayLook => Ok(Response::DisplayLook(self.config.display_look)),
+            Request::SetDisplayLook(look) => {
+                if !look.fits() {
+                    return Err(Error::OutOfRange);
+                }
+                self.config.display_look = look;
+                Ok(Response::Ok)
+            }
             Request::HostScroll(on) => {
                 self.host_scroll = on.then_some(self.now + HOST_SCROLL_MS);
                 Ok(Response::Ok)

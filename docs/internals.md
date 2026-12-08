@@ -241,13 +241,20 @@ pins share one bus; the pin checks allow that as they do for two trackpads.
 It draws only after a change, at most 20 times a second, and sends only the
 rows of eight pixels that changed, so the key scan never waits for it. It
 turns the display off while the computer sleeps and once no key was touched
-for the board's sleep time (`PowerConfig::sleep_after_min`). Only the RP2040
+for the board's sleep time (`PowerConfig::sleep_after_min`) or the display's
+own (`DisplayLook::off_after_s`), and dims it to a quarter of its brightness
+after `DisplayLook::dim_after_s`. The brightness is the controller's
+contrast (command 0x81), sent whenever `Screen::brightness` changes; the
+layer's name is drawn at `DisplayLook::text_size`, or smaller when it does
+not fit (`Request::SetDisplayLook`, protocol 33). Only the RP2040
 and RP2350 ports run it; the nRF52840 accepts the setting and shows nothing,
 and the app offers the card only for the RP chips.
 
 The setting is saved after everything else, and only when there is a
 display: a save without one ends where firmware 0.14.4 expects it, so going
-back to that firmware keeps the settings. Held modifiers show on the half
+back to that firmware keeps the settings. The look follows it, only when it
+differs from the usual one, so a save at the usual look still loads on
+firmware 0.14.5. Held modifiers show on the half
 that types; the other half's display shows none.
 
 ## Protocol stability

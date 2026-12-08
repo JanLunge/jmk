@@ -111,7 +111,7 @@ impl Wiring {
             reports: [const { Reported::new() }; MAX_POINTERS],
             battery: Signal::new(),
             display: RefCell::new(None),
-            screen: Cell::new(Screen { on: false, layer: 0, mods: 0, caps_lock: false, half: None }),
+            screen: Cell::new(Screen::DARK),
             screen_changed: Signal::new(),
             display_found: Cell::new(false),
         }

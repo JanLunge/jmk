@@ -46,8 +46,9 @@ use serde::{
 /// [`Response::Pointers`]. An app for 27 to 30 sends the shape before, which
 /// this firmware does not read: it must not set pointers;
 /// 32 [`jmk_core::Basic::OneShotKey`], [`jmk_core::Basic::OneShotLayer`]
-/// and an OLED display, [`Request::SetDisplay`].
-pub const PROTOCOL_VERSION: u16 = 32;
+/// and an OLED display, [`Request::SetDisplay`]; 33 how the display looks
+/// and when it dims and goes dark, [`Request::SetDisplayLook`].
+pub const PROTOCOL_VERSION: u16 = 33;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -56,7 +57,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 5);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 15, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -701,6 +702,46 @@ impl DisplayConfig {
     }
 }
 
+/// How the display looks and when it rests: kept apart from
+/// [`DisplayConfig`], which firmware for protocol 32 saves in its shape. Each
+/// half of a split has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayLook {
+    /// How bright lit pixels are, 0 to 255: the controller's contrast. Even
+    /// 0 still shows.
+    pub brightness: u8,
+    /// How many times the font's size the layer's name is drawn, 1 to 3. A
+    /// name too wide for it is drawn at the largest size it fits.
+    pub text_size: u8,
+    /// Dim to a quarter of the brightness after this many seconds without a
+    /// key; 0 never.
+    pub dim_after_s: u16,
+    /// Go dark after this many seconds without a key; 0 only when the board
+    /// sleeps ([`PowerConfig::sleep_after_min`]) or the computer does.
+    pub off_after_s: u16,
+}
+
+impl Default for DisplayLook {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl DisplayLook {
+    /// As firmware for protocol 32 drew it.
+    pub const DEFAULT: Self = Self { brightness: 0x8F, text_size: 2, dim_after_s: 0, off_after_s: 0 };
+    /// The longest wait that can be set: an hour. The board's sleep time
+    /// covers longer ones.
+    pub const MAX_AFTER_S: u16 = 3600;
+
+    /// Whether the firmware takes it.
+    pub fn fits(&self) -> bool {
+        (1..=3).contains(&self.text_size)
+            && self.dim_after_s <= Self::MAX_AFTER_S
+            && self.off_after_s <= Self::MAX_AFTER_S
+    }
+}
+
 /// [`Response::Display`]: the display as configured, if there is one, and
 /// whether it answers on its pins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1317,6 +1358,12 @@ pub enum Request {
     /// with a trackpad on the same two pins. Firmware before protocol 32
     /// does not know this request.
     SetDisplay(Option<DisplayConfig>),
+    /// How the display looks and when it rests, answered with
+    /// [`Response::DisplayLook`]. Protocol 33.
+    GetDisplayLook,
+    /// Set how the display looks and when it rests; takes effect at once,
+    /// with or without a display set up. Protocol 33.
+    SetDisplayLook(DisplayLook),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1386,6 +1433,7 @@ pub enum Response {
     Pointers(Vec<PointerStatus, MAX_POINTERS>),
     Wireless(WirelessStatus),
     Display(DisplayStatus),
+    DisplayLook(DisplayLook),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
-import { clockPins, dataPins, drawDisplay, drivesDisplay, foundDisplay, isBus, layerNames, newDisplay, type Screen } from '../../src/lib/display'
+import { clockPins, DEFAULT_LOOK, dataPins, drawDisplay, drivesDisplay, foundDisplay, isBus, layerNames, newDisplay, type Screen } from '../../src/lib/display'
 import type { FoundSensor } from '../../src/lib/protocol'
-import { addFoundDisplay, canDisplay, openSession, pinsInUse, setDisplay, type Session } from '../../src/lib/session'
+import { addFoundDisplay, canDisplay, canStyleDisplay, openSession, pinsInUse, setDisplay, setDisplayLook, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -70,7 +70,7 @@ describe('layer names', () => {
 })
 
 describe('the preview', () => {
-  const screen: Screen = { on: true, layer: 2, mods: 0, caps_lock: true, half: null }
+  const screen: Screen = { on: true, brightness: 0x8f, text_size: 2, layer: 2, mods: 0, caps_lock: true, half: null }
 
   it('is drawn by the firmware’s code, as tall as the display', () => {
     const short = drawDisplay(newDisplay(2, 3), screen)
@@ -91,6 +91,16 @@ describe('the preview', () => {
     // Without the layer widget, Caps Lock moves to the top.
     const caps = drawDisplay({ ...newDisplay(2, 3), widgets: 4 }, screen)
     expect(caps[0].slice(0, 25).every(Boolean)).toBe(true)
+  })
+
+  it('draws the layer’s name at the size asked for, smaller when it does not fit', () => {
+    const config = { ...newDisplay(2, 3), widgets: 1, layer_names: ['Base', '', '', 'Navigation'] }
+    const tallest = (rows: boolean[][]) => rows.reduce((last, row, y) => (row.some(Boolean) ? y + 1 : last), 0)
+    const at = (text_size: number, layer = 0) => drawDisplay(config, { ...screen, layer, text_size })
+    // Seven rows of the font, times the size.
+    expect([1, 2, 3].map((size) => tallest(at(size)))).toEqual([7, 14, 21])
+    // Ten letters do not fit three times as large: twice.
+    expect(tallest(at(3, 3))).toBe(14)
   })
 })
 
@@ -114,5 +124,17 @@ describe('a display on a keyboard', () => {
     finds(session, [{ address: 0x3c, sda: 14, scl: 15 }])
     expect(await during(addFoundDisplay(session))).toBe(true)
     expect(session.display.config).toEqual(newDisplay(14, 15))
+  })
+
+  it('takes a look of its own and keeps it', async () => {
+    const session = await macropad()
+    expect(canStyleDisplay(session)).toBe(true)
+    expect(session.displayLook).toEqual(DEFAULT_LOOK)
+    const look = { brightness: 40, text_size: 3, dim_after_s: 30, off_after_s: 300 }
+    await during(setDisplayLook(session, look))
+    expect(session.displayLook).toEqual(look)
+    expect(await during(session.client.displayLook())).toEqual(look)
+    await expect(during(setDisplayLook(session, { ...look, text_size: 4 }))).rejects.toThrow()
+    expect(session.displayLook).toEqual(look)
   })
 })

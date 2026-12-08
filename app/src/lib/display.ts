@@ -9,11 +9,23 @@
 // keyboards draw it.
 
 import { busPins } from './pointers'
-import type { DisplayConfig, FoundSensor, I2cPins, Mcu, Pin } from './protocol'
+import type { DisplayConfig, DisplayLook, FoundSensor, I2cPins, Mcu, Pin } from './protocol'
 import { bridge } from './wasm'
 
 /** Firmware that knows the display. */
 export const DISPLAY_PROTOCOL = 32
+/** Firmware that sets the display's brightness, text size and its own times to dim and go dark. */
+export const DISPLAY_LOOK_PROTOCOL = 33
+/** As firmware for protocol 32 draws it (jmk-proto `DisplayLook::DEFAULT`). */
+export const DEFAULT_LOOK: DisplayLook = { brightness: 0x8f, text_size: 2, dim_after_s: 0, off_after_s: 0 }
+/** The longest wait for dimming or going dark that can be set, in seconds (`DisplayLook::MAX_AFTER_S`). */
+export const MAX_AFTER_S = 3600
+/** Waits offered for dimming and going dark, in seconds; 0 is never. */
+export const AFTER_CHOICES = [0, 10, 30, 60, 120, 300, 600, 1800, 3600]
+/** A wait in words: "30 seconds", "5 minutes". */
+export const afterLabel = (seconds: number) =>
+  seconds % 60 ? `${seconds} seconds` : seconds === 60 ? '1 minute' : `${seconds / 60} minutes`
+
 /** The addresses a display answers at: 0x3C, or 0x3D when set to it. */
 export const DISPLAY_ADDRESSES = [0x3c, 0x3d]
 /** Characters of a layer's name the display has room for (jmk-proto `MAX_DISPLAY_NAME`). */
@@ -78,6 +90,10 @@ export function layerNames(names: string[]): string[] {
 /** What the display has to show (jmk-device `Screen`). */
 export interface Screen {
   on: boolean
+  /** How bright lit pixels are now, 0 to 255. */
+  brightness: number
+  /** How many times the font's size the layer's name is drawn. */
+  text_size: number
   layer: number
   mods: number
   caps_lock: boolean

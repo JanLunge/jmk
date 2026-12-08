@@ -13,6 +13,7 @@ use jmk_core::{
 };
 use jmk_proto::{
     DisplayConfig,
+    DisplayLook,
     Doubles,
     HardwareConfig,
     Indicators,
@@ -86,6 +87,8 @@ pub struct Config {
     pub pointers: Vec<Pointer, MAX_POINTERS>,
     /// This board's display; each half has its own.
     pub display: Option<DisplayConfig>,
+    /// How the display looks and when it rests; each half has its own.
+    pub display_look: DisplayLook,
     /// How the battery is measured and when the board sleeps; each half
     /// has its own.
     pub power: PowerConfig,
@@ -220,6 +223,7 @@ impl Config {
             scan: ScanConfig { inverted: Vec::new(), settle_us: 0, drive_idle_high: false },
             pointers: Vec::new(),
             display: None,
+            display_look: DisplayLook::DEFAULT,
             power: PowerConfig::DEFAULT,
             light_power: None,
             revision: 0,
@@ -253,12 +257,14 @@ impl Config {
             scan,
             pointers,
             display,
+            display_look,
             power,
             light_power,
             revision,
             base,
         } = self;
         *display = None;
+        *display_look = DisplayLook::DEFAULT;
         *hardware = Self::EMPTY_HARDWARE;
         *layer_count = 1;
         actions.iter_mut().flatten().for_each(|a| *a = Action::Transparent);

@@ -8,6 +8,7 @@ import type {
   DeviceEvent,
   DeviceMessage,
   DisplayConfig,
+  DisplayLook,
   DisplayStatus,
   FoundSensor,
   Wireless,
@@ -361,6 +362,9 @@ export class KeyboardClient {
   display = (): Promise<DisplayStatus> => this.expect('GetDisplay', 'Display')
   /** Set up this board's display, or remove it with null; takes effect at once, kept by `save`. */
   setDisplay = (display: DisplayConfig | null) => this.ok({ SetDisplay: display })
+  /** How the display looks and when it rests (protocol 33). */
+  displayLook = (): Promise<DisplayLook> => this.expect('GetDisplayLook', 'DisplayLook')
+  setDisplayLook = (look: DisplayLook) => this.ok({ SetDisplayLook: look })
 
   async actions(layer: number, count: number): Promise<Action[]> {
     const actions: Action[] = []

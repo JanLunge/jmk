@@ -45,6 +45,7 @@ const COMMANDS: u8 = 0x00;
 const PIXELS: u8 = 0x40;
 const DISPLAY_OFF: u8 = 0xAE;
 const DISPLAY_ON: u8 = 0xAF;
+const CONTRAST: u8 = 0x81;
 
 /// The commands that set the display up, dark; [`DISPLAY_ON`] follows once
 /// it holds a picture.
@@ -68,7 +69,7 @@ pub fn setup(config: &DisplayConfig) -> Vec<u8, 32> {
             columns,
             scan,
             0xDA, pins,
-            0x81, 0x8F, // contrast
+            CONTRAST, 0x8F,
             0xD9, 0xF1, // precharge
             0xDB, 0x40, // deselect level
             0x2E,       // no scrolling
@@ -85,7 +86,7 @@ pub fn setup(config: &DisplayConfig) -> Vec<u8, 32> {
             columns,
             scan,
             0xDA, pins,
-            0x81, 0x80,
+            CONTRAST, 0x80,
             0xD9, 0x22,
             0xDB, 0x35,
             0xA4,
@@ -150,6 +151,8 @@ impl<B: I2c> Oled<B> {
         // What the display holds: unknown at first, so every page is sent.
         let mut shown: Option<Frame> = None;
         let mut lit = false;
+        // The contrast the setup left it at differs by chip; set it once at least.
+        let mut brightness: Option<u8> = None;
         let mut frame = Frame::new();
         loop {
             let screen = wiring.screen();
@@ -167,6 +170,10 @@ impl<B: I2c> Oled<B> {
                 }
             }
             shown = Some(frame.clone());
+            if brightness != Some(screen.brightness) {
+                brightness = Some(screen.brightness);
+                self.commands(&[CONTRAST, screen.brightness]).await?;
+            }
             // Dark while the keyboard sleeps: an OLED draws current for every
             // lit pixel, and pixels lit for long wear.
             if screen.on != lit {

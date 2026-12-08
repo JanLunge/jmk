@@ -17,6 +17,7 @@ use jmk_proto::{
     DiodeDirection,
     DisplayConfig,
     DisplayController,
+    DisplayLook,
     DisplayStatus,
     Effect,
     EncoderConfig,
@@ -2839,6 +2840,44 @@ fn the_display_goes_dark_after_the_boards_sleep_time() {
     rig.kb.set_key(0, true);
     rig.run(10);
     assert!(screen_of(&rig).on);
+}
+
+fn look_of(rig: &mut Rig) -> DisplayLook {
+    match rig.kb.request(Request::GetDisplayLook) {
+        Response::DisplayLook(look) => look,
+        other => panic!("expected the display's look, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_display_dims_and_goes_dark_after_its_own_times() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetDisplay(Some(oled())));
+    assert_eq!(look_of(&mut rig), DisplayLook::DEFAULT);
+    let look = DisplayLook { brightness: 200, text_size: 1, dim_after_s: 10, off_after_s: 30 };
+    rig.ok(Request::SetDisplayLook(look));
+    rig.run(9_000);
+    let screen = screen_of(&rig);
+    assert!(screen.on);
+    assert_eq!((screen.brightness, screen.text_size), (200, 1));
+    rig.run(2_000);
+    assert!(screen_of(&rig).on);
+    assert_eq!(screen_of(&rig).brightness, 50);
+    rig.run(20_000);
+    assert!(!screen_of(&rig).on);
+    // A key wakes it at full brightness.
+    rig.kb.set_key(0, true);
+    rig.run(10);
+    assert_eq!((screen_of(&rig).on, screen_of(&rig).brightness), (true, 200));
+
+    // Kept by Save, on each half for itself.
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(look_of(&mut rig), look);
+    rig.refused(Request::SetDisplayLook(DisplayLook { text_size: 0, ..look }), Error::OutOfRange);
+    rig.refused(Request::SetDisplayLook(DisplayLook { off_after_s: 3601, ..look }), Error::OutOfRange);
+    assert_eq!(look_of(&mut rig), look);
 }
 
 #[test]

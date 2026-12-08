@@ -11,6 +11,7 @@ use core::fmt::Write;
 use heapless::String;
 use jmk_proto::{
     DisplayConfig,
+    DisplayLook,
     MAX_DISPLAY_NAME,
 };
 use serde::{
@@ -24,11 +25,19 @@ pub const WIDTH: usize = 128;
 pub const MAX_PAGES: usize = 8;
 
 /// What the display has to show; a new picture is drawn when it changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Screen {
-    /// Off while the computer sleeps or no key was touched for the board's
-    /// sleep time, which spares the battery and the pixels.
+    /// Off while the computer sleeps or no key was touched for the
+    /// display's or the board's sleep time, which spares the battery and the
+    /// pixels.
     pub on: bool,
+    /// How bright lit pixels are now, 0 to 255 (the controller's
+    /// contrast): [`DisplayLook::brightness`], or a quarter of it once dimmed.
+    #[serde(default = "full")]
+    pub brightness: u8,
+    /// [`DisplayLook::text_size`].
+    #[serde(default = "usual_size")]
+    pub text_size: u8,
     /// The highest active layer.
     pub layer: u8,
     /// The modifiers held, as in a keyboard report.
@@ -37,6 +46,33 @@ pub struct Screen {
     /// On a split: whether this is the first half (left), and whether the
     /// other half is connected.
     pub half: Option<Half>,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self::DARK
+    }
+}
+
+impl Screen {
+    /// Off, at the usual look, before the keyboard says anything.
+    pub const DARK: Self = Self {
+        on: false,
+        brightness: DisplayLook::DEFAULT.brightness,
+        text_size: DisplayLook::DEFAULT.text_size,
+        layer: 0,
+        mods: 0,
+        caps_lock: false,
+        half: None,
+    };
+}
+
+fn full() -> u8 {
+    DisplayLook::DEFAULT.brightness
+}
+
+fn usual_size() -> u8 {
+    DisplayLook::DEFAULT.text_size
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +158,8 @@ fn text_width(text: &str, scale: isize) -> isize {
 
 /// Draw what `screen` says, with the widgets `config` turns on, into `frame`.
 ///
-/// From the top: the layer's name in large letters, then Caps Lock on the
+/// From the top: the layer's name in large letters (see
+/// [`DisplayLook::text_size`]), then Caps Lock on the
 /// left and the half on the right, then the modifiers held. A widget that is
 /// off leaves its line out and the lines below move up.
 pub fn draw(config: &DisplayConfig, screen: &Screen, frame: &mut Frame) {
@@ -133,7 +170,7 @@ pub fn draw(config: &DisplayConfig, screen: &Screen, frame: &mut Frame) {
     let tall = config.height >= 64;
     let has = |widget: u8| config.widgets & widget != 0;
     // Where the next line starts, and the room each kind takes.
-    let (mut y, big, small) = if tall { (4, 22, 14) } else { (0, 16, 9) };
+    let (mut y, gap, small) = if tall { (4, 8, 14) } else { (0, 2, 9) };
     if has(DisplayConfig::LAYER) {
         let mut name: String<{ MAX_DISPLAY_NAME + 6 }> = String::new();
         match config.layer_names.get(screen.layer as usize).filter(|name| !name.is_empty()) {
@@ -144,8 +181,13 @@ pub fn draw(config: &DisplayConfig, screen: &Screen, frame: &mut Frame) {
                 let _ = write!(name, "Layer {}", screen.layer);
             }
         }
-        frame.text(0, y, &name, 2, false);
-        y += big;
+        // The size asked for, or the largest the name fits at.
+        let mut scale = screen.text_size.clamp(1, 3) as isize;
+        while scale > 1 && text_width(&name, scale) > WIDTH as isize {
+            scale -= 1;
+        }
+        frame.text(0, y, &name, scale, false);
+        y += 7 * scale + gap;
     } else {
         // Room above for the box of a lit word.
         y += 1;
@@ -332,6 +374,26 @@ mod tests {
         let mut alone = Frame::new();
         alone.text(0, 0, "Nav", 2, false);
         assert!(frame == alone);
+    }
+
+    #[test]
+    fn the_layers_name_takes_the_size_asked_for_while_it_fits() {
+        let names: Vec<_, 8> = ["Base", "Navigation"].into_iter().map(|name| name.try_into().unwrap()).collect();
+        let config = DisplayConfig { layer_names: names, ..display(DisplayConfig::LAYER) };
+        let drawn = |layer, text_size| {
+            let mut frame = Frame::new();
+            draw(&config, &Screen { layer, text_size, ..on() }, &mut frame);
+            frame
+        };
+        let alone = |text: &str, scale| {
+            let mut frame = Frame::new();
+            frame.text(0, 0, text, scale, false);
+            frame
+        };
+        assert!(drawn(0, 1) == alone("Base", 1));
+        assert!(drawn(0, 3) == alone("Base", 3));
+        // Ten letters are 177 pixels at three times the size: too wide, so twice.
+        assert!(drawn(1, 3) == alone("Navigation", 2));
     }
 
     #[test]

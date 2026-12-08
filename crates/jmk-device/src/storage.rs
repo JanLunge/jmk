@@ -22,6 +22,7 @@ use jmk_core::{
 };
 use jmk_proto::{
     DisplayConfig,
+    DisplayLook,
     Doubles,
     HardwareConfig,
     Indicators,
@@ -192,8 +193,13 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     // Only when there is one: firmware from before displays (protocol 31
     // and older) refuses a save with more than it knows, and would start from
     // defaults after going back to it.
-    if config.display.is_some() {
+    // The display's look likewise, after the display (or its absence).
+    let look = config.display_look != DisplayLook::DEFAULT;
+    if config.display.is_some() || look {
         put(buf, &mut used, &config.display)?;
+    }
+    if look {
+        put(buf, &mut used, &config.display_look)?;
     }
     Some(used)
 }
@@ -242,12 +248,15 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     };
     // Saves from before displays end here.
     let display: Option<DisplayConfig> = if bytes.is_empty() { None } else { take(&mut bytes)? };
+    // And those from before the display's look (protocol 32) here.
+    let display_look: DisplayLook = if bytes.is_empty() { DisplayLook::DEFAULT } else { take(&mut bytes)? };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
         && power_fits(&power)
         && pointers_fit(&pointers)
-        && display.as_ref().is_none_or(DisplayConfig::fits);
+        && display.as_ref().is_none_or(DisplayConfig::fits)
+        && display_look.fits();
     if !fits || !bytes.is_empty() {
         return None;
     }
@@ -267,6 +276,7 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     config.power = power;
     config.pointers = pointers;
     config.display = display;
+    config.display_look = display_look;
     Some(())
 }
 
@@ -504,6 +514,33 @@ mod tests {
         let mut loaded = sample();
         assert!(decode(&buf[..without], &mut loaded, false).is_some());
         assert_eq!(loaded.display, None);
+    }
+
+    #[test]
+    fn the_displays_look_is_kept_and_only_saved_when_changed() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        // At the usual look the save is as firmware for protocol 32 wrote it.
+        let usual = encode(&config, &mut buf).unwrap();
+        let look = DisplayLook { brightness: 20, text_size: 3, dim_after_s: 30, off_after_s: 120 };
+        config.display_look = look;
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(len > usual);
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!((loaded.display_look, &loaded.display), (look, &config.display));
+
+        // Without a display the look still has its place after it.
+        config.display = None;
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = sample();
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!((loaded.display_look, &loaded.display), (look, &None));
+
+        // A look the firmware would refuse is no save it wrote.
+        config.display_look.text_size = 4;
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(decode(&buf[..len], &mut Box::new(Config::new()), false).is_none());
     }
 
     #[test]

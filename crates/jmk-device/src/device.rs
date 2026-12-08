@@ -370,14 +370,22 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 
     /// What the display is to show now. It goes dark while the computer
     /// sleeps and once no key has been touched for the board's sleep time
-    /// ([`PowerConfig::sleep_after_min`], unless 0).
+    /// ([`PowerConfig::sleep_after_min`]) or the display's
+    /// ([`jmk_proto::DisplayLook::off_after_s`]), and dims after
+    /// [`jmk_proto::DisplayLook::dim_after_s`]; 0 is never for each.
     pub fn screen(&self) -> Screen {
-        let sleep_ms = self.config.power.sleep_after_min as Millis * 60_000;
-        let idle = sleep_ms != 0 && self.idle_ms() >= sleep_ms;
+        let idle_ms = self.idle_ms();
+        let past = |ms: Millis| ms != 0 && idle_ms >= ms;
+        let look = &self.config.display_look;
+        let idle =
+            past(self.config.power.sleep_after_min as Millis * 60_000) || past(look.off_after_s as Millis * 1000);
+        let dim = past(look.dim_after_s as Millis * 1000);
         let hardware = &self.config.hardware;
         let (layers, locks) = self.shown;
         Screen {
             on: self.host != HostState::Asleep && !idle,
+            brightness: if dim { look.brightness / 4 } else { look.brightness },
+            text_size: look.text_size,
             layer: 7u8.saturating_sub(layers.leading_zeros() as u8),
             mods: if self.leading { self.engine.mods() } else { 0 },
             caps_lock: locks & 2 != 0,
