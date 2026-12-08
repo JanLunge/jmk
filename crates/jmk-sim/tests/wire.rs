@@ -40,6 +40,7 @@ use jmk_proto::{
     DisplayConfig,
     DisplayController,
     DisplayLook,
+    DisplayPicture,
     DisplayStatus,
     Effect,
     EncoderConfig,
@@ -179,6 +180,7 @@ fn types() -> Vec<(&'static str, Shape)> {
         DisplayConfig,
         DisplayController,
         DisplayLook,
+        DisplayPicture,
         DisplayStatus,
         // The keymap.
         Action,

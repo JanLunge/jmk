@@ -6,7 +6,7 @@ import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
-import { DEFAULT_LOOK, DISPLAY_LOOK_PROTOCOL, displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
+import { DEFAULT_LOOK, DISPLAY_LOOK_PROTOCOL, NO_PICTURE, displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, partPins, pointersOf, wiringParts } from './definition'
@@ -28,6 +28,7 @@ import type {
   Meta,
   DisplayConfig,
   DisplayLook,
+  DisplayPicture,
   DisplayStatus,
   Pointer,
   PointerStatus,
@@ -72,6 +73,8 @@ export interface Session {
   display: DisplayStatus
   /** How the display looks and when it rests; the usual look on firmware from before protocol 33. */
   displayLook: DisplayLook
+  /** The display's picture; none on firmware from before protocol 33. */
+  displayPicture: DisplayPicture
   /** How the battery is measured and when the board sleeps; on boards with a radio. */
   power: PowerConfig
   /** The pin that switches the light chain's power; null for none, or on firmware from before it. */
@@ -446,6 +449,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     pointers: [],
     display: { config: null, found: false },
     displayLook: { ...DEFAULT_LOOK },
+    displayPicture: { ...NO_PICTURE },
     power: { ...DEFAULT_POWER },
     lightPower: null,
     bootLightPin: null,
@@ -533,7 +537,10 @@ export async function refresh(session: Session): Promise<void> {
   if (canJoinLayers(session)) session.layersWith = await client.layersWith()
   if (canSetPointers(session)) session.pointers = await client.pointers()
   if (canDisplay(session)) session.display = await client.display()
-  if (canStyleDisplay(session)) session.displayLook = await client.displayLook()
+  if (canStyleDisplay(session)) {
+    session.displayLook = await client.displayLook()
+    session.displayPicture = await client.displayPicture()
+  }
   session.pressed.clear()
   session.usedLayer.clear()
   for (const listener of listeners) listener(session, 'reset')
@@ -639,6 +646,26 @@ export async function setDisplayLook(session: Session, look: DisplayLook): Promi
   }
   touch(session)
 }
+/** Set the display's picture, or remove it with NO_PICTURE; kept by Save. */
+export async function setDisplayPicture(session: Session, picture: DisplayPicture): Promise<void> {
+  await session.client.setDisplayPicture(picture)
+  session.displayPicture = picture
+  touch(session)
+}
+
+/**
+ * Turn the display: the chip's half turn is part of the display's setup,
+ * the quarter turn part of its look, so both change when needed.
+ */
+export async function setOrientation(session: Session, degrees: number): Promise<void> {
+  const config = session.display.config
+  if (!config) return
+  const flip = degrees >= 180
+  const portrait = degrees % 180 === 90
+  if (portrait !== session.displayLook.portrait) await setDisplayLook(session, { ...session.displayLook, portrait })
+  if (flip !== config.flip) await setDisplay(session, { ...config, flip })
+}
+
 /** Changes to each session's display look so far, to tell whether a later one came meanwhile. */
 const lookChanges = new WeakMap<Session, number>()
 

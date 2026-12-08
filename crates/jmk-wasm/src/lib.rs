@@ -19,6 +19,7 @@ use jmk_proto::frame::{
 use jmk_proto::{
     DeviceMessage,
     DisplayConfig,
+    DisplayPicture,
     Request,
 };
 use jmk_sim::{
@@ -114,6 +115,9 @@ enum Command {
     DrawDisplay {
         config: Box<DisplayConfig>,
         screen: Screen,
+        /// The picture, if `screen` shows one.
+        #[serde(default)]
+        picture: Box<DisplayPicture>,
     },
     /// What a virtual keyboard's display shows now, drawn as `DrawDisplay`
     /// draws it, with the state it shows; null without a display.
@@ -237,13 +241,15 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
             keyboard(state, id)?.reboot();
             Ok(Value::Null)
         }
-        Command::DrawDisplay { config, screen } => {
+        Command::DrawDisplay { config, screen, picture } => {
             let mut frame = Frame::new();
-            jmk_device::display::draw(&config, &screen, &mut frame);
+            jmk_device::display::draw(&config, &screen, &picture, &mut frame);
             Ok(json!({ "pages": pages(&config, &frame) }))
         }
         Command::Display { id } => Ok(match keyboard(state, id)?.display() {
-            Some((config, screen, frame)) => json!({ "pages": pages(&config, &frame), "screen": screen }),
+            Some((config, screen, frame)) => {
+                json!({ "pages": pages(&config, &frame), "screen": screen, "flip": config.flip })
+            }
             None => Value::Null,
         }),
     }

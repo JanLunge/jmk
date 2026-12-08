@@ -23,6 +23,7 @@ use jmk_core::{
 use jmk_proto::{
     DisplayConfig,
     DisplayLook,
+    DisplayPicture,
     Doubles,
     HardwareConfig,
     Indicators,
@@ -193,13 +194,18 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     // Only when there is one: firmware from before displays (protocol 31
     // and older) refuses a save with more than it knows, and would start from
     // defaults after going back to it.
-    // The display's look likewise, after the display (or its absence).
-    let look = config.display_look != DisplayLook::DEFAULT;
+    // The display's look and picture likewise, each after the one before
+    // (or its absence). A picture still being sent is not kept.
+    let picture = !config.display_picture.is_empty() && config.display_picture.fits();
+    let look = picture || config.display_look != DisplayLook::DEFAULT;
     if config.display.is_some() || look {
         put(buf, &mut used, &config.display)?;
     }
     if look {
         put(buf, &mut used, &config.display_look)?;
+    }
+    if picture {
+        put(buf, &mut used, &config.display_picture)?;
     }
     Some(used)
 }
@@ -250,13 +256,15 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     let display: Option<DisplayConfig> = if bytes.is_empty() { None } else { take(&mut bytes)? };
     // And those from before the display's look (protocol 32) here.
     let display_look: DisplayLook = if bytes.is_empty() { DisplayLook::DEFAULT } else { take(&mut bytes)? };
+    let display_picture: DisplayPicture = if bytes.is_empty() { DisplayPicture::NONE } else { take(&mut bytes)? };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
         && power_fits(&power)
         && pointers_fit(&pointers)
         && display.as_ref().is_none_or(DisplayConfig::fits)
-        && display_look.fits();
+        && display_look.fits()
+        && display_picture.fits();
     if !fits || !bytes.is_empty() {
         return None;
     }
@@ -277,6 +285,7 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     config.pointers = pointers;
     config.display = display;
     config.display_look = display_look;
+    config.display_picture = display_picture;
     Some(())
 }
 
@@ -522,7 +531,14 @@ mod tests {
         let mut config = sample();
         // At the usual look the save is as firmware for protocol 32 wrote it.
         let usual = encode(&config, &mut buf).unwrap();
-        let look = DisplayLook { brightness: 20, text_size: 3, dim_after_s: 30, off_after_s: 120 };
+        let look = DisplayLook {
+            brightness: 20,
+            text_size: 3,
+            dim_after_s: 30,
+            off_after_s: 120,
+            portrait: true,
+            picture_after_s: Some(60),
+        };
         config.display_look = look;
         let len = encode(&config, &mut buf).unwrap();
         assert!(len > usual);
@@ -537,10 +553,56 @@ mod tests {
         assert!(decode(&buf[..len], &mut loaded, false).is_some());
         assert_eq!((loaded.display_look, &loaded.display), (look, &None));
 
+        // A picture follows the look; one still being sent is left out.
+        let picture = DisplayPicture { width: 16, height: 2, bits: [0xFF, 0x01, 0x80, 0x00].into_iter().collect() };
+        config.display_picture = picture.clone();
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!((&loaded.display_picture, loaded.display_look), (&picture, look));
+        config.display_picture.bits.pop();
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!(loaded.display_picture, DisplayPicture::NONE);
+        config.display_picture = DisplayPicture::NONE;
+
         // A look the firmware would refuse is no save it wrote.
         config.display_look.text_size = 4;
         let len = encode(&config, &mut buf).unwrap();
         assert!(decode(&buf[..len], &mut Box::new(Config::new()), false).is_none());
+    }
+
+    #[test]
+    fn the_fullest_configuration_with_a_picture_fits_a_slot() {
+        use jmk_core::{
+            Basic,
+            MacroStep,
+        };
+        use jmk_proto::{
+            KeyGeometry,
+            MAX_LAYERS,
+            MAX_MACRO_STEPS,
+            MAX_PICTURE,
+        };
+        let mut config = sample();
+        config.layer_count = MAX_LAYERS as u8;
+        let big = Action::HoldTap {
+            hold: Basic::ModKey { mods: 0xFF, key: 0xFF },
+            tap: Basic::ModKey { mods: 0xFF, key: 0xFF },
+            profile: 3,
+        };
+        config.actions.iter_mut().flatten().for_each(|action| *action = big);
+        config.macro_steps = (0..MAX_MACRO_STEPS).map(|_| MacroStep::DelayMs(u16::MAX)).collect();
+        config.layout = (0..MAX_KEYS)
+            .map(|_| KeyGeometry { x: i16::MAX, y: i16::MAX, w: u16::MAX, h: u16::MAX, r: i16::MAX })
+            .collect();
+        config.display_look = DisplayLook { picture_after_s: Some(0), ..DisplayLook::DEFAULT };
+        config.display_picture =
+            DisplayPicture { width: 128, height: 64, bits: [0xFF; MAX_PICTURE].into_iter().collect() };
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let len = encode(&config, &mut buf).expect("fits");
+        assert!(len < SLOT_SIZE as usize - 1024, "{len} bytes leave too little room");
     }
 
     #[test]

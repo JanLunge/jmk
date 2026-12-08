@@ -246,7 +246,16 @@ own (`DisplayLook::off_after_s`), and dims it to a quarter of its brightness
 after `DisplayLook::dim_after_s`. The brightness is the controller's
 contrast (command 0x81), sent whenever `Screen::brightness` changes; the
 layer's name is drawn at `DisplayLook::text_size`, or smaller when it does
-not fit (`Request::SetDisplayLook`, protocol 33). Only the RP2040
+not fit (`Request::SetDisplayLook`, protocol 33). Mounted upright
+(`DisplayLook::portrait`) the widgets are laid out on a canvas as wide as
+the display is high and turned a quarter round onto the panel; the chip's
+own half turn (`DisplayConfig::flip`) makes the other two orientations. A
+picture of one bit per pixel (`Request::SetDisplayPicture`, sent in parts
+of 256 bytes, at most 128 by 64) shows in place of the widgets always or
+after `DisplayLook::picture_after_s` without a key. The driver waits half a
+second after power-up and sets the display up again every five seconds while
+it is on: one powered through the cable between the halves can miss its
+first setup and then answer on the bus while showing nothing. Only the RP2040
 and RP2350 ports run it; the nRF52840 accepts the setting and shows nothing,
 and the app offers the card only for the RP chips.
 
@@ -254,7 +263,9 @@ The setting is saved after everything else, and only when there is a
 display: a save without one ends where firmware 0.14.4 expects it, so going
 back to that firmware keeps the settings. The look follows it, only when it
 differs from the usual one, so a save at the usual look still loads on
-firmware 0.14.5. Held modifiers show on the half
+firmware 0.14.5; the picture follows the look, only when there is one. The
+app gives both halves' displays the same layer names, and shows every
+virtual board's display on the bench. Held modifiers show on the half
 that types; the other half's display shows none.
 
 ## Protocol stability

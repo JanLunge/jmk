@@ -12,6 +12,7 @@ use heapless::String;
 use jmk_proto::{
     DisplayConfig,
     DisplayLook,
+    DisplayPicture,
     MAX_DISPLAY_NAME,
 };
 use serde::{
@@ -38,6 +39,13 @@ pub struct Screen {
     /// [`DisplayLook::text_size`].
     #[serde(default = "usual_size")]
     pub text_size: u8,
+    /// [`DisplayLook::portrait`].
+    #[serde(default)]
+    pub portrait: bool,
+    /// The picture shows in place of the widgets, now
+    /// ([`DisplayLook::picture_after_s`]).
+    #[serde(default)]
+    pub picture: bool,
     /// The highest active layer.
     pub layer: u8,
     /// The modifiers held, as in a keyboard report.
@@ -60,6 +68,8 @@ impl Screen {
         on: false,
         brightness: DisplayLook::DEFAULT.brightness,
         text_size: DisplayLook::DEFAULT.text_size,
+        portrait: false,
+        picture: false,
         layer: 0,
         mods: 0,
         caps_lock: false,
@@ -119,6 +129,37 @@ impl Frame {
         }
     }
 
+    /// Write `text` as [`Canvas::text`] does, the display lying wide.
+    #[cfg(test)]
+    fn text(&mut self, x: isize, y: isize, text: &str, scale: isize, inverted: bool) -> isize {
+        Canvas { frame: self, portrait: false, width: WIDTH as isize, height: (MAX_PAGES * 8) as isize }
+            .text(x, y, text, scale, inverted)
+    }
+}
+
+/// A frame as the widgets are laid out on it: lying wide, or turned a
+/// quarter round for a display mounted upright, when it is as wide as the
+/// display is high and 128 pixels high.
+struct Canvas<'a> {
+    frame: &'a mut Frame,
+    portrait: bool,
+    width: isize,
+    height: isize,
+}
+
+impl Canvas<'_> {
+    fn set(&mut self, x: isize, y: isize, on: bool) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        if self.portrait {
+            // The top of the column is the display's right-hand end.
+            self.frame.set(WIDTH as isize - 1 - y, x, on);
+        } else {
+            self.frame.set(x, y, on);
+        }
+    }
+
     /// Write `text` with the top left corner of its first letter at `x`,
     /// `y`, each pixel of the font `scale` pixels square. Inverted, the
     /// letters are dark on a lit box one pixel larger all round. Returns
@@ -149,6 +190,19 @@ impl Frame {
         }
         x
     }
+
+    /// Draw `picture` in the middle.
+    fn picture(&mut self, picture: &DisplayPicture) {
+        let left = (self.width - picture.width as isize) / 2;
+        let top = (self.height - picture.height as isize) / 2;
+        for y in 0..picture.height as usize {
+            for x in 0..picture.width as usize {
+                if picture.get(x, y) {
+                    self.set(left + x as isize, top + y as isize, true);
+                }
+            }
+        }
+    }
 }
 
 /// Pixels across `text` takes, without the gap after the last character.
@@ -156,65 +210,124 @@ fn text_width(text: &str, scale: isize) -> isize {
     (text.chars().count() as isize * 6 - 1).max(0) * scale
 }
 
-/// Draw what `screen` says, with the widgets `config` turns on, into `frame`.
+/// The largest size up to `wanted` that `text` fits across `width` at; 0 if
+/// it does not fit even at the font's own size.
+fn fitting(text: &str, wanted: u8, width: isize) -> isize {
+    let mut scale = wanted.clamp(1, 3) as isize;
+    while scale > 0 && text_width(text, scale) > width {
+        scale -= 1;
+    }
+    scale
+}
+
+/// Draw what `screen` says, with the widgets `config` turns on, into
+/// `frame`; or `picture` in their place while [`Screen::picture`] says so.
 ///
-/// From the top: the layer's name in large letters (see
-/// [`DisplayLook::text_size`]), then Caps Lock on the
-/// left and the half on the right, then the modifiers held. A widget that is
-/// off leaves its line out and the lines below move up.
-pub fn draw(config: &DisplayConfig, screen: &Screen, frame: &mut Frame) {
+/// Lying wide, from the top: the layer's name in large letters (see
+/// [`DisplayLook::text_size`]), then Caps Lock on the left and the half on
+/// the right, then the modifiers held. Upright ([`Screen::portrait`]) each
+/// has lines of its own, the name broken over lines when it is too long. A
+/// widget that is off leaves its line out and the lines below move up.
+pub fn draw(config: &DisplayConfig, screen: &Screen, picture: &DisplayPicture, frame: &mut Frame) {
     frame.clear();
     if !screen.on {
         return;
     }
-    let tall = config.height >= 64;
+    let high = config.height as isize;
+    let mut canvas = if screen.portrait {
+        Canvas { frame, portrait: true, width: high, height: WIDTH as isize }
+    } else {
+        Canvas { frame, portrait: false, width: WIDTH as isize, height: high }
+    };
+    if screen.picture && !picture.is_empty() {
+        canvas.picture(picture);
+        return;
+    }
     let has = |widget: u8| config.widgets & widget != 0;
+    let mut name: String<{ MAX_DISPLAY_NAME + 6 }> = String::new();
+    match config.layer_names.get(screen.layer as usize).filter(|name| !name.is_empty()) {
+        Some(given) => {
+            let _ = name.push_str(given);
+        }
+        None => {
+            let _ = write!(name, "Layer {}", screen.layer);
+        }
+    }
+    let caps = has(DisplayConfig::CAPS) && screen.caps_lock;
+    let half = screen.half.filter(|_| has(DisplayConfig::HALF));
+    // Left and right hand together, in a report's order.
+    let held = screen.mods | screen.mods >> 4;
+    let mods = ["CTRL", "SHFT", "ALT", "GUI"].into_iter().enumerate().filter(move |(bit, _)| held >> bit & 1 != 0);
+    if screen.portrait {
+        let mut y = 2;
+        if has(DisplayConfig::LAYER) {
+            match fitting(&name, screen.text_size, high) {
+                0 => {
+                    // At the font's own size, as many letters to a line as fit.
+                    let per_line = ((high + 1) / 6).max(1) as usize;
+                    let mut rest = name.as_str();
+                    while !rest.is_empty() {
+                        let cut = rest.char_indices().nth(per_line).map_or(rest.len(), |(at, _)| at);
+                        canvas.text(0, y, &rest[..cut], 1, false);
+                        rest = &rest[cut..];
+                        y += 9;
+                    }
+                }
+                scale => {
+                    canvas.text(0, y, &name, scale, false);
+                    y += 7 * scale + 2;
+                }
+            }
+            y += 6;
+        }
+        if has(DisplayConfig::CAPS) {
+            if caps {
+                canvas.text(1, y, "CAPS", 1, true);
+            }
+            y += 11;
+        }
+        if let Some(half) = half {
+            // The word alone; lit from behind while the other half is away.
+            canvas.text(1, y, if half.first { "LEFT" } else { "RIGHT" }, 1, !half.connected);
+            y += 11;
+        }
+        if has(DisplayConfig::MODS) {
+            for (_, mod_name) in mods {
+                canvas.text(1, y, mod_name, 1, true);
+                y += 10;
+            }
+        }
+        return;
+    }
+    let tall = high >= 64;
     // Where the next line starts, and the room each kind takes.
     let (mut y, gap, small) = if tall { (4, 8, 14) } else { (0, 2, 9) };
     if has(DisplayConfig::LAYER) {
-        let mut name: String<{ MAX_DISPLAY_NAME + 6 }> = String::new();
-        match config.layer_names.get(screen.layer as usize).filter(|name| !name.is_empty()) {
-            Some(given) => {
-                let _ = name.push_str(given);
-            }
-            None => {
-                let _ = write!(name, "Layer {}", screen.layer);
-            }
-        }
         // The size asked for, or the largest the name fits at.
-        let mut scale = screen.text_size.clamp(1, 3) as isize;
-        while scale > 1 && text_width(&name, scale) > WIDTH as isize {
-            scale -= 1;
-        }
-        frame.text(0, y, &name, scale, false);
+        let scale = fitting(&name, screen.text_size, WIDTH as isize).max(1);
+        canvas.text(0, y, &name, scale, false);
         y += 7 * scale + gap;
     } else {
         // Room above for the box of a lit word.
         y += 1;
     }
-    let caps = has(DisplayConfig::CAPS) && screen.caps_lock;
-    let half = screen.half.filter(|_| has(DisplayConfig::HALF));
     if has(DisplayConfig::CAPS) || half.is_some() {
         if caps {
-            frame.text(1, y, "CAPS", 1, true);
+            canvas.text(1, y, "CAPS", 1, true);
         }
         if let Some(half) = half {
             let side = if half.first { "LEFT" } else { "RIGHT" };
             let link = if half.connected { "+" } else { "alone" };
             let mut text: String<12> = String::new();
             let _ = write!(text, "{side} {link}");
-            frame.text(WIDTH as isize - text_width(&text, 1), y, &text, 1, false);
+            canvas.text(WIDTH as isize - text_width(&text, 1), y, &text, 1, false);
         }
         y += small;
     }
     if has(DisplayConfig::MODS) {
-        // Left and right hand together, in a report's order.
-        let held = screen.mods | screen.mods >> 4;
         let mut x = 1;
-        for (bit, name) in ["CTRL", "SHFT", "ALT", "GUI"].into_iter().enumerate() {
-            if held >> bit & 1 != 0 {
-                x = frame.text(x, y, name, 1, true) + 3;
-            }
+        for (_, mod_name) in mods {
+            x = canvas.text(x, y, mod_name, 1, true) + 3;
         }
     }
 }
@@ -356,7 +469,7 @@ mod tests {
     #[test]
     fn a_layer_without_a_name_shows_its_number() {
         let mut frame = Frame::new();
-        draw(&display(DisplayConfig::LAYER), &Screen { layer: 1, ..on() }, &mut frame);
+        draw(&display(DisplayConfig::LAYER), &Screen { layer: 1, ..on() }, &DisplayPicture::NONE, &mut frame);
         let rows = picture(&frame, 16);
         // Twice the font's size: 14 rows, and "Layer 1" is seven letters of
         // twelve pixels less the gap after the last.
@@ -370,7 +483,7 @@ mod tests {
         let names: Vec<_, 8> = ["Base", "Nav"].into_iter().map(|name| name.try_into().unwrap()).collect();
         let config = DisplayConfig { layer_names: names, ..display(DisplayConfig::LAYER) };
         let mut frame = Frame::new();
-        draw(&config, &Screen { layer: 1, ..on() }, &mut frame);
+        draw(&config, &Screen { layer: 1, ..on() }, &DisplayPicture::NONE, &mut frame);
         let mut alone = Frame::new();
         alone.text(0, 0, "Nav", 2, false);
         assert!(frame == alone);
@@ -382,7 +495,7 @@ mod tests {
         let config = DisplayConfig { layer_names: names, ..display(DisplayConfig::LAYER) };
         let drawn = |layer, text_size| {
             let mut frame = Frame::new();
-            draw(&config, &Screen { layer, text_size, ..on() }, &mut frame);
+            draw(&config, &Screen { layer, text_size, ..on() }, &DisplayPicture::NONE, &mut frame);
             frame
         };
         let alone = |text: &str, scale| {
@@ -397,10 +510,70 @@ mod tests {
     }
 
     #[test]
+    fn upright_the_widgets_stack_in_a_column() {
+        let names: Vec<_, 8> = ["Base", "Navigation"].into_iter().map(|name| name.try_into().unwrap()).collect();
+        let config = DisplayConfig { layer_names: names, ..display(DisplayConfig::ALL_WIDGETS) };
+        let upright = |layer, mods| {
+            let mut frame = Frame::new();
+            let screen = Screen {
+                layer,
+                mods,
+                portrait: true,
+                caps_lock: true,
+                half: Some(Half { first: true, connected: false }),
+                ..on()
+            };
+            draw(&config, &screen, &DisplayPicture::NONE, &mut frame);
+            frame
+        };
+        // The same drawn wide and turned a quarter round by hand: the column's
+        // top is the display's right-hand end.
+        let column = |frame: &Frame| -> List<Text> {
+            (0..WIDTH).map(|y| (0..32).map(|x| if frame.get(WIDTH - 1 - y, x) { '#' } else { '.' }).collect()).collect()
+        };
+        let base = column(&upright(0, 0));
+        // "Base" fits at twice the size across 32 pixels? No: 46 pixels. At the
+        // font's own size: 23.
+        assert!(base[2].starts_with("####.."), "the top of the B: {}", base[2]);
+        assert!(base.iter().all(|row| row.len() == 32));
+        // "Navigation" breaks after five letters.
+        let navigation = column(&upright(1, 0));
+        assert_ne!(navigation[11].trim_end_matches('.'), "", "a second line of the name");
+        // The modifiers held come one under the other at the bottom.
+        let held = column(&upright(0, 0x01 | 0x08));
+        let lit = |rows: &List<Text>| rows.iter().filter(|row| row.contains('#')).count();
+        assert!(lit(&held) > lit(&base) + 14);
+    }
+
+    #[test]
+    fn a_picture_shows_in_place_of_the_widgets_in_the_middle() {
+        // Two by two, lit on the diagonal.
+        let picture = DisplayPicture { width: 2, height: 2, bits: [0x80, 0x40].into_iter().collect() };
+        let mut frame = Frame::new();
+        draw(
+            &display(DisplayConfig::ALL_WIDGETS),
+            &Screen { picture: true, caps_lock: true, ..on() },
+            &picture,
+            &mut frame,
+        );
+        let lit: List<(usize, usize)> =
+            (0..WIDTH).flat_map(|x| (0..32).map(move |y| (x, y))).filter(|(x, y)| frame.get(*x, *y)).collect();
+        assert_eq!(lit, [(63, 15), (64, 16)]);
+        // Without a picture the widgets show after all.
+        draw(
+            &display(DisplayConfig::CAPS),
+            &Screen { picture: true, caps_lock: true, ..on() },
+            &DisplayPicture::NONE,
+            &mut frame,
+        );
+        assert!(frame.get(1, 1));
+    }
+
+    #[test]
     fn caps_lock_and_the_half_share_a_line() {
         let mut frame = Frame::new();
         let screen = Screen { caps_lock: true, half: Some(Half { first: false, connected: true }), ..on() };
-        draw(&display(DisplayConfig::CAPS | DisplayConfig::HALF), &screen, &mut frame);
+        draw(&display(DisplayConfig::CAPS | DisplayConfig::HALF), &screen, &DisplayPicture::NONE, &mut frame);
         assert_eq!(picture(&frame, 9), PICTURE);
     }
 
@@ -421,7 +594,7 @@ mod tests {
     fn held_modifiers_show_left_and_right_alike() {
         let mut frame = Frame::new();
         // Left Shift and right GUI.
-        draw(&display(DisplayConfig::MODS), &Screen { mods: 0x02 | 0x80, ..on() }, &mut frame);
+        draw(&display(DisplayConfig::MODS), &Screen { mods: 0x02 | 0x80, ..on() }, &DisplayPicture::NONE, &mut frame);
         let mut expected = Frame::new();
         let x = expected.text(1, 1, "SHFT", 1, true) + 3;
         expected.text(x, 1, "GUI", 1, true);
@@ -431,14 +604,24 @@ mod tests {
     #[test]
     fn a_display_that_is_off_is_dark() {
         let mut frame = Frame::new();
-        draw(&display(DisplayConfig::ALL_WIDGETS), &Screen { caps_lock: true, ..Screen::default() }, &mut frame);
+        draw(
+            &display(DisplayConfig::ALL_WIDGETS),
+            &Screen { caps_lock: true, ..Screen::default() },
+            &DisplayPicture::NONE,
+            &mut frame,
+        );
         assert!(frame == Frame::new());
     }
 
     #[test]
     fn widgets_that_are_off_leave_their_line_out() {
         let mut frame = Frame::new();
-        draw(&display(DisplayConfig::LAYER | DisplayConfig::MODS), &Screen { mods: 1, ..on() }, &mut frame);
+        draw(
+            &display(DisplayConfig::LAYER | DisplayConfig::MODS),
+            &Screen { mods: 1, ..on() },
+            &DisplayPicture::NONE,
+            &mut frame,
+        );
         // The modifiers come right below the layer on a short display, on
         // the line where Caps Lock would be.
         let mut expected = Frame::new();

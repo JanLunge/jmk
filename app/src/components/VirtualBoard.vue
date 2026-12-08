@@ -9,6 +9,8 @@ import { fromWire, shown } from '../lib/lighting'
 import { bounds, hasKey } from '../lib/layout'
 import { pinLabel } from '../lib/boards'
 import { role, type Session } from '../lib/session'
+import { virtualScreen } from '../lib/display'
+import OledScreen from './OledScreen.vue'
 
 const props = defineProps<{
   bench: Bench
@@ -137,6 +139,25 @@ async function look() {
 }
 onMounted(() => (timer = setInterval(look, 700)))
 onBeforeUnmount(() => clearInterval(timer))
+
+// Each board's OLED display, if it has one set up, as it is now: also on a
+// half that only gets power through the cable.
+type Shown = ReturnType<typeof virtualScreen>
+const screens = ref<Shown[]>([])
+function readScreens() {
+  const now = props.bench.halves.map((half, index) => {
+    if (!open.value || !half.firmware || !powered(index)) return null
+    try {
+      return virtualScreen(half.transport.id)
+    } catch {
+      return null
+    }
+  })
+  if (JSON.stringify(now) !== JSON.stringify(screens.value)) screens.value = now
+}
+let screenTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => (screenTimer = setInterval(readScreens, 150)))
+onBeforeUnmount(() => clearInterval(screenTimer))
 
 function plugAll() {
   if (!props.bench.cable && !radio.value) plugCable(props.bench, true)
@@ -281,6 +302,16 @@ const typed = computed(() => {
           </g>
         </svg>
       </div>
+      <div v-if="screens.some(Boolean)" class="side col displays">
+        <template v-for="(shown, index) in screens" :key="index">
+          <figure v-if="shown" class="col" :data-test="'bench-display-' + index" :data-on="String(shown.screen.on)">
+            <OledScreen :rows="shown.rows" :portrait="shown.screen.portrait" :brightness="shown.screen.on ? shown.screen.brightness : 0" />
+            <figcaption class="muted small">
+              {{ split ? bench.halves[index].demo.label.toLowerCase() + ' · ' : '' }}display{{ shown.screen.on ? '' : ' · dark' }}
+            </figcaption>
+          </figure>
+        </template>
+      </div>
       <div v-if="knobs.length || strip" class="side col">
         <div v-for="knob in knobs" :key="knob.index + ':' + knob.encoder" class="row knob">
           <button class="btn small" :data-test="'knob-ccw-' + knob.encoder" @click="bench.halves[knob.index].transport.turnEncoder(knob.encoder, false)">⟲</button>
@@ -297,6 +328,25 @@ const typed = computed(() => {
 </template>
 
 <style scoped>
+.displays {
+  gap: 10px;
+}
+
+.displays figure {
+  margin: 0;
+  gap: 4px;
+}
+
+.displays .oled {
+  width: 192px;
+  border-width: 4px;
+}
+
+.displays .oled.portrait {
+  width: auto;
+  height: 192px;
+}
+
 .strip {
   gap: 6px;
 }

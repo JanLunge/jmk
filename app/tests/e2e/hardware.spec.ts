@@ -225,6 +225,29 @@ test('an OLED display is set up by hand, previewed and removed', async ({ page }
   await expect(card.locator('[data-test=display-dim-after]')).toHaveValue('30')
   if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/display-look.png` })
 
+  // Mounted upright: the preview stands, 64 wide and 128 high, and the board's display is drawn so.
+  await card.locator('[data-test=display-orientation]').selectOption('90')
+  await expect(card.locator('[data-test=display-preview] svg')).toHaveAttribute('viewBox', '0 0 64 128')
+  await card.locator('[data-test=display-orientation]').selectOption('270')
+  await expect(card.locator('[data-test=display-orientation]')).toHaveValue('270')
+
+  // A picture, fitted to the upright display, shown in place of the status straight away.
+  await card.locator('[data-test=display-picture-file]').setInputFiles(new URL('../../build/icon.png', import.meta.url).pathname)
+  await expect(card.locator('[data-test=display-picture-preview]')).toBeVisible()
+  await expect(card.locator('[data-test=display-picture-when]')).toHaveValue('0')
+  await expect.poll(drawn).not.toBe(large)
+  const pictured = await drawn()
+  await card.locator('[data-test=display-picture-invert]').check()
+  await expect.poll(drawn).not.toBe(pictured)
+  // Turned wide again, the picture no longer fits and says so.
+  await card.locator('[data-test=display-orientation]').selectOption('0')
+  await expect(card.locator('[data-test=display-picture-misfit]')).toBeVisible()
+  if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/display-picture.png` })
+  await card.locator('[data-test=display-picture-when]').selectOption('30')
+  await expect.poll(drawn).toBe(large)
+  await card.locator('[data-test=display-picture-remove]').click()
+  await expect(card.locator('[data-test=display-picture-preview]')).toHaveCount(0)
+
   // Its pins are taken: the diagram shows them as the display's.
   await expect(page.locator('.role-display')).toHaveCount(2)
   await card.locator('[data-test=display-remove]').click()

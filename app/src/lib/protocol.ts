@@ -411,6 +411,20 @@ export interface DisplayLook {
   dim_after_s: number
   /** Go dark after this many seconds without a key; 0 only with the board's sleep time. */
   off_after_s: number
+  /** Drawn a quarter turn round, for a display mounted upright; with `flip` the other quarter turn. */
+  portrait: boolean
+  /** When the picture shows in place of the status: null never, 0 always, otherwise after this many seconds without a key. */
+  picture_after_s: number | null
+}
+/**
+ * A picture of one bit per pixel for the display (protocol 33): rows from the
+ * top, each `ceil(width / 8)` bytes, the leftmost pixel in the top bit.
+ * 0 by 0 for none.
+ */
+export interface DisplayPicture {
+  width: number
+  height: number
+  bits: number[]
 }
 export interface DisplayStatus {
   config: DisplayConfig | null
@@ -507,6 +521,10 @@ export type Request =
   | 'GetDisplayLook'
   /** How the display looks and when it dims and goes dark (protocol 33). */
   | { SetDisplayLook: DisplayLook }
+  /** The picture's size and up to 256 of its bytes from `start` on. */
+  | { GetDisplayPicture: { start: number } }
+  /** A part of the picture: `start` 0 begins a new one of this size, each part goes on where the last ended. */
+  | { SetDisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
 
 export type DeviceError =
   | 'Malformed'
@@ -553,6 +571,7 @@ export type Response =
   | { Wireless: WirelessStatus }
   | { Display: DisplayStatus }
   | { DisplayLook: DisplayLook }
+  | { DisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

@@ -21,6 +21,7 @@ use jmk_device::display::Screen;
 use jmk_proto::{
     Battery,
     DisplayConfig,
+    DisplayPicture,
     LinkConfig,
     Pin,
     Pointer,
@@ -47,6 +48,7 @@ pub struct Wiring {
     battery: Signal<NoopRawMutex, Battery>,
     /// What the display shows and how; a change wakes its driver.
     display: RefCell<Option<DisplayConfig>>,
+    picture: RefCell<DisplayPicture>,
     screen: Cell<Screen>,
     screen_changed: Signal<NoopRawMutex, ()>,
     display_found: Cell<bool>,
@@ -111,6 +113,7 @@ impl Wiring {
             reports: [const { Reported::new() }; MAX_POINTERS],
             battery: Signal::new(),
             display: RefCell::new(None),
+            picture: RefCell::new(DisplayPicture::NONE),
             screen: Cell::new(Screen::DARK),
             screen_changed: Signal::new(),
             display_found: Cell::new(false),
@@ -147,11 +150,18 @@ impl Wiring {
         self.screen_changed.wait().await
     }
 
-    /// Call `draw` with the display's settings, if there is a display.
-    pub fn with_display(&self, draw: impl FnOnce(&DisplayConfig)) {
+    /// Call `draw` with the display's settings and its picture, if there is
+    /// a display.
+    pub fn with_display(&self, draw: impl FnOnce(&DisplayConfig, &DisplayPicture)) {
         if let Some(config) = self.display.borrow().as_ref() {
-            draw(config);
+            draw(config, &self.picture.borrow());
         }
+    }
+
+    /// The display's picture changed.
+    pub(crate) fn set_picture(&self, picture: &DisplayPicture) {
+        self.picture.borrow_mut().clone_from(picture);
+        self.screen_changed.signal(());
     }
 
     pub(crate) fn set_screen(&self, screen: Screen) {

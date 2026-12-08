@@ -5,6 +5,7 @@ use embedded_storage::nor_flash::NorFlash;
 use jmk_core::Output;
 use jmk_proto::{
     DisplayConfig,
+    DisplayPicture,
     Doubles,
     Error,
     HardwareConfig,
@@ -22,6 +23,7 @@ use jmk_proto::{
     SplitSync,
     Vec,
     MAX_KEYS,
+    MAX_PICTURE,
     MAX_POINTERS,
 };
 
@@ -145,6 +147,33 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             self.display_found = false;
         }
         self.config.display = display;
+        Ok(Response::Ok)
+    }
+
+    /// [`jmk_proto::Request::SetDisplayPicture`]: begin a new picture at
+    /// `start` 0, or go on with the one being sent.
+    pub(super) fn set_display_picture(
+        &mut self,
+        width: u8,
+        height: u8,
+        start: u16,
+        bytes: &[u8],
+    ) -> Result<Response, Error> {
+        let picture = &mut self.config.display_picture;
+        let whole = DisplayPicture::len_of(width, height);
+        if width > 128 || height > 128 || whole > MAX_PICTURE {
+            return Err(Error::OutOfRange);
+        }
+        if start == 0 {
+            *picture = DisplayPicture { width, height, bits: Vec::new() };
+        } else if (picture.width, picture.height) != (width, height) || start as usize != picture.bits.len() {
+            return Err(Error::OutOfRange);
+        }
+        if picture.bits.len() + bytes.len() > whole {
+            return Err(Error::OutOfRange);
+        }
+        let _ = picture.bits.extend_from_slice(bytes);
+        self.picture_revision = self.picture_revision.wrapping_add(1);
         Ok(Response::Ok)
     }
 
