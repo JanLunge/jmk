@@ -154,7 +154,7 @@ const capStyle = (cap: Cap, index: number) => ({
   top: px(cap.y + GAP),
   width: px(cap.w - 2 * GAP),
   height: px(cap.h - 2 * GAP),
-  transform: cap.r ? `rotate(${cap.r}deg)` : undefined,
+  transform: cap.r ? `rotate(${cap.r / 10}deg)` : undefined,
   '--i': index,
   // The letters come on as a wave from the left.
   '--wave': `${Math.round((cap.x / Math.max(1, scene.value.width)) * 420)}ms`,
@@ -442,7 +442,8 @@ watch(pressed, (now, before) => {
   transform: scale(0.4);
 }
 
-.ghost-leave-active {
+/* Both classes, to win over the first ghost's own tapping: it stops as it goes. */
+.ghost.ghost-leave-active {
   transition:
     opacity 0.3s,
     transform 0.3s;
