@@ -33,6 +33,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.release_matrix_pins();
         self.release_plain_light();
         self.config.reset();
+        self.picture_revision = self.picture_revision.wrapping_add(1);
         self.restart_scanning(out);
         self.storage.erase().map_err(|_| Error::Storage)?;
         self.stored_digest = self.config.shared_digest();

@@ -46,8 +46,10 @@ use serde::{
 /// [`Response::Pointers`]. An app for 27 to 30 sends the shape before, which
 /// this firmware does not read: it must not set pointers;
 /// 32 [`jmk_core::Basic::OneShotKey`], [`jmk_core::Basic::OneShotLayer`]
-/// and an OLED display, [`Request::SetDisplay`].
-pub const PROTOCOL_VERSION: u16 = 32;
+/// and an OLED display, [`Request::SetDisplay`]; 33 how the display looks
+/// and when it dims and goes dark, [`Request::SetDisplayLook`], and a
+/// picture for it, [`Request::SetDisplayPicture`].
+pub const PROTOCOL_VERSION: u16 = 33;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -56,7 +58,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 14, 5);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 15, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -701,6 +703,101 @@ impl DisplayConfig {
     }
 }
 
+/// How the display looks and when it rests: kept apart from
+/// [`DisplayConfig`], which firmware for protocol 32 saves in its shape. Each
+/// half of a split has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayLook {
+    /// How bright lit pixels are, 0 to 255: the controller's contrast. Even
+    /// 0 still shows.
+    pub brightness: u8,
+    /// How many times the font's size the layer's name is drawn, 1 to 3. A
+    /// name too wide for it is drawn at the largest size it fits.
+    pub text_size: u8,
+    /// Dim to a quarter of the brightness after this many seconds without a
+    /// key; 0 never.
+    pub dim_after_s: u16,
+    /// Go dark after this many seconds without a key; 0 only when the board
+    /// sleeps ([`PowerConfig::sleep_after_min`]) or the computer does.
+    pub off_after_s: u16,
+    /// Drawn a quarter turn round, for a display mounted upright: the
+    /// widgets stack in a column as wide as the display is high. With
+    /// [`DisplayConfig::flip`] it is the other quarter turn.
+    pub portrait: bool,
+    /// When the picture ([`DisplayPicture`]) shows in place of the widgets:
+    /// `None` never, `Some(0)` always, otherwise after this many seconds
+    /// without a key, until the next key.
+    pub picture_after_s: Option<u16>,
+}
+
+impl Default for DisplayLook {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl DisplayLook {
+    /// As firmware for protocol 32 drew it.
+    pub const DEFAULT: Self =
+        Self { brightness: 0x8F, text_size: 2, dim_after_s: 0, off_after_s: 0, portrait: false, picture_after_s: None };
+    /// The longest wait that can be set: an hour. The board's sleep time
+    /// covers longer ones.
+    pub const MAX_AFTER_S: u16 = 3600;
+
+    /// Whether the firmware takes it.
+    pub fn fits(&self) -> bool {
+        (1..=3).contains(&self.text_size)
+            && self.dim_after_s <= Self::MAX_AFTER_S
+            && self.off_after_s <= Self::MAX_AFTER_S
+            && self.picture_after_s.is_none_or(|after| after <= Self::MAX_AFTER_S)
+    }
+}
+
+/// Bytes of a [`DisplayPicture`] in one request or answer.
+pub const PICTURE_CHUNK: usize = 256;
+/// Bytes of the largest picture: 128 by 64 pixels.
+pub const MAX_PICTURE: usize = 1024;
+
+/// A picture of one bit per pixel the display can show in place of its
+/// widgets ([`DisplayLook::picture_after_s`]), as wide and high as the
+/// display drawn upright or not when it was made; a picture of another size
+/// is drawn centred. Row after row from the top, each row
+/// `width.div_ceil(8)` bytes, the leftmost pixel in the top bit. Each half
+/// of a split has its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayPicture {
+    pub width: u8,
+    pub height: u8,
+    pub bits: Vec<u8, MAX_PICTURE>,
+}
+
+impl DisplayPicture {
+    pub const NONE: Self = Self { width: 0, height: 0, bits: Vec::new() };
+
+    /// Bytes of a whole picture of this size.
+    pub const fn len_of(width: u8, height: u8) -> usize {
+        (width as usize).div_ceil(8) * height as usize
+    }
+
+    /// Whether it is complete and the firmware takes it.
+    pub fn fits(&self) -> bool {
+        self.width <= 128 && self.height <= 128 && self.bits.len() == Self::len_of(self.width, self.height)
+    }
+
+    /// Whether there is anything to show.
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// Whether the pixel at `x`, `y` is lit.
+    pub fn get(&self, x: usize, y: usize) -> bool {
+        let row = (self.width as usize).div_ceil(8);
+        x < self.width as usize
+            && y < self.height as usize
+            && self.bits.get(y * row + x / 8).is_some_and(|byte| byte >> (7 - x % 8) & 1 != 0)
+    }
+}
+
 /// [`Response::Display`]: the display as configured, if there is one, and
 /// whether it answers on its pins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1317,6 +1414,27 @@ pub enum Request {
     /// with a trackpad on the same two pins. Firmware before protocol 32
     /// does not know this request.
     SetDisplay(Option<DisplayConfig>),
+    /// How the display looks and when it rests, answered with
+    /// [`Response::DisplayLook`]. Protocol 33.
+    GetDisplayLook,
+    /// Set how the display looks and when it rests; takes effect at once,
+    /// with or without a display set up. Protocol 33.
+    SetDisplayLook(DisplayLook),
+    /// The picture's size and its bytes from `start` on, at most
+    /// [`PICTURE_CHUNK`]; answered with [`Response::DisplayPicture`].
+    /// Protocol 33.
+    GetDisplayPicture {
+        start: u16,
+    },
+    /// Set the picture a part at a time: `start` 0 begins a new one of this
+    /// size (0 by 0 for none), and each part goes on where the last ended.
+    /// Refused out of order, or past the size. Kept by Save. Protocol 33.
+    SetDisplayPicture {
+        width: u8,
+        height: u8,
+        start: u16,
+        bytes: Vec<u8, PICTURE_CHUNK>,
+    },
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1386,6 +1504,13 @@ pub enum Response {
     Pointers(Vec<PointerStatus, MAX_POINTERS>),
     Wireless(WirelessStatus),
     Display(DisplayStatus),
+    DisplayLook(DisplayLook),
+    DisplayPicture {
+        width: u8,
+        height: u8,
+        start: u16,
+        bytes: Vec<u8, PICTURE_CHUNK>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

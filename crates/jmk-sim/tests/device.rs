@@ -17,6 +17,7 @@ use jmk_proto::{
     DiodeDirection,
     DisplayConfig,
     DisplayController,
+    DisplayLook,
     DisplayStatus,
     Effect,
     EncoderConfig,
@@ -48,6 +49,7 @@ use jmk_proto::{
     SplitConfig,
     SplitStatus,
     SplitSync,
+    PICTURE_CHUNK,
 };
 use jmk_sim::{
     HostEvent,
@@ -2804,7 +2806,12 @@ fn the_display_follows_the_layer_the_modifiers_and_caps_lock() {
     // Drawn as the firmware draws it: the layer's name first.
     let (config, _, frame) = rig.kb.display().unwrap();
     let mut alone = jmk_device::display::Frame::new();
-    jmk_device::display::draw(&DisplayConfig { widgets: DisplayConfig::LAYER, ..config.clone() }, &screen, &mut alone);
+    jmk_device::display::draw(
+        &DisplayConfig { widgets: DisplayConfig::LAYER, ..config.clone() },
+        &screen,
+        &Default::default(),
+        &mut alone,
+    );
     assert!((0..128).all(|x| (0..20).all(|y| frame.get(x, y) == alone.get(x, y))), "the name Nav at the top");
 }
 
@@ -2841,6 +2848,44 @@ fn the_display_goes_dark_after_the_boards_sleep_time() {
     assert!(screen_of(&rig).on);
 }
 
+fn look_of(rig: &mut Rig) -> DisplayLook {
+    match rig.kb.request(Request::GetDisplayLook) {
+        Response::DisplayLook(look) => look,
+        other => panic!("expected the display's look, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_display_dims_and_goes_dark_after_its_own_times() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetDisplay(Some(oled())));
+    assert_eq!(look_of(&mut rig), DisplayLook::DEFAULT);
+    let look = DisplayLook { brightness: 200, text_size: 1, dim_after_s: 10, off_after_s: 30, ..DisplayLook::DEFAULT };
+    rig.ok(Request::SetDisplayLook(look));
+    rig.run(9_000);
+    let screen = screen_of(&rig);
+    assert!(screen.on);
+    assert_eq!((screen.brightness, screen.text_size), (200, 1));
+    rig.run(2_000);
+    assert!(screen_of(&rig).on);
+    assert_eq!(screen_of(&rig).brightness, 50);
+    rig.run(20_000);
+    assert!(!screen_of(&rig).on);
+    // A key wakes it at full brightness.
+    rig.kb.set_key(0, true);
+    rig.run(10);
+    assert_eq!((screen_of(&rig).on, screen_of(&rig).brightness), (true, 200));
+
+    // Kept by Save, on each half for itself.
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(look_of(&mut rig), look);
+    rig.refused(Request::SetDisplayLook(DisplayLook { text_size: 0, ..look }), Error::OutOfRange);
+    rig.refused(Request::SetDisplayLook(DisplayLook { off_after_s: 3601, ..look }), Error::OutOfRange);
+    assert_eq!(look_of(&mut rig), look);
+}
+
 #[test]
 fn each_halfs_display_says_which_half_it_is_and_whether_the_other_is_there() {
     let (mut left, mut right) = split_pair();
@@ -2855,4 +2900,66 @@ fn each_halfs_display_says_which_half_it_is_and_whether_the_other_is_there() {
     run_both(&mut left, &mut right, 2_000);
     assert!(!half(&left).connected);
     assert!(!half(&right).connected);
+}
+
+fn send_picture(rig: &mut Rig, width: u8, height: u8, bits: &[u8]) {
+    let mut start = 0;
+    for part in bits.chunks(PICTURE_CHUNK) {
+        rig.ok(Request::SetDisplayPicture { width, height, start, bytes: part.iter().copied().collect() });
+        start += part.len() as u16;
+    }
+}
+
+fn picture_of(rig: &mut Rig) -> (u8, u8, std::vec::Vec<u8>) {
+    let mut bits = std::vec::Vec::new();
+    loop {
+        match rig.kb.request(Request::GetDisplayPicture { start: bits.len() as u16 }) {
+            Response::DisplayPicture { width, height, bytes, .. } => {
+                if bytes.is_empty() {
+                    return (width, height, bits);
+                }
+                bits.extend_from_slice(&bytes);
+            }
+            other => panic!("expected the picture, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_picture_is_sent_in_parts_kept_and_shown_when_idle() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(Request::SetDisplay(Some(oled())));
+    // A whole 128 by 64 picture: four parts. The left column lit.
+    let bits: std::vec::Vec<u8> = (0..1024).map(|at| if at % 16 == 0 { 0x80 } else { 0 }).collect();
+    send_picture(&mut rig, 128, 64, &bits);
+    assert_eq!(picture_of(&mut rig), (128, 64, bits.clone()));
+    // Out of order, of another size, or past the end, a part is refused.
+    rig.refused(
+        Request::SetDisplayPicture { width: 128, height: 64, start: 10, bytes: [0].into_iter().collect() },
+        Error::OutOfRange,
+    );
+    rig.refused(
+        Request::SetDisplayPicture { width: 128, height: 128, start: 0, bytes: Default::default() },
+        Error::OutOfRange,
+    );
+
+    rig.ok(Request::SetDisplayLook(DisplayLook { picture_after_s: Some(20), ..DisplayLook::DEFAULT }));
+    rig.run(19_000);
+    assert!(!screen_of(&rig).picture);
+    rig.run(2_000);
+    assert!(screen_of(&rig).picture);
+    let (_, _, frame) = rig.kb.display().unwrap();
+    // The left column lit; turning the display round is the chip's part.
+    assert!((0..64).all(|y| frame.get(0, y)) && !frame.get(127, 0));
+    rig.kb.set_key(0, true);
+    rig.run(10);
+    assert!(!screen_of(&rig).picture);
+
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(picture_of(&mut rig), (128, 64, bits));
+    // None again.
+    rig.ok(Request::SetDisplayPicture { width: 0, height: 0, start: 0, bytes: Default::default() });
+    assert_eq!(picture_of(&mut rig), (0, 0, vec![]));
 }

@@ -353,7 +353,7 @@ impl VirtualKeyboard {
         let config = self.device.display()?.clone();
         let screen = self.device.screen();
         let mut frame = Frame::new();
-        jmk_device::display::draw(&config, &screen, &mut frame);
+        jmk_device::display::draw(&config, &screen, self.device.display_picture(), &mut frame);
         Some((config, screen, frame))
     }
 

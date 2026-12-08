@@ -15,6 +15,7 @@ use core::future::Future;
 use embassy_time::{
     with_timeout,
     Duration,
+    Instant,
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
@@ -35,6 +36,13 @@ use crate::wiring::Wiring;
 const FRAME: Duration = Duration::from_millis(50);
 /// How long to wait before trying a display that did not answer again.
 const RETRY: Duration = Duration::from_secs(1);
+/// How long a display gets after power-up before it is set up. One powered
+/// through the cable between the halves can come up slower than its chip.
+const POWER_UP: Duration = Duration::from_millis(500);
+/// How often a display that is on is set up and sent its whole picture
+/// again, unasked. A display that was not ready for its setup still answers
+/// on the bus but shows nothing; nothing else would tell.
+const REFRESH: Duration = Duration::from_secs(5);
 /// Longest wait for one transfer, the bus's other users' turns included.
 const TRANSFER: Duration = Duration::from_millis(100);
 
@@ -45,6 +53,7 @@ const COMMANDS: u8 = 0x00;
 const PIXELS: u8 = 0x40;
 const DISPLAY_OFF: u8 = 0xAE;
 const DISPLAY_ON: u8 = 0xAF;
+const CONTRAST: u8 = 0x81;
 
 /// The commands that set the display up, dark; [`DISPLAY_ON`] follows once
 /// it holds a picture.
@@ -68,7 +77,7 @@ pub fn setup(config: &DisplayConfig) -> Vec<u8, 32> {
             columns,
             scan,
             0xDA, pins,
-            0x81, 0x8F, // contrast
+            CONTRAST, 0x8F,
             0xD9, 0xF1, // precharge
             0xDB, 0x40, // deselect level
             0x2E,       // no scrolling
@@ -85,7 +94,7 @@ pub fn setup(config: &DisplayConfig) -> Vec<u8, 32> {
             columns,
             scan,
             0xDA, pins,
-            0x81, 0x80,
+            CONTRAST, 0x80,
             0xD9, 0x22,
             0xDB, 0x35,
             0xA4,
@@ -130,7 +139,7 @@ impl<B: I2c> Oled<B> {
     /// does not end: retrying on that bus would not help.
     pub async fn run(&mut self, wiring: &Wiring) -> BusStuck {
         // A display needs a moment after power-up before it listens.
-        Timer::after_millis(100).await;
+        Timer::after(POWER_UP).await;
         loop {
             let Err(problem) = self.show(wiring).await;
             wiring.set_display_found(false);
@@ -150,10 +159,20 @@ impl<B: I2c> Oled<B> {
         // What the display holds: unknown at first, so every page is sent.
         let mut shown: Option<Frame> = None;
         let mut lit = false;
+        // The contrast the setup left it at differs by chip; set it once at least.
+        let mut brightness: Option<u8> = None;
         let mut frame = Frame::new();
+        let mut set_up = Instant::now();
         loop {
             let screen = wiring.screen();
-            wiring.with_display(|config| draw(config, &screen, &mut frame));
+            if lit && set_up.elapsed() >= REFRESH {
+                // Everything but turning it off first, so that nothing flickers.
+                let again = setup[1..].iter().copied().collect::<Vec<u8, 32>>();
+                self.commands(&again).await?;
+                (shown, brightness, lit) = (None, None, false);
+                set_up = Instant::now();
+            }
+            wiring.with_display(|config, picture| draw(config, &screen, picture, &mut frame));
             for page in 0..self.pages {
                 if shown.as_ref().is_some_and(|shown| shown.0[page] == frame.0[page]) {
                     continue;
@@ -167,6 +186,10 @@ impl<B: I2c> Oled<B> {
                 }
             }
             shown = Some(frame.clone());
+            if brightness != Some(screen.brightness) {
+                brightness = Some(screen.brightness);
+                self.commands(&[CONTRAST, screen.brightness]).await?;
+            }
             // Dark while the keyboard sleeps: an OLED draws current for every
             // lit pixel, and pixels lit for long wear.
             if screen.on != lit {
@@ -174,7 +197,8 @@ impl<B: I2c> Oled<B> {
                 self.commands(&[if lit { DISPLAY_ON } else { DISPLAY_OFF }]).await?;
             }
             Timer::after(FRAME).await;
-            wiring.screen_changed().await;
+            // Woken by a change, or in time to set it up again.
+            let _ = with_timeout(REFRESH, wiring.screen_changed()).await;
         }
     }
 

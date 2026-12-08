@@ -9,11 +9,74 @@
 // keyboards draw it.
 
 import { busPins } from './pointers'
-import type { DisplayConfig, FoundSensor, I2cPins, Mcu, Pin } from './protocol'
+import type { DisplayConfig, DisplayLook, DisplayPicture, FoundSensor, I2cPins, Mcu, Pin } from './protocol'
 import { bridge } from './wasm'
 
 /** Firmware that knows the display. */
 export const DISPLAY_PROTOCOL = 32
+/** Firmware that sets the display's brightness, text size and its own times to dim and go dark. */
+export const DISPLAY_LOOK_PROTOCOL = 33
+/** As firmware for protocol 32 draws it (jmk-proto `DisplayLook::DEFAULT`). */
+export const DEFAULT_LOOK: DisplayLook = { brightness: 0x8f, text_size: 2, dim_after_s: 0, off_after_s: 0, portrait: false, picture_after_s: null }
+/** No picture. */
+export const NO_PICTURE: DisplayPicture = { width: 0, height: 0, bits: [] }
+
+/** The four ways a display can be mounted, as the upright drawing and the chip's half turn make them. */
+export const ORIENTATIONS = [
+  { degrees: 0, portrait: false, flip: false, name: 'Wide' },
+  { degrees: 90, portrait: true, flip: false, name: 'Upright' },
+  { degrees: 180, portrait: false, flip: true, name: 'Wide, upside down' },
+  { degrees: 270, portrait: true, flip: true, name: 'Upright, the other way' },
+] as const
+/** How a display is turned, in degrees, from its `flip` and the look's `portrait`. */
+export const orientationOf = (flip: boolean, portrait: boolean) => (portrait ? 90 : 0) + (flip ? 180 : 0)
+
+/** The size a picture for this display is made at: as the status is laid out, upright or wide. */
+export const pictureSize = (height: number, portrait: boolean) => (portrait ? { width: height, height: 128 } : { width: 128, height })
+
+/**
+ * A picture of `width` by `height` from the colours of an image of that
+ * size (RGBA, four bytes a pixel): light pixels are lit. Shades in between
+ * are spread to the neighbours (Floyd–Steinberg), so a photo keeps its
+ * shading. `invert` lights the dark pixels instead.
+ */
+export function pictureFromPixels(rgba: ArrayLike<number>, width: number, height: number, invert = false): DisplayPicture {
+  const light = Float32Array.from({ length: width * height }, (_, at) => {
+    const [r, g, b, a] = [rgba[at * 4], rgba[at * 4 + 1], rgba[at * 4 + 2], rgba[at * 4 + 3]]
+    // Transparent counts as the dark glass.
+    const level = ((0.299 * r + 0.587 * g + 0.114 * b) / 255) * (a / 255)
+    return invert ? 1 - level : level
+  })
+  const row = Math.ceil(width / 8)
+  const bits = new Array<number>(row * height).fill(0)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const at = y * width + x
+      const on = light[at] >= 0.5
+      if (on) bits[y * row + (x >> 3)] |= 0x80 >> (x & 7)
+      const error = light[at] - (on ? 1 : 0)
+      if (x + 1 < width) light[at + 1] += (error * 7) / 16
+      if (y + 1 < height) {
+        if (x > 0) light[at + width - 1] += (error * 3) / 16
+        light[at + width] += (error * 5) / 16
+        if (x + 1 < width) light[at + width + 1] += error / 16
+      }
+    }
+  }
+  return { width, height, bits }
+}
+
+/** Whether the pixel at `x`, `y` of a picture is lit. */
+export const pictureGet = (picture: DisplayPicture, x: number, y: number) =>
+  x < picture.width && y < picture.height && ((picture.bits[y * Math.ceil(picture.width / 8) + (x >> 3)] ?? 0) >> (7 - (x & 7))) % 2 === 1
+/** The longest wait for dimming or going dark that can be set, in seconds (`DisplayLook::MAX_AFTER_S`). */
+export const MAX_AFTER_S = 3600
+/** Waits offered for dimming and going dark, in seconds; 0 is never. */
+export const AFTER_CHOICES = [0, 10, 30, 60, 120, 300, 600, 1800, 3600]
+/** A wait in words: "30 seconds", "5 minutes". */
+export const afterLabel = (seconds: number) =>
+  seconds % 60 ? `${seconds} seconds` : seconds === 60 ? '1 minute' : `${seconds / 60} minutes`
+
 /** The addresses a display answers at: 0x3C, or 0x3D when set to it. */
 export const DISPLAY_ADDRESSES = [0x3c, 0x3d]
 /** Characters of a layer's name the display has room for (jmk-proto `MAX_DISPLAY_NAME`). */
@@ -78,6 +141,14 @@ export function layerNames(names: string[]): string[] {
 /** What the display has to show (jmk-device `Screen`). */
 export interface Screen {
   on: boolean
+  /** How bright lit pixels are now, 0 to 255. */
+  brightness: number
+  /** How many times the font's size the layer's name is drawn. */
+  text_size: number
+  /** Drawn upright (DisplayLook `portrait`). */
+  portrait: boolean
+  /** The picture shows in place of the status now. */
+  picture: boolean
   layer: number
   mods: number
   caps_lock: boolean
@@ -89,12 +160,17 @@ const pixels = (pages: number[][]): boolean[][] =>
   [...Array(pages.length * 8).keys()].map((y) => pages[y >> 3].map((column) => ((column >> (y & 7)) & 1) === 1))
 
 /** The display's pixels as the firmware draws them for `screen`. */
-export function drawDisplay(config: DisplayConfig, screen: Screen): boolean[][] {
-  return pixels(bridge<{ pages: number[][] }>({ op: 'draw_display', config, screen }).pages)
+export function drawDisplay(config: DisplayConfig, screen: Screen, picture: DisplayPicture = NO_PICTURE): boolean[][] {
+  return pixels(bridge<{ pages: number[][] }>({ op: 'draw_display', config, screen, picture }).pages)
 }
 
 /** What a virtual keyboard's display shows right now, keys held and Caps Lock included; null without a display. */
 export function virtualDisplay(id: number): boolean[][] | null {
-  const shown = bridge<{ pages: number[][] } | null>({ op: 'display', id })
-  return shown && pixels(shown.pages)
+  return virtualScreen(id)?.rows ?? null
+}
+
+/** A virtual keyboard's display as it is now: its pixels, and the state they show (brightness, on or off). */
+export function virtualScreen(id: number): { rows: boolean[][]; screen: Screen; flip: boolean } | null {
+  const shown = bridge<{ pages: number[][]; screen: Screen; flip: boolean } | null>({ op: 'display', id })
+  return shown && { rows: pixels(shown.pages), screen: shown.screen, flip: shown.flip }
 }

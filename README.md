@@ -66,8 +66,10 @@ What has actually run on hardware:
   and pixel-smooth scrolling on macOS through the desktop app
 - small OLED displays (SSD1306 and SH1106, 128 by 32 or 64) on RP2040
   boards: the keyboard finds one by itself and shows the layer (by a name
-  you give it), held modifiers, Caps Lock and which half of a split it is;
-  not yet tried on a real display
+  you give it, at the size you choose), held modifiers, Caps Lock and which
+  half of a split it is, at the brightness you set, dimming and going dark
+  after the times you set; mounted wide or upright, either way up, and with a
+  picture of your own in place of the status, always or when idle
 - virtual keyboards that run the real firmware logic, so you can try all of
   it without hardware
 

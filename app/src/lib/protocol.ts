@@ -401,6 +401,31 @@ export interface DisplayConfig {
   /** What it calls each layer, by number; up to 10 printable ASCII characters each. */
   layer_names: string[]
 }
+/** How a display looks and when it rests (protocol 33); each half has its own. */
+export interface DisplayLook {
+  /** How bright lit pixels are, 0 to 255 (the controller's contrast). */
+  brightness: number
+  /** How many times the font's size the layer's name is drawn, 1 to 3; a name too wide is drawn smaller. */
+  text_size: number
+  /** Dim to a quarter after this many seconds without a key; 0 never. */
+  dim_after_s: number
+  /** Go dark after this many seconds without a key; 0 only with the board's sleep time. */
+  off_after_s: number
+  /** Drawn a quarter turn round, for a display mounted upright; with `flip` the other quarter turn. */
+  portrait: boolean
+  /** When the picture shows in place of the status: null never, 0 always, otherwise after this many seconds without a key. */
+  picture_after_s: number | null
+}
+/**
+ * A picture of one bit per pixel for the display (protocol 33): rows from the
+ * top, each `ceil(width / 8)` bytes, the leftmost pixel in the top bit.
+ * 0 by 0 for none.
+ */
+export interface DisplayPicture {
+  width: number
+  height: number
+  bits: number[]
+}
 export interface DisplayStatus {
   config: DisplayConfig | null
   /** It answers on its pins. */
@@ -493,6 +518,13 @@ export type Request =
   | 'GetDisplay'
   /** Set up the display, or remove it with null (protocol 32). */
   | { SetDisplay: DisplayConfig | null }
+  | 'GetDisplayLook'
+  /** How the display looks and when it dims and goes dark (protocol 33). */
+  | { SetDisplayLook: DisplayLook }
+  /** The picture's size and up to 256 of its bytes from `start` on. */
+  | { GetDisplayPicture: { start: number } }
+  /** A part of the picture: `start` 0 begins a new one of this size, each part goes on where the last ended. */
+  | { SetDisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
 
 export type DeviceError =
   | 'Malformed'
@@ -538,6 +570,8 @@ export type Response =
   | { Pointers: PointerStatus[] }
   | { Wireless: WirelessStatus }
   | { Display: DisplayStatus }
+  | { DisplayLook: DisplayLook }
+  | { DisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

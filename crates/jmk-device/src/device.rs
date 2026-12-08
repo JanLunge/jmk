@@ -11,6 +11,7 @@ use jmk_proto::{
     Contact,
     DeviceMessage,
     DisplayConfig,
+    DisplayPicture,
     Error,
     Event,
     HardwareConfig,
@@ -204,6 +205,8 @@ pub struct Device<'a, P, F> {
     scroll_sent: Millis,
     /// When a key last went down or up, on this half or the other one.
     active_at: Millis,
+    /// See [`Device::picture_revision`].
+    picture_revision: u32,
 }
 
 impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
@@ -279,6 +282,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             scrolled: (0, 0),
             scroll_sent: 0,
             active_at: 0,
+            picture_revision: 0,
         }
     }
 
@@ -363,6 +367,17 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.config.display.as_ref()
     }
 
+    /// The display's picture, complete or not.
+    pub fn display_picture(&self) -> &DisplayPicture {
+        &self.config.display_picture
+    }
+
+    /// Counts up with every change to the display's picture, so that a port
+    /// can tell it changed without comparing it.
+    pub fn picture_revision(&self) -> u32 {
+        self.picture_revision
+    }
+
     /// Whether the display answers on its pins.
     pub fn set_display_found(&mut self, found: bool) {
         self.display_found = found;
@@ -370,14 +385,28 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 
     /// What the display is to show now. It goes dark while the computer
     /// sleeps and once no key has been touched for the board's sleep time
-    /// ([`PowerConfig::sleep_after_min`], unless 0).
+    /// ([`PowerConfig::sleep_after_min`]) or the display's
+    /// ([`jmk_proto::DisplayLook::off_after_s`]), and dims after
+    /// [`jmk_proto::DisplayLook::dim_after_s`]; 0 is never for each.
     pub fn screen(&self) -> Screen {
-        let sleep_ms = self.config.power.sleep_after_min as Millis * 60_000;
-        let idle = sleep_ms != 0 && self.idle_ms() >= sleep_ms;
+        let idle_ms = self.idle_ms();
+        let past = |ms: Millis| ms != 0 && idle_ms >= ms;
+        let look = &self.config.display_look;
+        let idle =
+            past(self.config.power.sleep_after_min as Millis * 60_000) || past(look.off_after_s as Millis * 1000);
+        let dim = past(look.dim_after_s as Millis * 1000);
+        let picture = &self.config.display_picture;
+        let picture = !picture.is_empty()
+            && picture.fits()
+            && look.picture_after_s.is_some_and(|after| after == 0 || past(after as Millis * 1000));
         let hardware = &self.config.hardware;
         let (layers, locks) = self.shown;
         Screen {
             on: self.host != HostState::Asleep && !idle,
+            brightness: if dim { look.brightness / 4 } else { look.brightness },
+            text_size: look.text_size,
+            portrait: look.portrait,
+            picture,
             layer: 7u8.saturating_sub(layers.leading_zeros() as u8),
             mods: if self.leading { self.engine.mods() } else { 0 },
             caps_lock: locks & 2 != 0,
@@ -743,6 +772,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             if !saved && clean && wanted == digest {
                 self.engine.reset(out);
                 self.storage.load(self.config);
+                self.picture_revision = self.picture_revision.wrapping_add(1);
                 self.digest = None;
             } else if clean && wanted == digest {
                 let mut data = [0u8; CHUNK];
@@ -838,6 +868,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         } else {
             // Damaged on the way: back to what was saved, and ask again.
             self.storage.load(self.config);
+            self.picture_revision = self.picture_revision.wrapping_add(1);
         }
         self.digest = None;
         self.take = false;

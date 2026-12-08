@@ -13,9 +13,11 @@ use jmk_proto::{
     PointingStatus,
     Request,
     Response,
+    Vec,
     HOST_SCROLL_MS,
     MAX_KEYS,
     MAX_LAYERS,
+    PICTURE_CHUNK,
     PROTOCOL_VERSION,
 };
 
@@ -81,6 +83,28 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 found: self.display_found && self.config.display.is_some(),
             })),
             Request::SetDisplay(display) => self.set_display(display),
+            Request::GetDisplayLook => Ok(Response::DisplayLook(self.config.display_look)),
+            Request::SetDisplayLook(look) => {
+                if !look.fits() {
+                    return Err(Error::OutOfRange);
+                }
+                self.config.display_look = look;
+                Ok(Response::Ok)
+            }
+            Request::GetDisplayPicture { start } => {
+                let picture = &self.config.display_picture;
+                let from = (start as usize).min(picture.bits.len());
+                let to = (from + PICTURE_CHUNK).min(picture.bits.len());
+                Ok(Response::DisplayPicture {
+                    width: picture.width,
+                    height: picture.height,
+                    start,
+                    bytes: Vec::from_slice(&picture.bits[from..to]).unwrap_or_default(),
+                })
+            }
+            Request::SetDisplayPicture { width, height, start, bytes } => {
+                self.set_display_picture(width, height, start, &bytes)
+            }
             Request::HostScroll(on) => {
                 self.host_scroll = on.then_some(self.now + HOST_SCROLL_MS);
                 Ok(Response::Ok)

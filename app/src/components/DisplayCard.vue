@@ -1,17 +1,41 @@
 <script setup lang="ts">
 // The OLED display of one board (one half of a split), as a card of the
 // Hardware tab: where it is wired, what kind it is, and which widgets it
-// shows, with a preview drawn by the firmware's own code (display.ts). The
+// shows, how it looks (brightness, the size of the layer's name, which way
+// up), when it dims and goes dark, and a picture it can show instead, with a
+// preview drawn by the firmware's own code (display.ts). The
 // keyboard finds a display by itself on its free pins (Look for a display);
 // pins can also be chosen by hand. Every change goes to the keyboard at once,
 // like the rest of the Hardware tab, and is kept by Save.
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { attempt, toast } from '../lib/app'
+import { attempt, partnerOf, toast } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
-import { clockPins, dataPins, DISPLAY_ADDRESSES, displayI2c, displayPins, drawDisplay, isBus, virtualDisplay, layerNames, MAX_DISPLAY_NAME, newDisplay, WIDGETS, type Screen } from '../lib/display'
+import {
+  AFTER_CHOICES,
+  afterLabel,
+  clockPins,
+  dataPins,
+  DISPLAY_ADDRESSES,
+  displayI2c,
+  displayPins,
+  drawDisplay,
+  isBus,
+  layerNames,
+  MAX_DISPLAY_NAME,
+  newDisplay,
+  NO_PICTURE,
+  ORIENTATIONS,
+  orientationOf,
+  pictureFromPixels,
+  pictureSize,
+  virtualScreen,
+  WIDGETS,
+  type Screen,
+} from '../lib/display'
+import OledScreen from './OledScreen.vue'
 import { isTrackpad, pointerPins } from '../lib/pointers'
-import type { DisplayConfig, Pin } from '../lib/protocol'
-import { addFoundDisplay, pinsInUse, role, setDisplay, type Session } from '../lib/session'
+import type { DisplayConfig, DisplayLook, Pin } from '../lib/protocol'
+import { addFoundDisplay, canDisplay, canStyleDisplay, pinsInUse, role, setDisplay, setDisplayLook, setDisplayPicture, setOrientation, type Session } from '../lib/session'
 import { VirtualTransport } from '../lib/transport'
 
 const props = defineProps<{ session: Session }>()
@@ -50,6 +74,7 @@ async function look() {
   const added = await attempt(() => addFoundDisplay(props.session))
   searching.value = false
   if (added === undefined) return
+  if (added) await attempt(namesFromOtherHalf)
   if (added === null) toast(`This ${part.value} cannot look for a display.`, 'error')
   else if (added) toast('Found a display.')
   else toast(`No display found on the free pins of this ${part.value}. Choose its pins by hand if it is there.`)
@@ -57,12 +82,100 @@ async function look() {
 function byHand() {
   const sda = sdaChoices.value[0]
   if (sda === undefined) return toast(`This ${part.value} has no two free pins that can carry I2C.`, 'error')
-  return attempt(() => setDisplay(props.session, newDisplay(sda, clockPins(pins.value, sda)[0])))
+  return attempt(async () => {
+    await setDisplay(props.session, newDisplay(sda, clockPins(pins.value, sda)[0]))
+    await namesFromOtherHalf()
+  })
 }
 const remove = () => attempt(() => setDisplay(props.session, null))
 
 const hasWidget = (bit: number) => !!config.value && (config.value.widgets & bit) !== 0
 const toggleWidget = (bit: number, on: boolean) => config.value && change({ widgets: on ? config.value.widgets | bit : config.value.widgets & ~bit })
+
+const styled = computed(() => canStyleDisplay(props.session))
+const appearance = computed(() => props.session.displayLook)
+const changeLook = (patch: Partial<DisplayLook>) => attempt(() => setDisplayLook(props.session, { ...appearance.value, ...patch }))
+const TEXT_SIZES = [
+  { size: 1, name: 'Small' },
+  { size: 2, name: 'Medium' },
+  { size: 3, name: 'Large' },
+]
+/** Brightness as the slider shows it while it is dragged; it goes to the keyboard when let go. */
+const brightness = ref<number | null>(null)
+const percent = (level: number) => Math.round((level / 255) * 100)
+/** Waits offered, with the one set if it is not among them. */
+const afterChoices = (now: number) => [...new Set([...AFTER_CHOICES, now])].sort((a, b) => a - b)
+const afterText = (seconds: number, never: string) => (seconds ? `after ${afterLabel(seconds)}` : never)
+
+/** Which way the display is turned, in degrees. */
+const orientation = computed(() => orientationOf(!!config.value?.flip, appearance.value.portrait))
+const turn = (degrees: number) => attempt(() => setOrientation(props.session, degrees))
+
+// --- The picture ---------------------------------------------------------------
+const picture = computed(() => props.session.displayPicture)
+const hasPicture = computed(() => picture.value.width > 0 && picture.value.height > 0)
+/** The size a picture is made at for the display as it is now. */
+const wanted = computed(() => pictureSize(config.value?.height ?? 32, appearance.value.portrait))
+/** Made for the display before it was turned or changed size: it shows in the middle, cut or with a border. */
+const misfit = computed(() => hasPicture.value && (picture.value.width !== wanted.value.width || picture.value.height !== wanted.value.height))
+/** The image last chosen, kept to make the picture again with dark and light swapped. */
+const source = ref<ImageBitmap | null>(null)
+const inverted = ref(false)
+const pictureFile = ref<HTMLInputElement | null>(null)
+/** The image fitted into the display's size, centred, on the dark glass. */
+function pixelsOf(image: ImageBitmap): Uint8ClampedArray {
+  const { width, height } = wanted.value
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')!
+  context.fillStyle = '#000'
+  context.fillRect(0, 0, width, height)
+  const scale = Math.min(width / image.width, height / image.height)
+  const [w, h] = [image.width * scale, image.height * scale]
+  context.drawImage(image, (width - w) / 2, (height - h) / 2, w, h)
+  return context.getImageData(0, 0, width, height).data
+}
+const sendPicture = (image: ImageBitmap) =>
+  attempt(async () => {
+    const { width, height } = wanted.value
+    await setDisplayPicture(props.session, pictureFromPixels(pixelsOf(image), width, height, inverted.value))
+    // A picture nobody would see is shown in place of the status straight away.
+    if (appearance.value.picture_after_s === null) await setDisplayLook(props.session, { ...appearance.value, picture_after_s: 0 })
+  })
+async function choosePicture(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  try {
+    source.value = await createImageBitmap(file)
+  } catch {
+    return toast('That file is not a picture this app can read.', 'error')
+  }
+  await sendPicture(source.value)
+  ;(event.target as HTMLInputElement).value = ''
+}
+function invertPicture(on: boolean) {
+  inverted.value = on
+  if (source.value) void sendPicture(source.value)
+}
+const removePicture = () =>
+  attempt(async () => {
+    await setDisplayPicture(props.session, NO_PICTURE)
+    source.value = null
+    await setDisplayLook(props.session, { ...appearance.value, picture_after_s: null })
+  })
+/** When the picture shows, as the select offers it: "never", "always" or seconds without a key. */
+const pictureWhen = computed(() => (appearance.value.picture_after_s === null ? 'never' : String(appearance.value.picture_after_s)))
+const setPictureWhen = (value: string) => changeLook({ picture_after_s: value === 'never' ? null : Number(value) })
+/** The picture alone, as the display would show it with nothing else. */
+const pictureRows = computed(() => {
+  if (!config.value || !hasPicture.value) return []
+  try {
+    return drawDisplay(config.value, { ...screen.value, picture: true }, picture.value)
+  } catch {
+    return []
+  }
+})
 
 const layerCount = computed(() => Math.max(1, props.session.layers.length))
 const nameOf = (layer: number) => config.value?.layer_names[layer] ?? ''
@@ -72,12 +185,29 @@ const nameOf = (layer: number) => config.value?.layer_names[layer] ?? ''
  * into its field, so a field shows its draft rather than the kept name.
  */
 const drafts = ref<Record<number, string>>({})
+/** The other half of a split, while the app reaches it and it can drive a display. */
+const otherHalf = computed(() => {
+  const other = partnerOf(props.session)
+  return other && !other.closed && canDisplay(other) ? other : undefined
+})
+/** The layer names belong to the keymap: both halves' displays get them. */
+async function nameOnBoth(names: string[]) {
+  const own = config.value
+  if (own && JSON.stringify(names) !== JSON.stringify(own.layer_names)) await setDisplay(props.session, { ...own, layer_names: names })
+  const other = otherHalf.value
+  const theirs = other?.display.config
+  if (other && theirs && JSON.stringify(names) !== JSON.stringify(theirs.layer_names)) await setDisplay(other, { ...theirs, layer_names: names })
+}
 function rename(layer: number, given: string) {
   delete drafts.value[layer]
   if (!config.value) return
   const names = [...Array(layerCount.value).keys()].map((index) => (index === layer ? given : nameOf(index)))
-  const fitted = layerNames(names)
-  if (JSON.stringify(fitted) !== JSON.stringify(config.value.layer_names)) change({ layer_names: fitted })
+  return attempt(() => nameOnBoth(layerNames(names)))
+}
+/** A display set up on one half takes the names the other half's already has. */
+async function namesFromOtherHalf() {
+  const names = otherHalf.value?.display.config?.layer_names
+  if (config.value && names?.length && !config.value.layer_names.length) await setDisplay(props.session, { ...config.value, layer_names: names })
 }
 
 /** What the keyboard shows now, as far as the app knows: the active layer, and on a split which half and whether the other is there. */
@@ -85,6 +215,10 @@ const screen = computed<Screen>(() => {
   const split = role(props.session)
   return {
     on: true,
+    brightness: appearance.value.brightness,
+    text_size: appearance.value.text_size,
+    portrait: appearance.value.portrait,
+    picture: appearance.value.picture_after_s === 0,
     layer: 31 - Math.clz32(props.session.activeLayers || 1),
     mods: 0,
     caps_lock: false,
@@ -92,12 +226,12 @@ const screen = computed<Screen>(() => {
   }
 })
 /** A virtual keyboard's display as it is now, read ten times a second: held modifiers and Caps Lock show too. */
-const live = ref<boolean[][] | null>(null)
+const live = ref<ReturnType<typeof virtualScreen>>(null)
 const transport = props.session.transport
 if (transport instanceof VirtualTransport) {
   const timer = setInterval(() => {
     try {
-      const shown = virtualDisplay(transport.id)
+      const shown = virtualScreen(transport.id)
       if (JSON.stringify(shown) !== JSON.stringify(live.value)) live.value = shown
     } catch {
       live.value = null
@@ -105,30 +239,18 @@ if (transport instanceof VirtualTransport) {
   }, 100)
   onBeforeUnmount(() => clearInterval(timer))
 }
+const shownLive = computed(() => (live.value && live.value.rows.length === config.value?.height ? live.value : null))
 const rows = computed(() => {
   if (!config.value) return []
-  if (live.value && live.value.length === config.value.height) return live.value
+  if (shownLive.value) return shownLive.value.rows
   try {
-    return drawDisplay(config.value, screen.value)
+    return drawDisplay(config.value, screen.value, picture.value)
   } catch {
     return []
   }
 })
-/** The lit pixels as one path of 1-by-1 squares, a run of lit pixels in a row being one rectangle. */
-const lit = computed(() =>
-  rows.value
-    .flatMap((row, y) => {
-      const runs: string[] = []
-      for (let x = 0; x < row.length; x++) {
-        if (!row[x]) continue
-        const start = x
-        while (row[x + 1]) x++
-        runs.push(`M${start} ${y}h${x - start + 1}v1h-${x - start + 1}z`)
-      }
-      return runs
-    })
-    .join(''),
-)
+const shownPortrait = computed(() => shownLive.value?.screen.portrait ?? appearance.value.portrait)
+const shownBrightness = computed(() => brightness.value ?? shownLive.value?.screen.brightness ?? appearance.value.brightness)
 </script>
 
 <template>
@@ -157,10 +279,12 @@ const lit = computed(() =>
       </p>
 
       <figure class="screen" data-test="display-preview">
-        <svg :viewBox="`0 0 128 ${config.height}`" shape-rendering="crispEdges" role="img" :aria-label="`Preview of the ${config.height === 64 ? '128 by 64' : '128 by 32'} display`">
-          <rect width="128" :height="config.height" class="glass" />
-          <path :d="lit" class="pixel" />
-        </svg>
+        <OledScreen
+          :rows="rows"
+          :portrait="shownPortrait"
+          :brightness="shownBrightness"
+          :aria-label="`Preview of the ${config.height === 64 ? '128 by 64' : '128 by 32'} display`"
+        />
         <figcaption v-if="live" class="muted small">This virtual keyboard's display as it is now, drawn by the firmware's own code.</figcaption>
         <figcaption v-else class="muted small">Preview of the active layer, drawn by the firmware's own code. Modifiers and Caps Lock show on the keyboard while held or on.</figcaption>
       </figure>
@@ -171,6 +295,85 @@ const lit = computed(() =>
           <input type="checkbox" :checked="hasWidget(widget.bit)" :data-test="'display-widget-' + widget.bit" @change="toggleWidget(widget.bit, ($event.target as HTMLInputElement).checked)" />
           {{ widget.name }} <span class="muted small">{{ widget.hint }}</span>
         </label>
+      </fieldset>
+
+      <fieldset v-if="styled" class="look" data-test="display-look-settings">
+        <legend>Look and rest</legend>
+        <div class="grid">
+          <label class="field">
+            Orientation
+            <select class="input" :value="orientation" data-test="display-orientation" @change="turn(Number(($event.target as HTMLSelectElement).value))">
+              <option v-for="choice in ORIENTATIONS" :key="choice.degrees" :value="choice.degrees">{{ choice.degrees }}° · {{ choice.name }}</option>
+            </select>
+          </label>
+          <label v-if="hasWidget(1)" class="field">
+            Layer name size
+            <select class="input" :value="appearance.text_size" data-test="display-text-size" @change="changeLook({ text_size: Number(($event.target as HTMLSelectElement).value) })">
+              <option v-for="choice in TEXT_SIZES" :key="choice.size" :value="choice.size">{{ choice.name }}</option>
+            </select>
+          </label>
+          <label class="field">
+            Brightness {{ percent(brightness ?? appearance.brightness) }}%
+            <input
+              type="range"
+              min="0"
+              max="255"
+              :value="brightness ?? appearance.brightness"
+              data-test="display-brightness"
+              @input="brightness = Number(($event.target as HTMLInputElement).value)"
+              @change="changeLook({ brightness: Number(($event.target as HTMLInputElement).value) }).finally(() => (brightness = null))"
+            />
+          </label>
+          <label class="field">
+            Dim
+            <select class="input" :value="appearance.dim_after_s" data-test="display-dim-after" @change="changeLook({ dim_after_s: Number(($event.target as HTMLSelectElement).value) })">
+              <option v-for="seconds in afterChoices(appearance.dim_after_s)" :key="seconds" :value="seconds">{{ afterText(seconds, 'never') }}</option>
+            </select>
+          </label>
+          <label class="field">
+            Turn off
+            <select class="input" :value="appearance.off_after_s" data-test="display-off-after" @change="changeLook({ off_after_s: Number(($event.target as HTMLSelectElement).value) })">
+              <option v-for="seconds in afterChoices(appearance.off_after_s)" :key="seconds" :value="seconds">{{ afterText(seconds, 'with the board') }}</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted small">
+          Times count from the last key; any key brings the display back at full brightness. A layer name too long for
+          the size chosen is drawn smaller. Even at 0% the display still shows a little.
+        </p>
+      </fieldset>
+      <p v-else class="muted small" data-test="display-look-update">Update the keyboard's firmware to set the display's brightness, text size, orientation, a picture and its own times to dim and turn off.</p>
+
+      <fieldset v-if="styled" class="look" data-test="display-picture">
+        <legend>Picture</legend>
+        <div class="row wrap picture">
+          <OledScreen v-if="hasPicture" class="thumb" :rows="pictureRows" :portrait="appearance.portrait" data-test="display-picture-preview" />
+          <div class="col">
+            <div class="row wrap">
+              <button class="btn" data-test="display-picture-choose" @click="pictureFile?.click()">{{ hasPicture ? 'Choose another picture' : 'Choose a picture' }}</button>
+              <button v-if="hasPicture" class="btn" data-test="display-picture-remove" @click="removePicture">Remove it</button>
+              <input ref="pictureFile" type="file" accept="image/*" hidden data-test="display-picture-file" @change="choosePicture" />
+            </div>
+            <label v-if="source" class="row check">
+              <input type="checkbox" :checked="inverted" data-test="display-picture-invert" @change="invertPicture(($event.target as HTMLInputElement).checked)" />
+              Light the dark parts instead
+            </label>
+            <label v-if="hasPicture" class="field">
+              Shows
+              <select class="input" :value="pictureWhen" data-test="display-picture-when" @change="setPictureWhen(($event.target as HTMLSelectElement).value)">
+                <option value="never">never</option>
+                <option value="0">always, in place of the status</option>
+                <option v-for="seconds in afterChoices(appearance.picture_after_s ?? 0).filter((s) => s > 0)" :key="seconds" :value="String(seconds)">after {{ afterLabel(seconds) }} without a key</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <p v-if="misfit" class="note small" data-test="display-picture-misfit">
+          This picture was made for {{ picture.width }} × {{ picture.height }}; the display is now {{ wanted.width }} × {{ wanted.height }}. It shows in the middle. Choose it again to fit.
+        </p>
+        <p class="muted small">
+          Any picture works: it is fitted to {{ wanted.width }} × {{ wanted.height }} pixels, light parts lit, with shades as dots. A key brings the status back.
+        </p>
       </fieldset>
 
       <details v-if="hasWidget(1)" class="names">
@@ -189,7 +392,10 @@ const lit = computed(() =>
             />
           </label>
         </div>
-        <p class="muted small">Up to {{ MAX_DISPLAY_NAME }} letters, digits or signs each. A layer without a name shows its number.</p>
+        <p class="muted small">
+          Up to {{ MAX_DISPLAY_NAME }} letters, digits or signs each. A layer without a name shows its number.
+          <template v-if="otherHalf?.display.config">The other half's display gets the same names.</template>
+        </p>
       </details>
 
       <details class="kind">
@@ -228,7 +434,7 @@ const lit = computed(() =>
             </select>
           </label>
         </div>
-        <label class="row check">
+        <label v-if="!styled" class="row check">
           <input type="checkbox" :checked="config.flip" data-test="display-flip" @change="change({ flip: ($event.target as HTMLInputElement).checked })" />
           Turned round (upside down)
         </label>
@@ -238,7 +444,7 @@ const lit = computed(() =>
         </p>
       </details>
 
-      <p class="muted small">The display goes dark while the computer sleeps and after the board's sleep time without a key.</p>
+      <p class="muted small">The display also goes dark while the computer sleeps and after the board's sleep time without a key.</p>
       <div class="row">
         <button class="btn" data-test="display-remove" @click="remove">Remove the display</button>
       </div>
@@ -258,19 +464,28 @@ const lit = computed(() =>
   gap: 6px;
 }
 
-.screen svg {
+.screen .oled {
   width: min(100%, 384px);
-  border-radius: 4px;
-  border: 6px solid #111;
-  background: #000;
 }
 
-.glass {
-  fill: #000;
+.screen .oled.portrait {
+  width: auto;
+  height: min(384px, 60vh);
+  align-self: flex-start;
 }
 
-.pixel {
-  fill: #9fe6ff;
+.picture {
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.picture .thumb {
+  width: 192px;
+}
+
+.picture .thumb.portrait {
+  width: auto;
+  height: 192px;
 }
 
 .widgets {
@@ -291,6 +506,22 @@ const lit = computed(() =>
   margin-left: 4px;
 }
 
+.look {
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+.look legend {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.look input[type='range'] {
+  width: 100%;
+}
+
+.look .grid,
 .names .grid,
 .kind .grid {
   display: grid;

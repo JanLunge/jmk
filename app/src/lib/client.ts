@@ -8,6 +8,8 @@ import type {
   DeviceEvent,
   DeviceMessage,
   DisplayConfig,
+  DisplayLook,
+  DisplayPicture,
   DisplayStatus,
   FoundSensor,
   Wireless,
@@ -41,6 +43,8 @@ type ResponseKey = Response extends infer R ? (R extends object ? keyof R : neve
 type ResponseOf<K extends ResponseKey> = Extract<Response, Record<K, unknown>>[K]
 
 const REPLY_TIMEOUT_MS = 3000
+/** Bytes of the display's picture in one request (jmk-proto `PICTURE_CHUNK`). */
+const PICTURE_CHUNK = 256
 /** See `KeyboardClient.silence`. */
 const SILENT_MEANS_GONE = 2
 /** Protocol version from which a board can mix wiring styles and scan a duplex matrix. */
@@ -361,6 +365,28 @@ export class KeyboardClient {
   display = (): Promise<DisplayStatus> => this.expect('GetDisplay', 'Display')
   /** Set up this board's display, or remove it with null; takes effect at once, kept by `save`. */
   setDisplay = (display: DisplayConfig | null) => this.ok({ SetDisplay: display })
+  /** How the display looks and when it rests (protocol 33). */
+  displayLook = (): Promise<DisplayLook> => this.expect('GetDisplayLook', 'DisplayLook')
+  setDisplayLook = (look: DisplayLook) => this.ok({ SetDisplayLook: look })
+  /** The display's picture, read a part at a time. */
+  async displayPicture(): Promise<DisplayPicture> {
+    const bits: number[] = []
+    for (;;) {
+      const part = await this.expect({ GetDisplayPicture: { start: bits.length } }, 'DisplayPicture')
+      bits.push(...part.bytes)
+      if (part.bytes.length < PICTURE_CHUNK) return { width: part.width, height: part.height, bits }
+    }
+  }
+  /** Send the display's picture a part at a time; 0 by 0 for none. */
+  async setDisplayPicture(picture: DisplayPicture): Promise<void> {
+    const { width, height, bits } = picture
+    let start = 0
+    do {
+      const bytes = bits.slice(start, start + PICTURE_CHUNK)
+      await this.ok({ SetDisplayPicture: { width, height, start, bytes } })
+      start += bytes.length
+    } while (start < bits.length)
+  }
 
   async actions(layer: number, count: number): Promise<Action[]> {
     const actions: Action[] = []

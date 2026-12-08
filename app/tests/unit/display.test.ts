@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
-import { clockPins, dataPins, drawDisplay, drivesDisplay, foundDisplay, isBus, layerNames, newDisplay, type Screen } from '../../src/lib/display'
+import { clockPins, DEFAULT_LOOK, NO_PICTURE, ORIENTATIONS, orientationOf, pictureFromPixels, pictureGet, pictureSize, dataPins, drawDisplay, drivesDisplay, foundDisplay, isBus, layerNames, newDisplay, type Screen } from '../../src/lib/display'
 import type { FoundSensor } from '../../src/lib/protocol'
-import { addFoundDisplay, canDisplay, openSession, pinsInUse, setDisplay, type Session } from '../../src/lib/session'
+import { addFoundDisplay, canDisplay, canStyleDisplay, openSession, pinsInUse, setDisplay, setDisplayLook, setDisplayPicture, setOrientation, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 
@@ -70,7 +70,7 @@ describe('layer names', () => {
 })
 
 describe('the preview', () => {
-  const screen: Screen = { on: true, layer: 2, mods: 0, caps_lock: true, half: null }
+  const screen: Screen = { on: true, brightness: 0x8f, text_size: 2, portrait: false, picture: false, layer: 2, mods: 0, caps_lock: true, half: null }
 
   it('is drawn by the firmware’s code, as tall as the display', () => {
     const short = drawDisplay(newDisplay(2, 3), screen)
@@ -91,6 +91,16 @@ describe('the preview', () => {
     // Without the layer widget, Caps Lock moves to the top.
     const caps = drawDisplay({ ...newDisplay(2, 3), widgets: 4 }, screen)
     expect(caps[0].slice(0, 25).every(Boolean)).toBe(true)
+  })
+
+  it('draws the layer’s name at the size asked for, smaller when it does not fit', () => {
+    const config = { ...newDisplay(2, 3), widgets: 1, layer_names: ['Base', '', '', 'Navigation'] }
+    const tallest = (rows: boolean[][]) => rows.reduce((last, row, y) => (row.some(Boolean) ? y + 1 : last), 0)
+    const at = (text_size: number, layer = 0) => drawDisplay(config, { ...screen, layer, text_size })
+    // Seven rows of the font, times the size.
+    expect([1, 2, 3].map((size) => tallest(at(size)))).toEqual([7, 14, 21])
+    // Ten letters do not fit three times as large: twice.
+    expect(tallest(at(3, 3))).toBe(14)
   })
 })
 
@@ -114,5 +124,74 @@ describe('a display on a keyboard', () => {
     finds(session, [{ address: 0x3c, sda: 14, scl: 15 }])
     expect(await during(addFoundDisplay(session))).toBe(true)
     expect(session.display.config).toEqual(newDisplay(14, 15))
+  })
+
+  it('takes a look of its own and keeps it', async () => {
+    const session = await macropad()
+    expect(canStyleDisplay(session)).toBe(true)
+    expect(session.displayLook).toEqual(DEFAULT_LOOK)
+    const look = { ...DEFAULT_LOOK, brightness: 40, text_size: 3, dim_after_s: 30, off_after_s: 300 }
+    await during(setDisplayLook(session, look))
+    expect(session.displayLook).toEqual(look)
+    expect(await during(session.client.displayLook())).toEqual(look)
+    await expect(during(setDisplayLook(session, { ...look, text_size: 4 }))).rejects.toThrow()
+    expect(session.displayLook).toEqual(look)
+  })
+
+  it('takes a picture in parts and keeps it', async () => {
+    const session = await macropad()
+    await during(setDisplay(session, newDisplay(14, 15)))
+    expect(session.displayPicture).toEqual(NO_PICTURE)
+    // A whole 128 by 64 picture is four parts.
+    const picture = { width: 128, height: 64, bits: Array.from({ length: 1024 }, (_, at) => at % 251) }
+    await during(setDisplayPicture(session, picture))
+    expect(await during(session.client.displayPicture())).toEqual(picture)
+    await during(setDisplayPicture(session, NO_PICTURE))
+    expect(await during(session.client.displayPicture())).toEqual(NO_PICTURE)
+  })
+
+  it('turns all four ways with the chip’s half turn and the upright drawing', async () => {
+    const session = await macropad()
+    await during(setDisplay(session, newDisplay(14, 15)))
+    for (const { degrees, portrait, flip } of ORIENTATIONS) {
+      await during(setOrientation(session, degrees))
+      expect([session.display.config?.flip, session.displayLook.portrait]).toEqual([flip, portrait])
+      expect(orientationOf(flip, portrait)).toBe(degrees)
+    }
+    expect(await during(session.client.displayLook())).toEqual(session.displayLook)
+  })
+})
+
+describe('a picture', () => {
+  const solid = (width: number, height: number, level: number) =>
+    Array.from({ length: width * height * 4 }, (_, at) => (at % 4 === 3 ? 255 : level))
+
+  it('lights the light pixels, or the dark ones inverted', () => {
+    expect(pictureFromPixels(solid(16, 2, 255), 16, 2).bits).toEqual([0xff, 0xff, 0xff, 0xff])
+    expect(pictureFromPixels(solid(16, 2, 0), 16, 2).bits).toEqual([0, 0, 0, 0])
+    expect(pictureFromPixels(solid(16, 2, 0), 16, 2, true).bits).toEqual([0xff, 0xff, 0xff, 0xff])
+    // A row of 10 pixels takes two bytes, the last six bits unused.
+    expect(pictureFromPixels(solid(10, 1, 255), 10, 1).bits).toEqual([0xff, 0xc0])
+  })
+
+  it('keeps mid grey as dots, about half of them lit', () => {
+    const grey = pictureFromPixels(solid(32, 32, 128), 32, 32)
+    let lit = 0
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) lit += Number(pictureGet(grey, x, y))
+    expect(lit).toBeGreaterThan(400)
+    expect(lit).toBeLessThan(624)
+  })
+
+  it('is fitted to the display upright or wide', () => {
+    expect(pictureSize(32, false)).toEqual({ width: 128, height: 32 })
+    expect(pictureSize(64, true)).toEqual({ width: 64, height: 128 })
+  })
+
+  it('shows in place of the status, drawn by the firmware', () => {
+    const config = { ...newDisplay(2, 3), widgets: 4 }
+    const screen: Screen = { on: true, brightness: 0x8f, text_size: 2, portrait: false, picture: true, layer: 0, mods: 0, caps_lock: true, half: null }
+    // One pixel lit in the middle of a two by two picture.
+    const rows = drawDisplay(config, screen, { width: 2, height: 2, bits: [0x80, 0] })
+    expect(rows.flatMap((row, y) => row.flatMap((on, x) => (on ? [[x, y]] : [])))).toEqual([[63, 15]])
   })
 })

@@ -1,6 +1,6 @@
 // A split keyboard in use: either half types, and the halves are kept in step by cable or by Bluetooth.
 import { expect, test, type Page } from '@playwright/test'
-import { assign, giveLetters, openDemo, openShape, pickDemo, plugInNew, probingSettled, runSplitWizard, saved, skipArranging, splitStatus, tap, typed, virtualKeys } from './helpers'
+import { assign, giveLetters, openDemo, openShape, pickDemo, plugInNew, probingSettled, runSplitWizard, saved, showBench, skipArranging, splitStatus, tap, typed, virtualKeys } from './helpers'
 
 const toast = (page: Page, text: string) => page.locator('.toast', { hasText: text })
 
@@ -174,3 +174,43 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   await page.click('[data-test=bt-ToggleOutput]')
   await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('USB⇄BT')
 })
+
+test('split keyboard: both halves show their display, also the one powered through the cable, with the same layer names', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 1600 })
+  await openDemo(page, 'split')
+  await runSplitWizard(page)
+  await page.click('[data-test=nav-hardware]')
+  const card = page.locator('[data-test=display]')
+  await page.click('[data-test=hardware-half-left]')
+  await card.locator('[data-test=display-by-hand]').click()
+  await expect(card.locator('[data-test=display-found]')).toContainText('Display answers.')
+  await card.locator('summary', { hasText: 'Layer names' }).click()
+  await card.locator('[data-test=display-name-0]').fill('Base')
+  await card.locator('[data-test=display-name-0]').press('Tab')
+  // Set up on the right half, its display takes the names the left one has.
+  await page.click('[data-test=hardware-half-right]')
+  await card.locator('[data-test=display-by-hand]').click()
+  await expect(card.locator('[data-test=display-found]')).toContainText('Display answers.')
+  await card.locator('summary', { hasText: 'Layer names' }).click()
+  await expect(card.locator('[data-test=display-name-0]')).toHaveValue('Base')
+  // Renamed there, the left half's display has the new name too.
+  await card.locator('[data-test=display-name-0]').fill('Home')
+  await card.locator('[data-test=display-name-0]').press('Tab')
+  await page.click('[data-test=hardware-half-left]')
+  await expect(card.locator('[data-test=display-name-0]')).toHaveValue('Home')
+  await saved(page)
+
+  // Both boards' displays are on the bench, lit and alike in their top line.
+  await showBench(page)
+  const bench = (index: number) => page.locator(`[data-test=bench-display-${index}]`)
+  const topLine = (index: number) => bench(index).locator('path').getAttribute('d')
+  await expect(bench(0)).toHaveAttribute('data-on', 'true')
+  await expect(bench(1)).toHaveAttribute('data-on', 'true')
+  // With its USB cable out, the right half runs on the cable's power and its display stays on.
+  await page.locator('[data-test=usb-1]').first().click()
+  await expect(page.locator('[data-test=state-1]')).toContainText('follows the other half', { timeout: 8000 })
+  await expect(bench(1)).toHaveAttribute('data-on', 'true')
+  expect(await topLine(1)).toBeTruthy()
+  if (process.env.SHOTS) await page.locator('[data-test=virtual-board]').screenshot({ path: `${process.env.SHOTS}/split-displays.png` })
+})
+

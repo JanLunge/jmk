@@ -102,6 +102,8 @@ pub async fn run<P: Pins, F: NorFlash>(
     let parts = |device: &Device<'_, P, F>| Parts { pointers: pointers(device), display: device.display().cloned() };
     wiring.set_parts(parts(device));
     wiring.set_display(device.display().cloned());
+    wiring.set_picture(device.display_picture());
+    let mut picture_revision = device.picture_revision();
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
     // The pointers and the display as the drivers were last set up with them.
     let mut running = parts(device);
@@ -205,6 +207,10 @@ pub async fn run<P: Pins, F: NorFlash>(
         let current = parts(device);
         if current.display != running.display {
             wiring.set_display(current.display.clone());
+        }
+        if device.picture_revision() != picture_revision {
+            picture_revision = device.picture_revision();
+            wiring.set_picture(device.display_picture());
         }
         if drivers_need_restart(&running.pointers, &current.pointers)
             || display_moved(running.display.as_ref(), current.display.as_ref())
