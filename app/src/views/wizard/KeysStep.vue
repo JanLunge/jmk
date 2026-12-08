@@ -2,7 +2,9 @@
 // Pressing every key once, on one board or on both halves: what is said above
 // the keys (`head`) and below them (`tail`). The keys themselves are on the
 // stage between the two (KeyStage.vue).
+import { computed } from 'vue'
 import BoardThumb from '../../components/BoardThumb.vue'
+import KeyboardView from '../../components/KeyboardView.vue'
 import SplitPicture from '../../components/SplitPicture.vue'
 import { pinLabel } from '../../lib/boards'
 import { desktop } from '../../lib/desktop'
@@ -10,7 +12,13 @@ import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins } = useWizard()
+const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuess, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob } = useWizard()
+
+/** The keys of the guessed keyboard not pressed yet, drawn faint. */
+const unpressed = computed(() => {
+  const picture = knownGuess.value?.picture
+  return picture ? [...picture.layout.keys()].filter((pos) => !picture.lit.includes(pos)) : []
+})
 </script>
 
 <template>
@@ -29,6 +37,28 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
       </strong>
       <span v-if="!keyTotal" class="waiting">Waiting for the first key…</span>
     </div>
+
+    <Transition name="rise">
+      <div v-if="mayHaveKnobs" class="note col" data-test="known-knobs">
+        <span>
+          A {{ confirmedKnown!.keyboard.name }} can have rotary knobs. Turn each one yours has, or carry on if it has none.
+        </span>
+        <div v-if="!findingKnob" class="row centre-row">
+          <button class="btn small primary" data-test="known-find-knob" @click="findKnob">Find a knob</button>
+        </div>
+      </div>
+      <div v-else-if="knownGuess && !confirmedKnown" class="col known-guess" data-test="known-guess">
+        <span class="muted small">
+          Looks like a <strong data-test="known-guess-name">{{ knownGuess.name }}</strong>
+          <template v-if="knownGuess.alike.length"> or a {{ knownGuess.alike.join(' or a ') }}</template>
+        </span>
+        <KeyboardView v-if="knownGuess.picture" :layout="knownGuess.picture.layout" :dim="unpressed" :max-unit="16" data-test="known-guess-picture" />
+        <button v-if="knownGuess.match.settled" class="btn small primary" data-test="known-guess-yes" @click="confirmKnown">
+          It is a {{ knownGuess.name }}: skip the other keys
+        </button>
+        <span v-else class="muted small" data-test="known-guess-unsettled">A few more keys tell which controller is in it.</span>
+      </div>
+    </Transition>
 
     <Transition name="rise">
       <div v-if="picture && !isSplit" class="col arrival" data-test="arrival">
@@ -168,6 +198,14 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
   align-self: stretch;
   /* The picture is narrower than the page. */
   align-items: center;
+}
+
+/* The keyboard it looks like so far, small: the keys pressed stand out from the rest. */
+.known-guess {
+  gap: 6px;
+  align-self: stretch;
+  align-items: center;
+  margin-top: 8px;
 }
 
 .tally {

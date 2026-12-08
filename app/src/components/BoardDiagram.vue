@@ -20,7 +20,7 @@ const emit = defineEmits<{ toggle: [pin: Pin] }>()
 const PITCH = 24
 const rows = computed(() => Math.max(props.board.left.length, props.board.right.length))
 const width = computed(() => props.board.width * PITCH)
-const height = computed(() => (rows.value + 1) * PITCH + (props.board.bottom ? PITCH : 0))
+const height = computed(() => (rows.value + 1) * PITCH)
 const internal = computed(() => new Map(props.board.internal.map((i) => [i.pin, i.use])))
 
 interface Drawn {
@@ -37,7 +37,8 @@ const pads = computed<Drawn[]>(() => {
     list.map((pad, i) => ({ pad, x, y: (i + 1) * PITCH, labelX, labelY: (i + 1) * PITCH, anchor }))
   const bottom = (props.board.bottom ?? []).map((pad, i, all) => {
     const x = width.value / 2 + (i - (all.length - 1) / 2) * PITCH
-    const y = height.value - PITCH / 2
+    // Level with the last pads down the sides, between them.
+    const y = rows.value * PITCH
     return { pad, x, y, labelX: x, labelY: y + 19, anchor: 'middle' as const }
   })
   return [

@@ -51,7 +51,7 @@ export const KEYBOARDS: Keyboard[] = [
   ...socketed(['Corne with five columns', 'Chocofi'], 'ergo-3x5-3'),
   ...socketed(['Corne'], 'ergo-3x6-3'),
   ...socketed(['Piantor'], 'ergo-3x6-3', 'pico'),
-  ...socketed(['Kyria'], 'ergo-3x6-7'),
+  ...socketed(['Kyria'], 'kyria'),
   ...socketed(['Iris'], 'ergo-4x6-4'),
   ...socketed(['Lily58', 'Sofle'], 'ergo-4x6-5'),
   ...socketed(["Let's Split", 'Levinson'], 'ortho-4x6'),

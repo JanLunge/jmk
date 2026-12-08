@@ -16,11 +16,16 @@ export interface Board {
   name: string
   /** Other boards with the same pad layout. */
   alsoKnownAs?: string
+  /**
+   * The socket on a keyboard it fits, as keyboards.json names it: a known
+   * keyboard made for that socket is found whichever board is in it.
+   */
+  socket?: 'promicro' | 'elite_c' | 'zero' | 'pico' | 'xiao'
   mcu: Mcu
   /** Pads down the left and right edge, USB connector at the top. */
   left: Pad[]
   right: Pad[]
-  /** Pads along the bottom edge, left to right. */
+  /** Pads along the bottom edge, left to right, level with the last pads down the sides. */
   bottom?: Pad[]
   /** Chip pins wired to things on the board itself; never offered for keys. */
   internal: { pin: Pin; use: string }[]
@@ -67,6 +72,7 @@ export const BOARDS: Board[] = [
     id: 'pico',
     name: 'RP2040 controller, long',
     alsoKnownAs: '40 pads in two rows, like the Raspberry Pi Pico',
+    socket: 'pico',
     mcu: 'Rp2040',
     ...picoPads,
   },
@@ -74,6 +80,7 @@ export const BOARDS: Board[] = [
     id: 'pico2',
     name: 'RP2350 controller, long',
     alsoKnownAs: '40 pads in two rows, like the Raspberry Pi Pico 2',
+    socket: 'pico',
     mcu: 'Rp2350',
     unverified: true,
     ...picoPads,
@@ -82,9 +89,10 @@ export const BOARDS: Board[] = [
     id: 'promicro-rp2040',
     name: 'RP2040 controller, short',
     alsoKnownAs: '0xCB Helios, Elite-Pi, Sea-Picro',
+    // Pads along the bottom too, as on an Elite-C.
+    socket: 'elite_c',
     mcu: 'Rp2040',
     width: 7,
-    unverified: true,
     left: [gp(0), gp(1), gnd, gnd, gp(2), gp(3), gp(4), gp(5), gp(6), gp(7), gp(8), gp(9)],
     right: [pwr('RAW'), gnd, other('RST'), pwr('3V3'), gp(29), gp(28), gp(27), gp(26), gp(22), gp(20), gp(23), gp(21)],
     bottom: [gp(12), gp(13), gp(14), gp(15), gp(16)],
@@ -100,21 +108,39 @@ export const BOARDS: Board[] = [
     id: 'rp2040-zero',
     name: 'RP2040 controller, tiny',
     alsoKnownAs: '23 pads, like the Waveshare RP2040-Zero and its copies',
+    socket: 'zero',
     mcu: 'Rp2040',
     width: 7,
-    unverified: true,
     left: [pwr('5V'), gnd, pwr('3V3'), gp(29), gp(28), gp(27), gp(26), gp(15), gp(14)],
     right: [gp(0), gp(1), gp(2), gp(3), gp(4), gp(5), gp(6), gp(7), gp(8)],
     bottom: [gp(13), gp(12), gp(11), gp(10), gp(9)],
     internal: [{ pin: 16, use: 'on-board RGB LED' }],
   },
+  // The XIAO boards: which pad is which chip pin from Zephyr's boards
+  // (seeed_xiao_connector.dtsi) and Seeed's wiki, which agree. D0 to D6 down
+  // the left edge, D10 to D7 under 5V, GND and 3V3 on the right.
+  {
+    id: 'xiao-rp2040',
+    name: 'XIAO RP2040',
+    alsoKnownAs: '14 pads, like the Seeed Studio XIAO RP2040',
+    socket: 'xiao',
+    mcu: 'Rp2040',
+    width: 7,
+    left: [gp(26), gp(27), gp(28), gp(29), gp(6), gp(7), gp(0)],
+    right: [pwr('5V'), gnd, pwr('3V3'), gp(3), gp(4), gp(2), gp(1)],
+    internal: [
+      { pin: 16, use: 'on-board RGB LED, green' },
+      { pin: 17, use: 'on-board RGB LED, red' },
+      { pin: 25, use: 'on-board RGB LED, blue' },
+    ],
+  },
   {
     id: 'nice-nano',
     name: 'nice!nano v2',
     alsoKnownAs: 'most Pro Micro style nRF52840 boards',
+    socket: 'promicro',
     mcu: 'Nrf52840',
     width: 7,
-    unverified: true,
     left: [p(0, 6), p(0, 8), gnd, gnd, p(0, 17), p(0, 20), p(0, 22), p(0, 24), p(1, 0), p(0, 11), p(1, 4), p(1, 6)],
     right: [pwr('BAT+'), gnd, other('RST'), pwr('3V3'), p(0, 31), p(0, 29), p(0, 2), p(1, 15), p(1, 13), p(1, 11), p(0, 10), p(0, 9)],
     internal: [
@@ -123,6 +149,24 @@ export const BOARDS: Board[] = [
       { pin: 4, use: 'battery voltage sense' },
     ],
     battery: 'Vddh',
+  },
+  {
+    id: 'xiao-nrf52840',
+    name: 'XIAO nRF52840',
+    alsoKnownAs: '14 pads, like the Seeed Studio XIAO nRF52840',
+    socket: 'xiao',
+    mcu: 'Nrf52840',
+    width: 7,
+    left: [p(0, 2), p(0, 3), p(0, 28), p(0, 29), p(0, 4), p(0, 5), p(1, 11)],
+    right: [pwr('5V'), gnd, pwr('3V3'), p(1, 15), p(1, 14), p(1, 13), p(1, 12)],
+    internal: [
+      { pin: 26, use: 'on-board RGB LED, red' },
+      { pin: 30, use: 'on-board RGB LED, green' },
+      { pin: 6, use: 'on-board RGB LED, blue' },
+      { pin: 17, use: 'charge LED' },
+      { pin: 14, use: 'battery voltage sense' },
+      { pin: 13, use: 'battery charge current' },
+    ],
   },
 ]
 
