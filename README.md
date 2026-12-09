@@ -148,3 +148,8 @@ in [docs/internals.md](docs/internals.md).
 
 [Apache License 2.0](LICENSE).
 
+The wiring of the keyboards the setup recognises (app/src/lib/keyboards.json)
+is taken from [QMK](https://github.com/qmk/qmk_firmware) and
+[ZMK](https://github.com/zmkfirmware/zmk), and the pads of Pro Micro
+controllers from QMK's converters.
+
