@@ -1,6 +1,6 @@
 // App-wide state: which keyboards are open and which one is in front.
 
-import { computed, markRaw, reactive, type Raw } from 'vue'
+import { computed, markRaw, reactive, toRaw, watch, type Raw } from 'vue'
 import { DEMOS, type Demo, type DemoHalf } from './demos'
 import type { HostEvent, SplitStatus } from './protocol'
 import { alignHalves, isConfigured, openSession, refresh, role, save, type Session } from './session'
@@ -447,6 +447,29 @@ async function openUsb(device: HIDDevice): Promise<void> {
 const cableRetryAt = new Map<string, number>()
 const CABLE_RETRY_MS = 30_000
 const opening = new Set<string>()
+/** The other half each half on USB has open over its cable, and that half's serial number. */
+const farHalves = new WeakMap<Session, { transport: CableTransport; key: string }>()
+
+/**
+ * The half reached through `session` is gone once the cable is out or leads
+ * to another board: it is closed, as an unplugged one is, so the app does not
+ * count it as open until it is reached again.
+ */
+function dropFarHalf(session: Session): void {
+  const far = farHalves.get(toRaw(session))
+  if (!far) return
+  if (!session.closed && session.split.connected && session.split.peer_uid.join(',') === far.key) return
+  farHalves.delete(toRaw(session))
+  far.transport.lost()
+}
+// Whoever asks a half about its cable (the editor, the bench, a catch-up),
+// the half beyond it goes at once when the answer is that the cable is out:
+// until then it would count as open and the keyboard as two halves apart.
+watch(
+  () => app.sessions.map((each) => `${each.closed} ${each.split.connected} ${each.split.peer_uid.join(',')}`).join(';'),
+  () => app.sessions.forEach(dropFarHalf),
+  { flush: 'sync' },
+)
 
 /**
  * Open the other half of a split through this one and the cable between
@@ -454,7 +477,9 @@ const opening = new Set<string>()
  * cable of its own. Needs firmware on both halves that passes requests on.
  */
 export async function openFarHalf(session: Session): Promise<void> {
-  if (session.closed || session.transport.kind === 'cable' || session.info.protocol < PEER_PROTOCOL) return
+  if (session.transport.kind === 'cable') return
+  dropFarHalf(session)
+  if (session.closed || session.info.protocol < PEER_PROTOCOL) return
   if (role(session) === 'single' || !session.split.connected) return
   const uid = session.split.peer_uid
   const key = uid.join(',')
@@ -477,6 +502,7 @@ export async function openFarHalf(session: Session): Promise<void> {
     }
     addSession(far, false)
     pairUp(session, far)
+    farHalves.set(toRaw(session), { transport, key })
   } catch {
     // Firmware on the other half from before it answered over the cable,
     // or the cable came out.
