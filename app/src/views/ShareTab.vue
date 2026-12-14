@@ -2,7 +2,9 @@
 // The keyboard as a file: save it, or set this keyboard up from one.
 import { computed, ref } from 'vue'
 import { attempt, partnerOf, toast } from '../lib/app'
-import { parseDefinition, positionCount as definitionPositions, type Definition } from '../lib/definition'
+import { chipFamily, chipLabel } from '../lib/boards'
+import { positionCount as definitionPositions, type Definition } from '../lib/definition'
+import { KEYBOARD_FILES, openKeyboardFiles, type OpenedKeyboard } from '../lib/import'
 import { applyDefinition, exportDefinition, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
@@ -21,18 +23,22 @@ function download() {
   URL.revokeObjectURL(link.href)
 }
 
-const pending = ref<Definition>()
+// A file of this app, a pog.json from POG v1, or a QMK keyboard: its
+// keyboard.json or info.json, keymap.c or keymap.json, and config.h, picked together.
+const pending = ref<OpenedKeyboard>()
 async function pickFile(event: Event) {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = [...(input.files ?? [])]
   input.value = ''
-  if (!file) return
+  if (!files.length) return
   try {
-    pending.value = parseDefinition(await file.text())
+    pending.value = await openKeyboardFiles(files)
   } catch (error) {
     toast(error instanceof Error ? error.message : String(error), 'error')
   }
 }
+/** A file for another chip would put its pins on the wrong pads. */
+const otherChip = computed(() => pending.value && chipFamily(pending.value.definition.mcu) !== chipFamily(props.session.info.mcu))
 
 /** Set this board (and the other half, if open) up from a keyboard file. */
 async function use(chosen: Definition) {
@@ -60,9 +66,13 @@ async function use(chosen: Definition) {
           <button class="btn" data-test="export" @click="download">Save as file</button>
           <label class="btn">
             Open a file
-            <input type="file" accept=".json,application/json" hidden data-test="import" @change="pickFile" />
+            <input type="file" :accept="KEYBOARD_FILES" multiple hidden data-test="import" @change="pickFile" />
           </label>
         </div>
+        <p class="muted small">
+          It also brings a keyboard over from POG v1 (its pog.json) or from QMK: pick the keyboard.json or info.json
+          together with the keymap.c or keymap.json, and for a split the config.h that names the cable's pins.
+        </p>
       </div>
 
     </div>
@@ -70,19 +80,26 @@ async function use(chosen: Definition) {
     <Transition name="fade">
       <div v-if="pending" class="overlay" @click.self="pending = undefined">
         <div class="card col dialog">
-          <h2>Set this keyboard up as “{{ pending.name }}”?</h2>
+          <h2>Set this keyboard up as “{{ pending.definition.name }}”?</h2>
           <p class="muted">
-            {{ definitionPositions(pending.halves) }} key positions{{ pending.halves.length > 1 ? ' across two halves' : '' }},
-            {{ pending.keymap.layers.length }} layer{{ pending.keymap.layers.length === 1 ? '' : 's' }}.
+            <template v-if="pending.source">From {{ pending.source }}: </template>
+            {{ definitionPositions(pending.definition.halves) }} key positions{{ pending.definition.halves.length > 1 ? ' across two halves' : '' }},
+            {{ pending.definition.keymap.layers.length }} layer{{ pending.definition.keymap.layers.length === 1 ? '' : 's' }}.
             This replaces the wiring, layout and keymap on the keyboard and saves.
           </p>
-          <p v-if="pending.halves.length > 1 && !partner" class="note warn">
+          <ul v-if="pending.notes.length" class="notes small" data-test="import-notes">
+            <li v-for="note in pending.notes" :key="note">{{ note }}</li>
+          </ul>
+          <p v-if="otherChip" class="note warn">
+            This file is for a {{ chipLabel(pending.definition.mcu) }} controller; this keyboard has a {{ chipLabel(session.info.mcu) }}.
+          </p>
+          <p v-else-if="pending.definition.halves.length > 1 && !partner" class="note warn">
             Only this half is connected. Connect the other half and apply the file there too.
           </p>
           <div class="row">
             <span class="grow" />
             <button class="btn ghost" @click="pending = undefined">Cancel</button>
-            <button class="btn primary" data-test="apply-definition" @click="use(pending)">Set up</button>
+            <button class="btn primary" data-test="apply-definition" :disabled="otherChip" @click="use(pending.definition)">Set up</button>
           </div>
         </div>
       </div>
@@ -128,6 +145,14 @@ async function use(chosen: Definition) {
 .dialog {
   width: min(480px, 90vw);
   box-shadow: var(--shadow);
+}
+
+.notes {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  display: grid;
+  gap: 4px;
 }
 
 @media (max-width: 900px) {

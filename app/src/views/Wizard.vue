@@ -8,6 +8,7 @@ import SetupGuide from '../components/SetupGuide.vue'
 import MatrixExplainer from '../components/MatrixExplainer.vue'
 import { desktop } from '../lib/desktop'
 import { positionCount as definitionPositions } from '../lib/definition'
+import { KEYBOARD_FILES } from '../lib/import'
 import { carriedVersion } from '../lib/firmware'
 import { muted } from '../lib/sound'
 import { LIMITS } from '../lib/protocol'
@@ -32,6 +33,8 @@ const {
   guideAt,
   direction,
   backup,
+  backupSource,
+  backupNotes,
   halves,
   restoreBackup,
   keyTotal,
@@ -112,17 +115,21 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
     <Transition name="fade">
       <div v-if="backup" class="overlay" @click.self="backup = undefined">
         <div class="card col dialog" data-test="restore-dialog">
-          <h2>Restore “{{ backup.name }}”?</h2>
+          <h2>{{ backupSource ? 'Set up' : 'Restore' }} “{{ backup.name }}”?</h2>
           <p class="muted">
+            <template v-if="backupSource">From {{ backupSource }}: </template>
             {{ definitionPositions(backup.halves) }} key positions{{ backup.halves.length > 1 ? ' across two halves' : '' }},
             {{ backup.keymap.layers.length }} layer{{ backup.keymap.layers.length === 1 ? '' : 's' }}. The wiring, layout and keymap
             come from the file, so the keys need not be pressed.
           </p>
+          <ul v-if="backupNotes.length" class="notes" data-test="import-notes">
+            <li v-for="note in backupNotes" :key="note">{{ note }}</li>
+          </ul>
           <p v-if="backup.halves.length > halves.length" class="note warn">Only one half is here. Connect the other half first, or restore it on its own later.</p>
           <div class="row">
             <span class="grow" />
             <button class="btn ghost" @click="backup = undefined">Cancel</button>
-            <button class="btn primary" data-test="restore-apply" @click="restoreBackup">Restore</button>
+            <button class="btn primary" data-test="restore-apply" @click="restoreBackup">{{ backupSource ? 'Set up' : 'Restore' }}</button>
           </div>
         </div>
       </div>
@@ -142,7 +149,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
           Main half: {{ (firstId ? sideName(mainHalf) : nameOf(mainHalf)).toLowerCase() }}
         </button>
         <div class="menu-wrap">
-          <input ref="backupInput" type="file" accept=".json,application/json" hidden data-test="restore-file" @change="pickBackup" />
+          <input ref="backupInput" type="file" :accept="KEYBOARD_FILES" multiple hidden data-test="restore-file" @change="pickBackup" />
           <button class="btn ghost" :class="{ on: menu }" data-test="special" @click="menu = !menu">Something special ▾</button>
           <Transition name="rise">
             <div v-if="menu" class="menu card col" @click="menu = false">
@@ -157,6 +164,9 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
               </button>
               <button class="aside" data-test="restore" @click="backupInput?.click()">
                 <span class="plus">↺</span> Restore from a keyboard file
+              </button>
+              <button class="aside" data-test="bring-over" @click="backupInput?.click()">
+                <span class="plus">⇢</span> Bring it over from QMK or POG v1
               </button>
               <button class="aside" data-test="explain" @click="showPins(true)">
                 <span class="plus">?</span> How pressing keys tells it the wiring
@@ -509,5 +519,14 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
 .dialog {
   width: min(480px, 90vw);
   box-shadow: var(--shadow);
+}
+
+.notes {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  display: grid;
+  gap: 4px;
 }
 </style>

@@ -62,6 +62,41 @@ test('a virtual board takes a keyboard file written for an RP2040', async ({ pag
   await expect(typed(page)).toHaveText('ngt')
 })
 
+test('a QMK keyboard and its keymap set a board up, saying what did not come along', async ({ page }) => {
+  // The virtual macro pad as QMK would describe it: two rows of three, diodes from column to row.
+  const keyboard = {
+    keyboard_name: 'qmk pad',
+    processor: 'RP2040',
+    diode_direction: 'COL2ROW',
+    matrix_pins: { rows: ['GP16', 'GP17'], cols: ['GP18', 'GP19', 'GP20'] },
+    layouts: { LAYOUT: { layout: [0, 1].flatMap((row) => [0, 1, 2].map((col) => ({ matrix: [row, col], x: col, y: row }))) } },
+  }
+  const keymap = `
+    enum layers { _BASE, _FN };
+    const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
+      [_BASE] = LAYOUT(KC_Q, LT(_FN, KC_M), KC_K, RGB_TOG, KC_2, MO(_FN)),
+      [_FN] = LAYOUT(KC_F1, _______, _______, _______, _______, _______)
+    };`
+  await openDemo(page, 'macropad')
+  await expect(page.locator('[data-test=found]')).toBeVisible()
+  await page.locator('[data-test=restore-file]').setInputFiles([
+    { name: 'keyboard.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(keyboard)) },
+    { name: 'keymap.c', mimeType: 'text/x-c', buffer: Buffer.from(keymap) },
+  ])
+  await expect(page.locator('[data-test=restore-dialog]')).toContainText('Set up “qmk pad”')
+  await expect(page.locator('[data-test=restore-dialog]')).toContainText('From QMK')
+  await expect(page.locator('[data-test=import-notes]')).toContainText('RGB_TOG')
+  await expect(page.locator('.overlay').first()).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: test.info().outputPath('import-dialog.png') })
+  await page.click('[data-test=restore-apply]')
+  await expect(page.locator('[data-test=rename]')).toHaveValue('qmk pad')
+  await tap(page, 0)
+  await tap(page, 1)
+  await tap(page, 2)
+  await expect(typed(page)).toHaveText('qmk')
+  await page.screenshot({ path: test.info().outputPath('imported-keymap.png') })
+})
+
 test('setup: row ends give the picture; a macro pad is not asked for letter rows', async ({ page }) => {
   await openDemo(page, 'macropad')
   await expect(page.locator('[data-test=found]')).toBeVisible()

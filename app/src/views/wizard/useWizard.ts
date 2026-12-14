@@ -6,7 +6,8 @@ import type { PictureBoard } from '../../components/SplitPicture.vue'
 import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
 import { boardsFor, chipFamily, chipLabel, findBoard, genericBoard, pinLabel, pinsOfAnyShape, shapeFromPins, wirablePins } from '../../lib/boards'
 import type { BootDrive } from '../../lib/desktop'
-import { localPositions, parseDefinition, type Definition } from '../../lib/definition'
+import { localPositions, type Definition } from '../../lib/definition'
+import { openKeyboardFiles } from '../../lib/import'
 import { arrivals as allArrivals, installArrival, installOnBoard, updateDue, updateFirmware } from '../../lib/firmware'
 import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
 import { KeyCollector, KnobFinder } from '../../lib/collector'
@@ -1156,19 +1157,25 @@ export function createWizard(props: { session: Session }) {
 
   // --- Restore from a file ---------------------------------------------------------
   // A keyboard file saved before (Share → Save as file) puts wiring, layout and
-  // keymap back at once, for a board that was wiped or flashed anew.
+  // keymap back at once, for a board that was wiped or flashed anew. So does a
+  // keyboard brought over from QMK or POG v1; what did not come along is listed.
   const backup = ref<Definition>()
+  const backupSource = ref<string>()
+  const backupNotes = ref<string[]>([])
   const backupInput = ref<HTMLInputElement>()
   async function pickBackup(event: Event) {
     const input = event.target as HTMLInputElement
-    const file = input.files?.[0]
+    const files = [...(input.files ?? [])]
     input.value = ''
-    if (!file) return
+    if (!files.length) return
     try {
-      const chosen = parseDefinition(await file.text())
+      const opened = await openKeyboardFiles(files)
+      const chosen = opened.definition
       if (chipFamily(chosen.mcu) !== chipFamily(info.mcu)) throw new Error(`This file is for a ${chipLabel(chosen.mcu)} controller.`)
       if (chosen.halves.length < halves.value.length) throw new Error('This file is for a keyboard in one piece, but two halves are being set up.')
       backup.value = chosen
+      backupSource.value = opened.source
+      backupNotes.value = opened.notes
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     }
@@ -1193,7 +1200,7 @@ export function createWizard(props: { session: Session }) {
       if (step.value === 'keys') await startProbing()
       return
     }
-    toast(`Restored ${chosen.name}`)
+    toast(backupSource.value ? `Set up as ${chosen.name}` : `Restored ${chosen.name}`)
     await leaveSetup(all)
   }
 
@@ -1388,6 +1395,8 @@ export function createWizard(props: { session: Session }) {
     clearLetters,
     applying,
     backup,
+    backupSource,
+    backupNotes,
     backupInput,
     pickBackup,
     restoreBackup,
