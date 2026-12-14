@@ -3,10 +3,9 @@
 
 import { localPositions, type Half, type Keymap } from '../definition'
 import { NO_KEY, rotated } from '../layout'
-import { ring } from '../lighting'
-import type { Action, KeyGeometry, LightingConfig, Pin } from '../protocol'
+import type { Action, KeyGeometry } from '../protocol'
 import { LIMITS } from '../protocol'
-import { knobSpot, noLighting } from '../session'
+import { knobSpot } from '../session'
 import type { KeyReader } from './keys'
 
 /** A key as keyboard-layout-editor, QMK's info.json and POG v1 place it, in key units. */
@@ -76,11 +75,6 @@ export function keymapOf(layers: Action[][], reader: KeyReader, combos: Keymap['
     macros: reader.macros,
     macroNames: reader.macroNames,
   }
-}
-
-/** A light chain on `pin` with `count` lights, spread around the keyboard. */
-export function lightsOf(pin: Pin, count: number, layout: KeyGeometry[]): LightingConfig {
-  return { ...noLighting(), pin, leds: ring(layout, Math.min(count, LIMITS.leds)) }
 }
 
 /** A grid of key units, for files that place no keys. */

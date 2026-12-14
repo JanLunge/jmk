@@ -5,10 +5,13 @@
 // right half's rows follow the left's. This firmware counts row by row too,
 // each half on its own, so a key's place follows from its row and column.
 
-import { DEFINITION_SCHEMA, switchCount, type Definition, type Half } from '../definition'
+import { DEFINITION_SCHEMA, localPositions, switchCount, type Definition, type Half } from '../definition'
 import type { Action, Combo, EncoderConfig, HardwareConfig, LinkConfig, MatrixConfig, Mcu, Pin } from '../protocol'
 import { NO_SCAN } from '../protocol'
-import { buildLayout, fitLayers, keymapOf, lightsOf, offsets, type Imported, type PlacedKey } from './build'
+import { buildLayout, fitLayers, keymapOf, offsets, type Imported, type PlacedKey } from './build'
+import { atQmkPoint, chain, qmkEffect, ringAround, underKey } from './lights'
+import { textToSteps } from '../keycodes'
+import type { KeyGeometry, LightingConfig, LightZone, MacroStep } from '../protocol'
 import { KeyReader, parseKey, splitTopLevel, type Node } from './keys'
 
 type QmkPin = string | null
@@ -43,10 +46,24 @@ export interface QmkKeyboard {
     encoder?: { right?: { rotary?: QmkEncoder[] } }
   }
   ws2812?: { pin?: QmkPin }
-  rgblight?: { led_count?: number }
-  rgb_matrix?: { layout?: unknown[] }
+  rgblight?: { led_count?: number; split_count?: number[]; max_brightness?: number; default?: QmkLightStart }
+  rgb_matrix?: {
+    layout?: { matrix?: [number, number]; x: number; y: number; flags?: number }[]
+    split_count?: number[]
+    max_brightness?: number
+    default?: QmkLightStart
+  }
   layouts?: Record<string, { layout: QmkLayoutKey[] }>
   layout_aliases?: Record<string, string>
+}
+
+/** How QMK's lights start: an effect by name, colour and speed, 0..255 each. */
+interface QmkLightStart {
+  animation?: string
+  hue?: number
+  sat?: number
+  val?: number
+  speed?: number
 }
 
 /** A keymap as QMK's configurator saves it (keymap.json), or as read from a keymap.c. */
@@ -64,6 +81,8 @@ export interface QmkKeymap {
   numbers?: Map<string, number>
   /** keymap.c's `#define`s: a name and what it stands for. */
   defines?: Map<string, string>
+  /** keymap.c's custom keycodes and what process_record_user does when one is pressed, call by call. */
+  userMacros?: { name: string; calls: { fn: string; arg: string }[] }[]
 }
 
 const isObject = (data: unknown): data is Record<string, unknown> => !!data && typeof data === 'object' && !Array.isArray(data)
@@ -149,7 +168,127 @@ export function parseKeymapC(source: string): QmkKeymap {
     .filter((match) => sequences.has(match[1]))
     .map((match) => ({ keys: sequences.get(match[1])!, action: match[2].trim() }))
 
-  return { layout, layers: Array.from(layers, (layer) => layer ?? []), encoders, combos, numbers, defines }
+  return { layout, layers: Array.from(layers, (layer) => layer ?? []), encoders, combos, numbers, defines, userMacros: userMacrosOf(text) }
+}
+
+/** The text inside the parenthesis that opens at `open`. */
+function parenthesized(text: string, open: number): string {
+  let depth = 0
+  let quote = false
+  for (let i = open; i < text.length; i++) {
+    const char = text[i]
+    if (quote) {
+      if (char === '\\') i++
+      else if (char === '"') quote = false
+    } else if (char === '"') quote = true
+    else if (char === '(') depth++
+    else if (char === ')' && --depth === 0) return text.slice(open + 1, i)
+  }
+  return text.slice(open + 1)
+}
+
+/** What typing calls a macro makes, the way process_record_user writes them. */
+const MACRO_CALLS = /\b(SEND_STRING|send_string|tap_code16|tap_code|register_code16|register_code|unregister_code16|unregister_code|wait_ms)\s*\(/g
+
+/**
+ * The custom keycodes (`enum custom_keycodes { NAME = SAFE_RANGE, … }`) and,
+ * for each, the typing calls process_record_user makes when it is pressed.
+ */
+function userMacrosOf(text: string): QmkKeymap['userMacros'] {
+  const custom = new Set<string>()
+  for (const match of text.matchAll(/enum\s*\w*\s*\{([^}]*)\}/g)) {
+    const entries = splitTopLevel(match[1]).map((entry) => entry.split('=').map((part) => part.trim()))
+    if (!entries.some(([, value]) => value && /SAFE_RANGE|QK_USER|QK_KB/.test(value))) continue
+    for (const [name] of entries) custom.add(name)
+  }
+  const found = /process_record_user\s*\([^)]*\)\s*\{/.exec(text)
+  if (!found || !custom.size) return []
+  const body = braced(text, found.index)
+  const cases = [...body.matchAll(/case\s+(\w+)\s*:/g)]
+  return cases
+    .map((match, index) => {
+      // A case runs to the next one; several names may share one body.
+      const end = cases.slice(index + 1).find((next) => body.slice(match.index! + match[0].length, next.index).trim())?.index ?? body.length
+      let part = body.slice(match.index! + match[0].length, end)
+      // Only what happens on the press: the branch of `if (record->event.pressed)`.
+      const pressed = /if\s*\(\s*record->event\.pressed\s*\)\s*\{/.exec(part)
+      if (pressed) part = braced(part, pressed.index)
+      const calls = [...part.matchAll(MACRO_CALLS)].map((call) => ({ fn: call[1], arg: parenthesized(part, call.index! + call[0].length - 1).trim() }))
+      return { name: match[1], calls }
+    })
+    .filter((macro) => custom.has(macro.name) && macro.calls.length)
+}
+
+/** Read a C string literal's text. */
+const unescapeC = (literal: string) =>
+  literal.slice(1, -1).replace(/\\(x[0-9a-f]{2}|.)/gi, (_, code: string) => (code[0] === 'x' ? String.fromCharCode(parseInt(code.slice(1), 16)) : ({ n: '\n', t: '\t', r: '' } as Record<string, string>)[code] ?? code))
+
+/** The modifier each `SS_LCTL(…)` and friends holds while its text is typed. */
+const SS_MODS: Record<string, string> = {
+  SS_LCTL: 'KC_LCTL', SS_LSFT: 'KC_LSFT', SS_LALT: 'KC_LALT', SS_LOPT: 'KC_LALT', SS_LGUI: 'KC_LGUI', SS_LCMD: 'KC_LGUI', SS_LWIN: 'KC_LGUI',
+  SS_RCTL: 'KC_RCTL', SS_RSFT: 'KC_RSFT', SS_RALT: 'KC_RALT', SS_ROPT: 'KC_RALT', SS_ALGR: 'KC_RALT', SS_RGUI: 'KC_RGUI', SS_RCMD: 'KC_RGUI', SS_RWIN: 'KC_RGUI',
+}
+
+/** Steps for one process_record_user macro, or undefined if a call is something this firmware cannot do. */
+function macroOf(calls: { fn: string; arg: string }[], reader: KeyReader): MacroStep[] | undefined {
+  const usages = (name: string) => reader.macroKeys(parseKey(name.replace(/^X_/, 'KC_')))
+  /** SEND_STRING's argument: string literals and SS_ macros, one after the other. */
+  function sendString(text: string): MacroStep[] | undefined {
+    const steps: MacroStep[] = []
+    let at = 0
+    while (at < text.length) {
+      const rest = text.slice(at)
+      const space = /^\s+/.exec(rest)
+      if (space) {
+        at += space[0].length
+        continue
+      }
+      const literal = /^"(?:[^"\\]|\\.)*"/.exec(rest)
+      if (literal) {
+        steps.push(...textToSteps(unescapeC(literal[0])))
+        at += literal[0].length
+        continue
+      }
+      const call = /^(SS_\w+)\s*\(/.exec(rest)
+      if (!call) return undefined
+      const inner = parenthesized(text, at + call[0].length - 1)
+      at += call[0].length + inner.length + 1
+      const name = call[1]
+      if (name === 'SS_DELAY') steps.push({ DelayMs: Number(inner) || 0 })
+      else if (name === 'SS_TAP' || name === 'SS_DOWN' || name === 'SS_UP') {
+        const keys = usages(inner.trim())
+        if (!keys) return undefined
+        if (name === 'SS_DOWN') steps.push(...keys.map((usage) => ({ Press: usage })))
+        else if (name === 'SS_UP') steps.push(...keys.map((usage) => ({ Release: usage })))
+        else steps.push(...keys.map((usage) => ({ Press: usage })), ...[...keys].reverse().map((usage) => ({ Release: usage })))
+      } else if (SS_MODS[name]) {
+        const mod = usages(SS_MODS[name])![0]
+        const held = sendString(inner)
+        if (!held) return undefined
+        steps.push({ Press: mod }, ...held, { Release: mod })
+      } else return undefined
+    }
+    return steps
+  }
+  const steps: MacroStep[] = []
+  for (const { fn, arg } of calls) {
+    if (fn === 'SEND_STRING' || fn === 'send_string') {
+      const more = sendString(arg)
+      if (!more) return undefined
+      steps.push(...more)
+      continue
+    }
+    if (fn === 'wait_ms') {
+      steps.push({ DelayMs: Number(arg) || 0 })
+      continue
+    }
+    const keys = reader.macroKeys(parseKey(arg))
+    if (!keys) return undefined
+    if (fn.startsWith('tap_code')) steps.push(...keys.map((usage) => ({ Press: usage })), ...[...keys].reverse().map((usage) => ({ Release: usage })))
+    else if (fn.startsWith('register_code')) steps.push(...keys.map((usage) => ({ Press: usage })))
+    else steps.push(...[...keys].reverse().map((usage) => ({ Release: usage })))
+  }
+  return steps
 }
 
 // --- config.h ---------------------------------------------------------------------
@@ -166,6 +305,32 @@ export function parseConfigH(source: string): QmkKeyboard {
   else if (defines.get('SOFT_SERIAL_PIN') || tx) board.split = { soft_serial_pin: defines.get('SOFT_SERIAL_PIN') || tx }
   const light = defines.get('WS2812_DI_PIN')
   if (light) board.ws2812 = { pin: light }
+  // How the lights start, for keyboards older than keyboard.json's rgb_matrix.default.
+  const number = (name: string) => (defines.has(name) && /^\d+$/.test(defines.get(name)!) ? Number(defines.get(name)) : undefined)
+  const start = (prefix: 'RGB_MATRIX' | 'RGBLIGHT', modePrefix: string): QmkLightStart => {
+    const mode = defines.get(`${prefix}_DEFAULT_MODE`)
+    const found: QmkLightStart = {
+      animation: mode?.replace(modePrefix, '').toLowerCase(),
+      hue: number(`${prefix}_DEFAULT_HUE`),
+      sat: number(`${prefix}_DEFAULT_SAT`),
+      val: number(`${prefix}_DEFAULT_VAL`),
+      speed: number(`${prefix}_DEFAULT_SPD`),
+    }
+    return Object.fromEntries(Object.entries(found).filter(([, value]) => value !== undefined))
+  }
+  const matrixStart = start('RGB_MATRIX', 'RGB_MATRIX_')
+  const matrixLimit = number('RGB_MATRIX_MAXIMUM_BRIGHTNESS')
+  if (Object.keys(matrixStart).length || matrixLimit !== undefined) board.rgb_matrix = { ...(Object.keys(matrixStart).length ? { default: matrixStart } : {}), ...(matrixLimit !== undefined ? { max_brightness: matrixLimit } : {}) }
+  const glowStart = start('RGBLIGHT', 'RGBLIGHT_MODE_')
+  const glowLimit = number('RGBLIGHT_LIMIT_VAL')
+  const glowCount = number('RGBLIGHT_LED_COUNT') ?? number('RGBLED_NUM')
+  if (Object.keys(glowStart).length || glowLimit !== undefined || glowCount !== undefined) {
+    board.rgblight = {
+      ...(Object.keys(glowStart).length ? { default: glowStart } : {}),
+      ...(glowLimit !== undefined ? { max_brightness: glowLimit } : {}),
+      ...(glowCount !== undefined ? { led_count: glowCount } : {}),
+    }
+  }
   return board
 }
 
@@ -279,6 +444,10 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
     })
     reader.addMacro(steps, `Macro ${index}`)
   }
+  for (const macro of keymap?.userMacros ?? []) {
+    const steps = macroOf(macro.calls, reader)
+    if (steps?.length) reader.nameMacro(macro.name, steps)
+  }
   const layers: Action[][] = (keymap?.layers ?? []).map((written, layerIndex) => {
     if (written.length !== keys.length && keys.length) reader.note(`Layer ${layerIndex} has ${written.length} keys where the layout has ${keys.length}.`)
     const layer: Action[] = new Array(layout.length)
@@ -311,8 +480,8 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
   }
 
   const lightPin = pinOf(keyboard.ws2812?.pin ?? null)
-  const lightCount = keyboard.rgblight?.led_count ?? keyboard.rgb_matrix?.layout?.length ?? 0
-  const lighting = lightPin !== undefined && lightCount > 0 ? lightsOf(lightPin, lightCount, layout) : undefined
+  const chains = lightPin === undefined ? [] : chainsOf(keyboard, lightPin, layout, halves, positionOf, (text) => reader.note(text))
+  chains.slice(1).forEach((lights, h) => lights && (halves[h + 1].lighting = lights))
 
   return {
     definition: {
@@ -323,9 +492,62 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
       halves,
       layout,
       keymap: keymapOf(fitLayers(layers, layout.length, reader), reader, combos),
-      lighting,
+      lighting: chains[0],
     },
     source: 'QMK',
     notes: [...notes, ...reader.summary()],
   }
+}
+
+/**
+ * Each half's light chain. With an rgb_matrix layout every light keeps its
+ * place, under its key or as underglow; rgblight's strip goes in a ring
+ * around each half. The halves split the chain as split_count says.
+ */
+function chainsOf(
+  keyboard: QmkKeyboard,
+  pin: Pin,
+  layout: KeyGeometry[],
+  halves: Half[],
+  positionOf: (matrix: [number, number]) => number | undefined,
+  note: (text: string) => void,
+): (LightingConfig | undefined)[] {
+  const starts = offsets(halves)
+  const zoneOf = (start: QmkLightStart | undefined, otherwise: string): LightZone => ({
+    effect: qmkEffect(start?.animation ?? otherwise, note),
+    hue: start?.hue ?? 0,
+    sat: start?.sat ?? 255,
+    val: start?.val ?? 255,
+    speed: start?.speed ?? 128,
+  })
+  /** How many of `total` lights each half drives. */
+  const shares = (total: number, split?: number[]) => split ?? (halves.length > 1 ? [Math.ceil(total / 2), Math.floor(total / 2)] : [total])
+  const matrix = keyboard.rgb_matrix
+  if (matrix?.layout?.length) {
+    // QMK's own first: its default effect is a rainbow from left to right.
+    const zone = zoneOf(matrix.default, 'cycle_left_right')
+    const counts = shares(matrix.layout.length, matrix.split_count)
+    let from = 0
+    return halves.map((_, h) => {
+      const own = matrix.layout!.slice(from, (from += counts[h] ?? 0))
+      if (!own.length) return undefined
+      const leds = own.map((light) => {
+        const position = light.matrix && positionOf(light.matrix)
+        return position !== undefined && layout[position]?.w ? underKey(layout, position) : atQmkPoint(layout, light.x, light.y)
+      })
+      return chain(pin, leds, zone, matrix.max_brightness)
+    })
+  }
+  const glow = keyboard.rgblight
+  if (glow?.led_count) {
+    const zone = zoneOf(glow.default, 'static_light')
+    const counts = shares(glow.led_count, glow.split_count)
+    return halves.map((half, h) => {
+      const count = counts[h] ?? 0
+      if (!count) return undefined
+      const positions = Array.from({ length: localPositions(half.hardware) }, (_, i) => starts[h] + i)
+      return chain(pin, ringAround(layout, positions, count), zone, glow.max_brightness)
+    })
+  }
+  return []
 }

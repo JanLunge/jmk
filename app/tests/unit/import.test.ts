@@ -99,8 +99,13 @@ describe('a QMK keyboard', () => {
     // The knob has a spot above the keys.
     expect(definition.layout[6].w).toBeGreaterThan(0)
     expect(definition.layout[6].y).toBeLessThan(0)
-    expect(definition.lighting).toMatchObject({ pin: 16 })
-    expect(definition.lighting?.leds).toHaveLength(6)
+    // rgblight's strip, split between the halves, in a ring around each; QMK starts it as a solid colour.
+    expect(definition.lighting).toMatchObject({ pin: 16, keys: { effect: 'Solid' }, underglow: { effect: 'Solid' } })
+    expect(definition.lighting?.leds).toHaveLength(3)
+    expect(definition.halves[1].lighting?.leds).toHaveLength(3)
+    expect(definition.lighting!.leds.every((led) => led.key === 255)).toBe(true)
+    const leftmost = (leds: { x: number }[]) => Math.min(...leds.map((led) => led.x))
+    expect(leftmost(definition.halves[1].lighting!.leds)).toBeGreaterThan(leftmost(definition.lighting!.leds))
   })
 
   it('reads the keymap: layer names, #defines, hold-taps, modifiers and the knob', () => {
@@ -141,6 +146,92 @@ describe('a QMK keyboard', () => {
     expect(fromJson.keymap.layers[0].slice(0, 3)).toEqual([key(4), { Basic: { Macro: 0 } }, { Basic: { Macro: 1 } }])
     expect(fromJson.keymap.macros[0]).toEqual([{ Tap: 0x0b }, { Tap: 0x0c }])
     expect(fromJson.keymap.macros[1]).toEqual([{ Press: 0xe0 }, { Press: 0x06 }, { Release: 0x06 }, { Release: 0xe0 }, { DelayMs: 50 }])
+  })
+
+  it('keeps every rgb_matrix light in its place, with the effect, colour and brightness it starts with', () => {
+    const lit = {
+      ...qmkSplit,
+      rgblight: undefined,
+      rgb_matrix: {
+        split_count: [3, 2],
+        max_brightness: 150,
+        default: { animation: 'solid_reactive_simple', hue: 85, sat: 255, val: 200, speed: 64 },
+        layout: [
+          { matrix: [0, 0], x: 0, y: 0, flags: 4 },
+          { matrix: [1, 2], x: 60, y: 32, flags: 4 },
+          { x: 30, y: 64, flags: 2 },
+          { matrix: [2, 0], x: 224, y: 0, flags: 4 },
+          { x: 190, y: 64, flags: 2 },
+        ],
+      },
+    }
+    const { definition: fromMatrix, notes } = readKeyboardFiles([file('keyboard.json', lit), file('config.h', configH)])
+    const [first, second] = [fromMatrix.lighting!, fromMatrix.halves[1].lighting!]
+    expect(first.leds.map((led) => led.key)).toEqual([0, 5, 255])
+    expect(second.leds.map((led) => led.key)).toEqual([rightStart, 255])
+    expect(first).toMatchObject({ pin: 16, limit: 150, keys: { effect: 'Reactive', hue: 85, sat: 255, val: 200, speed: 64 } })
+    // The underglow light at the bottom edge, a seventh of the way across.
+    expect(first.leds[2].y).toBeGreaterThan(first.leds[0].y)
+    expect(notes.join(' ')).not.toMatch(/light/i)
+  })
+
+  it('takes the lights’ start from config.h when the keyboard file does not say', () => {
+    const plain = { ...qmkSplit, rgblight: { led_count: 4 } }
+    const lights = `${configH}
+#define RGBLIGHT_DEFAULT_MODE RGBLIGHT_MODE_BREATHING
+#define RGBLIGHT_DEFAULT_HUE 20
+#define RGBLIGHT_LIMIT_VAL 120`
+    const { definition: fromConfig } = readKeyboardFiles([file('keyboard.json', plain), file('config.h', lights)])
+    expect(fromConfig.lighting).toMatchObject({ limit: 120, underglow: { effect: 'Breathing', hue: 20 } })
+  })
+
+  it('turns custom keycodes that type into macros: SEND_STRING, its SS_ helpers and tap_code', () => {
+    const withMacros = `${keymapC.replace('KC_Q,    KC_W', 'EMAIL,   COPY').replace('KC_LEFT, KC_RGHT', 'ARROW, LOCKOUT')}
+enum custom_keycodes { EMAIL = SAFE_RANGE, COPY, ARROW, LOCKOUT };
+bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    switch (keycode) {
+        case EMAIL:
+            if (record->event.pressed) {
+                SEND_STRING("hi@x.y\n");
+            }
+            return false;
+        case COPY:
+            if (record->event.pressed) {
+                SEND_STRING(SS_LCTL("c") SS_DELAY(50) SS_TAP(X_ENTER));
+            } else {
+                SEND_STRING("ignored on release");
+            }
+            break;
+        case ARROW:
+            if (record->event.pressed) {
+                register_code(KC_LSFT);
+                tap_code16(KC_DOT);
+                unregister_code(KC_LSFT);
+                wait_ms(10);
+            }
+            break;
+        case LOCKOUT:
+            if (record->event.pressed) layer_move(0);
+            break;
+    }
+    return true;
+}`
+    const opened = readKeyboardFiles([file('keyboard.json', qmkSplit), file('keymap.c', withMacros), file('config.h', configH)])
+    const [base, nav] = opened.definition.keymap.layers
+    const { macros, macroNames } = opened.definition.keymap
+    expect(base[0]).toEqual({ Basic: { Macro: macroNames!.indexOf('EMAIL') } })
+    expect(macros[macroNames!.indexOf('EMAIL')]).toEqual([
+      { Tap: 0x0b }, { Tap: 0x0c }, { Press: 0xe1 }, { Tap: 0x1f }, { Release: 0xe1 }, { Tap: 0x1b }, { Tap: 0x37 }, { Tap: 0x1c }, { Tap: 0x28 },
+    ])
+    expect(base[1]).toEqual({ Basic: { Macro: macroNames!.indexOf('COPY') } })
+    expect(macros[macroNames!.indexOf('COPY')]).toEqual([
+      { Press: 0xe0 }, { Tap: 0x06 }, { Release: 0xe0 }, { DelayMs: 50 }, { Press: 0x28 }, { Release: 0x28 },
+    ])
+    expect(macros[macroNames!.indexOf('ARROW')]).toEqual([{ Press: 0xe1 }, { Press: 0x37 }, { Release: 0x37 }, { Release: 0xe1 }, { DelayMs: 10 }])
+    expect(nav[rightStart + 5]).toEqual({ Basic: { Macro: macroNames!.indexOf('ARROW') } })
+    // A custom keycode that does something other than type stays empty and is named.
+    expect(macroNames).not.toContain('LOCKOUT')
+    expect(opened.notes.join(' ')).toContain('LOCKOUT')
   })
 
   it('asks for the keyboard file when only a keymap is picked, and for config.h when the cable pins are missing', () => {
@@ -189,6 +280,7 @@ const pog1 = {
   combos: [{ type: 'chord', keys: ['KC.A', 'KC.MO(1)'], result: 'KC.ESC', timeout: 60 }],
   rgbPin: '16',
   rgbNumLeds: 4,
+  rgbOptions: { animationMode: 3, hueDefault: 170, satDefault: 200, valDefault: 120, animationSpeed: 3, breatheCenter: 1, knightEffectLength: 3 },
 }
 
 describe('a pog.json from POG v1', () => {
@@ -238,12 +330,25 @@ describe('a pog.json from POG v1', () => {
     expect(definition.keymap.macros[0]).toEqual([{ Tap: 0x0b }, { Tap: 0x08 }, { Tap: 0x1c }])
     expect(definition.keymap.macros[1]).toEqual([{ Press: 0xe3 }, { Tap: 0x2c }, { Release: 0xe3 }, { DelayMs: 100 }])
     expect(definition.keymap.combos).toEqual([{ keys: [0, 3], action: key(0x29), timeout_ms: 60 }])
+    // KMK's strip on each half, starting as rgbOptions says.
     expect(definition.lighting?.leds).toHaveLength(4)
+    expect(definition.halves[1].lighting?.leds).toHaveLength(4)
+    expect(definition.lighting?.underglow).toEqual({ effect: 'Breathing', hue: 170, sat: 200, val: 120, speed: 75 })
     expect(opened.notes.join(' ')).toMatch(/RGB_TOG/)
   })
 
   it('turns down pins it cannot place', () => {
     expect(() => readKeyboardFiles([file('pog.json', { ...pog1, pinPrefix: 'board', rowPins: ['D4', 'D5'] })])).toThrow(/D4/)
+  })
+})
+
+describe('KMK macros from before its Macros module', () => {
+  it('reads send_string and simple_key_sequence', () => {
+    const old = { ...pog1, keymap: [['send_string("ok")', 'simple_key_sequence((KC.LCTL(KC.A), KC.MACRO_SLEEP_MS(30), KC.DEL))', 'KC.A', 'KC.A', 'KC.A', 'KC.A', 'KC.A', 'KC.A']] }
+    const { definition } = readKeyboardFiles([file('pog.json', old)])
+    expect(definition.keymap.layers[0].slice(0, 2)).toEqual([{ Basic: { Macro: 0 } }, { Basic: { Macro: 1 } }])
+    expect(definition.keymap.macros[0]).toEqual([{ Tap: 0x12 }, { Tap: 0x0e }])
+    expect(definition.keymap.macros[1]).toEqual([{ Press: 0xe0 }, { Tap: 0x04 }, { Release: 0xe0 }, { DelayMs: 30 }, { Tap: 0x4c }])
   })
 })
 

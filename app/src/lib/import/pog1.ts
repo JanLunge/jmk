@@ -5,10 +5,11 @@
 // firmware does, and on a split the right half's after the left's.
 // `coordMap` says which of those numbers each place in the keymap is.
 
-import { DEFINITION_SCHEMA, type Definition, type Half } from '../definition'
-import type { Combo, EncoderConfig, HardwareConfig, LinkConfig, MatrixConfig, Pin } from '../protocol'
+import { DEFINITION_SCHEMA, localPositions, type Definition, type Half } from '../definition'
+import type { Combo, EncoderConfig, HardwareConfig, LightZone, LinkConfig, MatrixConfig, Pin } from '../protocol'
 import { NO_SCAN } from '../protocol'
-import { buildLayout, fitLayers, gridKey, keymapOf, lightsOf, offsets, type Imported, type PlacedKey } from './build'
+import { buildLayout, fitLayers, gridKey, keymapOf, offsets, type Imported, type PlacedKey } from './build'
+import { chain, kmkEffect, ringAround } from './lights'
 import { KeyReader, type Node } from './keys'
 
 interface Pog1Key extends PlacedKey {
@@ -43,6 +44,7 @@ export interface Pog1Config {
   splitUartFlip?: boolean
   rgbPin?: string
   rgbNumLeds?: number | string
+  rgbOptions?: { animationMode?: number; hueDefault?: number; satDefault?: number; valDefault?: number; animationSpeed?: number }
   combos?: { type: 'chord' | 'sequence'; keys: string[]; result: string; timeout?: number }[]
 }
 
@@ -185,8 +187,20 @@ export function fromPog1(config: Pog1Config): { definition: Definition } & Impor
     combos.push({ keys: keys as number[], action: reader.action(combo.result), timeout_ms: combo.timeout ?? 50, ...(combo.type === 'sequence' ? { sequence: true } : {}) })
   }
 
+  // KMK's RGB strip: every half drives one of its own, the same length, as KMK runs one file on both.
   const rgbPin = pinOf(config.rgbPin, prefix)
-  const lighting = rgbPin !== undefined && Number(config.rgbNumLeds) > 0 ? lightsOf(rgbPin, Number(config.rgbNumLeds), layout) : undefined
+  const count = Number(config.rgbNumLeds) || 0
+  const options = config.rgbOptions
+  const zone: LightZone = {
+    effect: kmkEffect(options?.animationMode, (text) => reader.note(text)),
+    hue: options?.hueDefault ?? 0,
+    sat: options?.satDefault ?? 255,
+    val: options?.valDefault ?? 255,
+    speed: Math.min(255, Math.max(0, Math.round((options?.animationSpeed ?? 1) * 25))),
+  }
+  const chains = rgbPin === undefined || !count ? [] : halves.map((half, h) => chain(rgbPin, ringAround(layout, Array.from({ length: localPositions(half.hardware) }, (_, i) => starts[h] + i), count), zone))
+  if (chains[1]) halves[1].lighting = chains[1]
+  const lighting = chains[0]
   return {
     definition: {
       schema: DEFINITION_SCHEMA,

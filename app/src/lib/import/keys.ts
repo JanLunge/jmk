@@ -14,6 +14,8 @@ export type Node =
   | { kind: 'str'; value: string }
   | { kind: 'name'; name: string; args?: Node[]; kwargs?: Record<string, Node> }
   | { kind: 'or'; parts: Node[] }
+  /** Python's `(a, b)`, as KMK's `simple_key_sequence` takes. */
+  | { kind: 'tuple'; parts: Node[] }
 
 /** Read one key expression, such as `KC.LT(1, KC.SPC, prefer_hold=False)` or `MT(MOD_LCTL | MOD_LSFT, KC_A)`. */
 export function parseKey(text: string): Node {
@@ -25,9 +27,13 @@ export function parseKey(text: string): Node {
     const token = next()
     if (token === undefined) throw new Error('unexpected end')
     if (token === '(') {
-      const inner = expr()
+      const parts = [expr()]
+      while (peek() === ',') {
+        next()
+        if (peek() !== ')') parts.push(expr())
+      }
       next()
-      return inner
+      return parts.length === 1 && tokens[at - 2] !== ',' ? parts[0] : { kind: 'tuple', parts }
     }
     if (/^["']/.test(token)) return { kind: 'str', value: JSON.parse(token[0] === "'" ? `"${token.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"` : token) }
     if (/^(0x[0-9a-f]+|\d+)$/i.test(token)) return { kind: 'num', value: Number(token) }
@@ -266,6 +272,8 @@ export class KeyReader {
   readonly macroNames: string[] = []
   readonly profiles: HoldTapProfile[]
   private readonly skipped = new Map<string, number>()
+  /** Keys a keymap names that stand for a macro: QMK's custom keycodes. */
+  private readonly namedMacros = new Map<string, number>()
   readonly notes: string[] = []
 
   /**
@@ -338,6 +346,7 @@ export class KeyReader {
     if (node.kind === 'num') return String(node.value)
     if (node.kind === 'str') return JSON.stringify(node.value)
     if (node.kind === 'or') return node.parts.map((part) => this.text(part)).join(' | ')
+    if (node.kind === 'tuple') return `(${node.parts.map((part) => this.text(part)).join(', ')})`
     return node.args ? `${node.name}(…)` : node.name
   }
 
@@ -444,6 +453,7 @@ export class KeyReader {
       if (SHIFTED.has(name)) return { ModKey: { mods: SHIFT, key: SHIFTED.get(name)! } }
       if (CONSUMER.has(name)) return { Consumer: CONSUMER.get(name)! }
       if (OTHER.has(name)) return OTHER.get(name)
+      if (this.namedMacros.has(node.name)) return { Macro: this.namedMacros.get(node.name)! }
       // QMK's `QK_MACRO_0`, `MACRO_0`, `M0`: the file's macros, read beforehand.
       const macro = /^(?:MACRO_?|M)(\d+)$/.exec(name)
       if (macro && this.prefix === 'qmk') return { Macro: Number(macro[1]) }
@@ -480,6 +490,9 @@ export class KeyReader {
         this.note('Layer-with-modifier keys (LM) became plain layer keys.')
         return this.withLayer(args[0], (layer) => ({ MomentaryLayer: layer }))
       case 'MACRO':
+      // KMK before its Macros module: send_string("text") and simple_key_sequence((KC.A, …)).
+      case 'SEND_STRING':
+      case 'SIMPLE_KEY_SEQUENCE':
         return this.kmkMacro(args)
     }
     if (MOD_WRAPPERS.has(name) && args.length === 1) {
@@ -496,6 +509,12 @@ export class KeyReader {
   private withLayer(node: Node | undefined, make: (layer: number) => Basic): Basic | undefined {
     const layer = this.layer(node)
     return layer === undefined ? undefined : make(layer)
+  }
+
+  /** A name in the keymap that types macro `steps`, like a QMK custom keycode handled in process_record_user. */
+  nameMacro(name: string, steps: MacroStep[]) {
+    const index = this.addMacro(steps, name)
+    if (index !== undefined) this.namedMacros.set(name, index)
   }
 
   /** Add a macro; its number, or undefined when no more fit. */
@@ -527,9 +546,18 @@ export class KeyReader {
   macroSteps(raw: Node): MacroStep[] | undefined {
     const node = this.resolve(raw)
     if (node.kind === 'str') return textToSteps(node.value)
+    if (node.kind === 'tuple') {
+      const steps: MacroStep[] = []
+      for (const part of node.parts) {
+        const more = this.macroSteps(part)
+        if (!more) return undefined
+        steps.push(...more)
+      }
+      return steps
+    }
     if (node.kind !== 'name') return undefined
     const kind = node.name.replace(/^.*\./, '')
-    if (kind === 'Delay' && node.args?.[0]?.kind === 'num') return [{ DelayMs: node.args[0].value }]
+    if ((kind === 'Delay' || kind === 'MACRO_SLEEP_MS') && node.args?.[0]?.kind === 'num') return [{ DelayMs: node.args[0].value }]
     if (['Tap', 'Press', 'Release'].includes(kind) && node.args?.[0]) {
       const keys = this.macroKeys(node.args[0])
       if (!keys) return undefined

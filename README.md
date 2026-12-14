@@ -58,7 +58,8 @@ What has actually run on hardware:
   it up or set up the next one
 - brings an RP2040 keyboard over from QMK (keyboard.json or info.json with
   keymap.c or keymap.json, and config.h for a split's cable) or from the first
-  POG and KMK (its pog.json), saying which keys had no equivalent
+  POG and KMK (its pog.json), with its macros and each half's lights,
+  saying which keys had no equivalent
 - firmware update from the app in one click, no reset button, both halves of a split
 - the half of a split without a USB cable is set up through the other half
   and the cable between them
