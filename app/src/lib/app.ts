@@ -417,7 +417,9 @@ export function addSession(session: Session, front = true): void {
   const old = app.sessions[index]
   // Nor does Bluetooth replace USB: a keyboard that is plugged in and paired
   // with this computer is reached both ways, and USB is the quick one.
-  if (session.transport.kind === 'cable' || (session.transport.kind === 'bluetooth' && old.transport.kind === 'usb' && !old.closed)) {
+  // A half that was unplugged from USB and is now reached over the cable
+  // takes its old place, as it would plugged in again.
+  if ((session.transport.kind === 'cable' && !old.closed) || (session.transport.kind === 'bluetooth' && old.transport.kind === 'usb' && !old.closed)) {
     session.client.close().catch(() => {})
     // The keyboard answers whoever spoke last, and that was the connection just dropped: speak on the one kept.
     if (session.transport.kind === 'bluetooth') old.client.meta().catch(() => {})
@@ -457,9 +459,9 @@ export async function openFarHalf(session: Session): Promise<void> {
   const uid = session.split.peer_uid
   const key = uid.join(',')
   if (!uid.some((byte) => byte !== 0) || opening.has(key) || (cableRetryAt.get(key) ?? 0) > Date.now()) return
-  // Also one that was unplugged and is still listed: it keeps its place and
-  // its pairing until it is plugged in again or closed.
-  if (app.sessions.some((each) => sameUid(each.info.uid, uid))) return
+  // One that was unplugged and is still listed is opened again: reached over
+  // the cable it takes its old place and pairing (see addSession).
+  if (app.sessions.some((each) => !each.closed && sameUid(each.info.uid, uid))) return
   opening.add(key)
   const transport = new CableTransport(session.client, `${session.transport.label} (over the cable)`)
   const closeBefore = session.transport.onClose
@@ -469,7 +471,7 @@ export async function openFarHalf(session: Session): Promise<void> {
   }
   try {
     const far = await openSession(transport)
-    if (session.closed || app.sessions.some((each) => sameBoard(each, far))) {
+    if (session.closed || app.sessions.some((each) => !each.closed && sameBoard(each, far))) {
       await far.client.close().catch(() => {})
       return
     }
