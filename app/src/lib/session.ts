@@ -896,10 +896,10 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
  * The keyboard as a shareable file. For a split, pass the other half's
  * hardware so the file can set up both.
  */
-export function exportDefinition(session: Session, otherHalf?: HardwareConfig): Definition {
+export function exportDefinition(session: Session, otherHalf?: HardwareConfig, otherLights?: LightingConfig): Definition {
   const own = session.pointers.length ? session.pointers.map((status) => status.pointer) : undefined
   const halves: Definition['halves'] = [{ hardware: session.hardware, pointers: own }]
-  if (otherHalf) halves.push({ hardware: otherHalf })
+  if (otherHalf) halves.push({ hardware: otherHalf, lighting: otherLights?.pin === null ? undefined : otherLights })
   return JSON.parse(
     JSON.stringify({
       schema: DEFINITION_SCHEMA,
@@ -928,7 +928,8 @@ export async function applyDefinition(session: Session, definition: Definition, 
   await session.client.setLayout(definition.layout)
   await applyKeymap(session, definition.keymap)
   if (canKeepLetterRows(session)) await session.client.setLetterRows(fitRows(definition.letterRows))
-  if (half === 0 && definition.lighting && canLight(session)) await session.client.setLighting(definition.lighting)
+  const lights = definition.halves[half]?.lighting ?? (half === 0 ? definition.lighting : undefined)
+  if (lights && canLight(session)) await session.client.setLighting(lights)
   const pointers = pointersOf(definition.halves[half])
   if (pointers.length && canSetPointers(session)) await session.client.setPointers(pointers)
   await session.client.save()

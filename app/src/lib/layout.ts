@@ -315,7 +315,7 @@ export function parseKle(text: string): KeyGeometry[] {
  * its own centre). Its second rectangle sits where it did relative to the
  * first; both turn together, so that stays true after turning.
  */
-function rotated(
+export function rotated(
   key: { x: number; y: number; w: number; h: number },
   degrees: number,
   ox: number,

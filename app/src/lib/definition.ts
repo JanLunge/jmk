@@ -42,6 +42,8 @@ export interface Half {
   hardware: HardwareConfig
   pointers?: Pointer[]
   pointing?: PointingConfig
+  /** This half's own light chain. Left out on the first half, whose lights are `Definition.lighting`. */
+  lighting?: LightingConfig
 }
 
 /**
