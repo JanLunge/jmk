@@ -508,13 +508,20 @@ describe('the Svalboard keyboard file', () => {
     tap(transports[1], 0 * 6 + 3) // right thumb pad: space
     expect(keys(left.typed).filter((pressed) => pressed.length)).toEqual([[0x18], [0x09], [0x1d], [0x2c]])
 
-    // With USB on the left half only, the right one opens over the cable.
+    // With USB on the left half only, the right one opens over the cable,
+    // also when it was on USB before and is still listed as unplugged: it
+    // takes that entry's place.
     transports[1].unplug()
     left.split = await during(left.client.splitStatus())
-    app.sessions.splice(0, app.sessions.length, left)
+    right.closed = true
+    app.sessions.splice(0, app.sessions.length, left, right)
+    const rightId = right.id
     await during(openFarHalf(left))
+    expect(app.sessions).toHaveLength(2)
     const far = app.sessions.find((each) => each !== left)!
     expect(far.transport.kind).toBe('cable')
+    expect(far.closed).toBe(false)
+    expect(far.id).toBe(rightId)
     expect(far.info.uid).toEqual(right.info.uid)
     expect(far.hardware.split).toEqual(right.hardware.split)
     expect(partnerOf(left)).toBe(far)

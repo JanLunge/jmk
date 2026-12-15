@@ -233,7 +233,9 @@ export class VirtualTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    if (this.replaced) return
+    // An unplugged board keeps running on the other half's power, as a real
+    // one does: only the computer's connection to it is gone.
+    if (this.replaced || this.unplugged) return
     world.remove(this.id)
     bridge({ op: 'destroy', id: this.id })
   }
