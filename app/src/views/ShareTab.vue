@@ -70,8 +70,9 @@ async function use(chosen: Definition) {
           </label>
         </div>
         <p class="muted small">
-          It also brings a keyboard over from POG v1 (its pog.json) or from QMK: pick the keyboard.json or info.json
-          together with the keymap.c or keymap.json, and for a split the config.h that names the cable's pins.
+          It also brings a keyboard over from POG v1 (its pog.json), from QMK or from Vial: pick the keyboard.json or
+          info.json together with the keymap (keymap.c, keymap.json, or the .vil Vial saves), and for a split the
+          config.h that names the cable's pins.
         </p>
       </div>
 

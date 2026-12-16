@@ -97,6 +97,53 @@ test('a QMK keyboard and its keymap set a board up, saying what did not come alo
   await page.screenshot({ path: test.info().outputPath('imported-keymap.png') })
 })
 
+test('a layout saved by Vial sets a board up with its macros and tap dances', async ({ page }) => {
+  // The same pad as QMK describes it, and the keys as Vial's app saves them, by matrix row and column.
+  const keyboard = {
+    keyboard_name: 'vial pad',
+    processor: 'RP2040',
+    diode_direction: 'COL2ROW',
+    matrix_pins: { rows: ['GP16', 'GP17'], cols: ['GP18', 'GP19', 'GP20'] },
+    layouts: { LAYOUT: { layout: [0, 1].flatMap((row) => [0, 1, 2].map((col) => ({ matrix: [row, col], x: col, y: row }))) } },
+  }
+  const vil = {
+    version: 1,
+    uid: 1,
+    layout: [
+      [
+        ['KC_V', 'M0', 'TD(0)'],
+        ['RGB_TOG', 'LT1(KC_SPACE)', 'KC_NO'],
+      ],
+      ...Array.from({ length: 15 }, () => [['KC_TRNS', 'KC_TRNS', 'KC_TRNS'], ['KC_TRNS', 'KC_TRNS', 'KC_TRNS']]),
+    ],
+    encoder_layout: [],
+    macro: [[['text', 'ia']], [], [], []],
+    vial_protocol: 6,
+    via_protocol: 9,
+    tap_dance: [['KC_L', 'KC_LCTRL', 'KC_NO', 'KC_NO', 200]],
+    combo: [],
+    key_override: [],
+  }
+  await openDemo(page, 'macropad')
+  await expect(page.locator('[data-test=found]')).toBeVisible()
+  await page.locator('[data-test=restore-file]').setInputFiles([
+    { name: 'keyboard.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(keyboard)) },
+    { name: 'pad.vil', mimeType: 'application/octet-stream', buffer: Buffer.from(JSON.stringify(vil)) },
+  ])
+  await expect(page.locator('[data-test=restore-dialog]')).toContainText('Set up “vial pad”')
+  await expect(page.locator('[data-test=restore-dialog]')).toContainText('From Vial')
+  await expect(page.locator('[data-test=import-notes]')).toContainText('RGB_TOG')
+  await expect(page.locator('.overlay').first()).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: test.info().outputPath('vial-dialog.png') })
+  await page.click('[data-test=restore-apply]')
+  await expect(page.locator('[data-test=rename]')).toHaveValue('vial pad')
+  await tap(page, 0)
+  await tap(page, 1)
+  // The tap dance's tap.
+  await tap(page, 2)
+  await expect(typed(page)).toHaveText('vial')
+})
+
 test('setup: row ends give the picture; a macro pad is not asked for letter rows', async ({ page }) => {
   await openDemo(page, 'macropad')
   await expect(page.locator('[data-test=found]')).toBeVisible()

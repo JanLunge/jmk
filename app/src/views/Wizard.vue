@@ -166,7 +166,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
                 <span class="plus">↺</span> Restore from a keyboard file
               </button>
               <button class="aside" data-test="bring-over" @click="backupInput?.click()">
-                <span class="plus">⇢</span> Bring it over from QMK or POG v1
+                <span class="plus">⇢</span> Bring it over from QMK, Vial or POG v1
               </button>
               <button class="aside" data-test="explain" @click="showPins(true)">
                 <span class="plus">?</span> How pressing keys tells it the wiring

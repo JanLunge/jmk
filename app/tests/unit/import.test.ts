@@ -245,6 +245,129 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
   })
 })
 
+// --- Vial --------------------------------------------------------------------------
+
+/** What Vial's app saves: the same tiny split by matrix row and column, as Vial's own words have it. */
+const vil = {
+  version: 1,
+  uid: 1234567890,
+  layout: [
+    [
+      ['KC_Q', 'KC_W', 'LT1(KC_E)'],
+      ['TD(0)', 'MO(1)', 'M0'],
+      ['KC_P', 'KC_O', 'KC_I'],
+      ['TD(1)', 0x7c16, -1],
+    ],
+    [
+      ['KC_UP', 'M5', 'KC_TRNS'],
+      ['KC_TRNS', 'KC_TRNS', 'M3'],
+      ['KC_TRNS', 'KC_TRNS', 'KC_TRNS'],
+      ['KC_TRNS', 'KC_TRNS', -1],
+    ],
+    // Vial keeps room for more layers; empty ones at the end are no layers.
+    ...Array.from({ length: 14 }, () => Array.from({ length: 4 }, () => ['KC_TRNS', 'KC_NO', 'KC_TRNS'])),
+  ],
+  encoder_layout: [[['KC_VOLD', 'KC_VOLU']], [['KC_TRNS', 'KC_TRNS']], ...Array.from({ length: 14 }, () => [['KC_TRNS', 'KC_TRNS']])],
+  layout_options: -1,
+  macro: [
+    [['text', 'hi'], ['delay', 50], ['tap', 'KC_A', 'KC_B'], ['down', 'KC_LSHIFT'], ['tap', 'KC_C'], ['up', 'KC_LSHIFT']],
+    [],
+    [],
+    [],
+    [['text', 'x']],
+    [['text', 'x']],
+  ],
+  vial_protocol: 6,
+  via_protocol: 9,
+  tap_dance: [
+    ['KC_A', 'KC_LCTRL', 'KC_NO', 'KC_NO', 180],
+    ['KC_SPACE', 'MO(1)', 'KC_ENTER', 'KC_NO', 200],
+    ['KC_NO', 'KC_NO', 'KC_NO', 'KC_NO', 200],
+  ],
+  combo: [
+    ['KC_Q', 'KC_W', 'KC_NO', 'KC_NO', 'KC_ESCAPE'],
+    ['KC_NO', 'KC_NO', 'KC_NO', 'KC_NO', 'KC_NO'],
+  ],
+  key_override: [
+    { trigger: 'KC_BSPACE', replacement: 'KC_DELETE', layers: 65535, trigger_mods: 2, negative_mod_mask: 0, suppressed_mods: 2, options: 7 },
+    { trigger: 'KC_NO', replacement: 'KC_NO', layers: 65535, trigger_mods: 0, negative_mod_mask: 0, suppressed_mods: 0, options: 0 },
+  ],
+  settings: { '7': 200 },
+}
+
+/** The keyboard's vial.json: Vial's picture of the keys, in KLE's words, without pins. */
+const vialJson = {
+  name: 'Tiny split (Vial)',
+  vendorId: '0xFEED',
+  productId: '0x0000',
+  matrix: { rows: 4, cols: 3 },
+  layouts: { keymap: [['0,0', '0,1', '0,2', { x: 1 }, '2,2', '2,1', '2,0'], ['1,0', '1,1', '1,2', { x: 1 }, '3,2', '3,1', '3,0']] },
+}
+
+describe('a layout saved by Vial', () => {
+  const { keyboard_name: _, ...unnamed } = qmkSplit
+  const opened = readKeyboardFiles([file('vial.json', vialJson), file('keyboard.json', unnamed), file('tiny.vil', vil), file('config.h', configH)])
+  const { definition } = opened
+  const rightStart = 8
+  const [base, nav] = definition.keymap.layers
+
+  it('puts each key by its matrix row and column, in Vial’s words', () => {
+    expect(opened.source).toBe('Vial')
+    expect(definition.name).toBe('Tiny split (Vial)')
+    expect(base[0]).toEqual(key(0x14)) // Q
+    expect(base[2]).toEqual({ HoldTap: { hold: { MomentaryLayer: 1 }, tap: { Key: 0x08 }, profile: 0 } }) // LT1(KC_E)
+    expect(base[4]).toEqual({ Basic: { MomentaryLayer: 1 } })
+    expect(base[rightStart]).toEqual(key(0x13)) // P at [2, 0]
+    expect(base[rightStart + 2]).toEqual(key(0x0c)) // I at [2, 2]
+    expect(base[rightStart + 4]).toEqual({ Basic: 'None' }) // a code Vial had no name for
+    expect(base[6]).toEqual({ Basic: { Consumer: 0xea } })
+    expect(base[7]).toEqual({ Basic: { Consumer: 0xe9 } })
+    expect(nav[0]).toEqual(key(0x52))
+    expect(nav[3]).toBe('Transparent')
+    expect(definition.keymap.layers).toHaveLength(2)
+    expect(opened.notes.join(' ')).not.toMatch(/layers/)
+  })
+
+  it('keeps a tap dance’s tap and hold, with its own timing', () => {
+    // TD(0): A, Ctrl when held, after 180 ms.
+    expect(base[3]).toEqual({ HoldTap: { hold: { Mods: 0x01 }, tap: { Key: 0x04 }, profile: 1 } })
+    // TD(1): space, layer 1 when held; its double tap is gone.
+    expect(base[rightStart + 3]).toEqual({ HoldTap: { hold: { MomentaryLayer: 1 }, tap: { Key: 0x2c }, profile: 0 } })
+    expect(definition.keymap.profiles.map((profile) => profile.tapping_term_ms)).toEqual([200, 180])
+    expect(opened.notes.join(' ')).toMatch(/double tap/)
+  })
+
+  it('brings its macros along under their own numbers, empty ones left out', () => {
+    expect(base[5]).toEqual({ Basic: { Macro: 0 } })
+    // M4 and M5 are the same, so one macro serves both; M3 is empty.
+    expect(nav[1]).toEqual({ Basic: { Macro: 1 } })
+    expect(nav[5]).toEqual({ Basic: 'None' })
+    expect(definition.keymap.macros).toHaveLength(2)
+    const steps = definition.keymap.macros[0]
+    const delay = steps.findIndex((step) => JSON.stringify(step) === '{"DelayMs":50}')
+    expect(delay).toBeGreaterThan(0)
+    // One key after the other, then C with shift held.
+    expect(steps.slice(delay + 1)).toEqual([
+      { Press: 0x04 }, { Release: 0x04 }, { Press: 0x05 }, { Release: 0x05 },
+      { Press: 0xe1 }, { Press: 0x06 }, { Release: 0x06 }, { Release: 0xe1 },
+    ])
+  })
+
+  it('brings its combos along and says what did not come', () => {
+    expect(definition.keymap.combos).toEqual([{ keys: [0, 1], action: key(0x29), timeout_ms: 50 }])
+    const notes = opened.notes.join(' ')
+    expect(notes).toMatch(/Key overrides .* one was left out/)
+    expect(notes).toMatch(/0x7c16/)
+    expect(notes).toMatch(/M3/)
+  })
+
+  it('asks for the wiring when only Vial’s files are picked', () => {
+    expect(() => readKeyboardFiles([file('tiny.vil', vil)])).toThrow(/keyboard\.json or info\.json from vial-qmk/)
+    expect(() => readKeyboardFiles([file('vial.json', vialJson)])).toThrow(/names no pins/)
+    expect(() => readKeyboardFiles([file('vial.json', vialJson), file('tiny.vil', vil)])).toThrow(/holds the keys, not the wiring/)
+  })
+})
+
 // --- POG v1 ------------------------------------------------------------------------
 
 /** A split pog.json: two rows of two keys a half, the right half turned over; the keymap in the order of the picture. */

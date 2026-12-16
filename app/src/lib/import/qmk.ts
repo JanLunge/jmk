@@ -81,6 +81,10 @@ export interface QmkKeymap {
   numbers?: Map<string, number>
   /** keymap.c's `#define`s: a name and what it stands for. */
   defines?: Map<string, string>
+  /** Vial's layout instead of `layers`: per layer, per matrix row, per column. */
+  matrix?: string[][][]
+  /** What the reader of the keymap's file already knows did not come along. */
+  notes?: string[]
   /** keymap.c's custom keycodes and what process_record_user does when one is pressed, call by call. */
   userMacros?: { name: string; calls: { fn: string; arg: string }[] }[]
 }
@@ -442,13 +446,16 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
       if (part.action === 'tap') return [...usages.map((usage) => ({ Press: usage })), ...usages.reverse().map((usage) => ({ Release: usage }))]
       return []
     })
-    reader.addMacro(steps, `Macro ${index}`)
+    // An empty one (Vial keeps sixteen whether used or not) is no macro.
+    if (steps.length) reader.numberMacro(index, steps)
   }
   for (const macro of keymap?.userMacros ?? []) {
     const steps = macroOf(macro.calls, reader)
     if (steps?.length) reader.nameMacro(macro.name, steps)
   }
-  const layers: Action[][] = (keymap?.layers ?? []).map((written, layerIndex) => {
+  // Vial's keys are by matrix place; the layout says which place each of its keys is.
+  const writtenLayers = keymap?.matrix ? keymap.matrix.map((rows) => keys.map((key) => rows[key.matrix[0]]?.[key.matrix[1]] ?? 'KC_NO')) : (keymap?.layers ?? [])
+  const layers: Action[][] = writtenLayers.map((written, layerIndex) => {
     if (written.length !== keys.length && keys.length) reader.note(`Layer ${layerIndex} has ${written.length} keys where the layout has ${keys.length}.`)
     const layer: Action[] = new Array(layout.length)
     written.forEach((text, index) => {
@@ -495,7 +502,7 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
       lighting: chains[0],
     },
     source: 'QMK',
-    notes: [...notes, ...reader.summary()],
+    notes: [...notes, ...(keymap?.notes ?? []), ...reader.summary()],
   }
 }
 
