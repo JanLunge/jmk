@@ -9,6 +9,7 @@ import { keyboardsOf } from './catalogue'
 import { key, NONE } from './keycodes'
 import { bounds, hasKey, UNIT } from './layout'
 import type { Action, Basic, KeyGeometry } from './protocol'
+import shapesData from './shapes.json'
 import { ALPHAS, usageOf, type Alphas } from './starter'
 
 /** The few choices a suggestion leaves open. */
@@ -331,7 +332,7 @@ function handKeys(hand: Hand, side: 'left' | 'right'): { cell: Cell; shape: KeyG
     const x = columns - 0.25 - fromInner * 1.05
     // An arc: the second key from the middle sits highest, and the outer ones stay clear of the keys above them.
     const low = 0.55 + 0.1 * Math.min(4, (fromInner - 1) ** 2)
-    const shape = { x: x * UNIT, y: (rows + low) * UNIT, w: UNIT, h: UNIT, r: Math.max(0, 25 - fromInner * 10) }
+    const shape = { x: x * UNIT, y: (rows + low) * UNIT, w: UNIT, h: UNIT, r: Math.max(0, 250 - fromInner * 100) }
     const mirrored = { ...shape, x: (columns - 1) * UNIT - shape.x, r: -shape.r }
     return { cell: { thumb: fromInner, side }, shape: side === 'left' ? shape : mirrored }
   })
@@ -442,101 +443,110 @@ const ERGO_LAYERS = ['Numbers and symbols', 'Arrows and media']
 const ergoAbout = (hand: Hand) =>
   `Letters under the fingers, Space and Enter ${hand.flat ? 'in the bottom row' : 'under the thumbs'}. ${hand.rows === 4 ? 'Digits on top; symbols' : 'Digits, symbols'} and arrows come up while a thumb key is held.`
 
-// --- The Glove80: rows of uneven length and a thumb cluster of two rows -----------------
+// --- Shapes drawn by hand, from shapes.json -------------------------------------------
+// Keyboards the shapes made by code do not fit: the Glove80, with rows of uneven
+// length and a thumb cluster of two rows; the Kyria and the Corne v4, with keys
+// beyond the inner column. Their pictures and what their keys are for are data.
 
-/** A half's keys by row, from the top, as they are pressed: named like the keys of a usual board, letters as on QWERTY. */
-const GLOVE80 = {
-  left: [
-    ['F1', 'F2', 'F3', 'F4', 'F5'],
-    ['=', '1', '2', '3', '4', '5'],
-    ['Tab', 'q', 'w', 'e', 'r', 't'],
-    ['Esc', 'a', 's', 'd', 'f', 'g'],
-    ['`', 'z', 'x', 'c', 'v', 'b'],
-    ['Fn', 'Home', 'End', 'Left', 'Right'],
-    ['LShift', 'LCtrl', 'Fn'],
-    ['Bksp', 'Del', 'LAlt'],
-  ],
-  right: [
-    ['F6', 'F7', 'F8', 'F9', 'F10'],
-    ['6', '7', '8', '9', '0', '-'],
-    ['y', 'u', 'i', 'o', 'p', '\\'],
-    ['h', 'j', 'k', 'l', ';', "'"],
-    ['n', 'm', ',', '.', '/', 'PgUp'],
-    ['Down', 'Up', '[', ']', 'PgDn'],
-    ['RGui', 'RCtrl', 'RShift'],
-    ['RAlt', 'Enter', 'Space'],
-  ],
+/**
+ * A key of a shape drawn by hand: where it is (hundredths of a key; turned
+ * in tenths of a degree, about its middle) and what it is for. With
+ * `keymap: "named"`, `key` names it as on a usual board; with
+ * `keymap: "ergo"`, `cell` is its letter row and column, or `thumb` its
+ * thumb key from the middle out, as on the ergonomic shapes. A key with
+ * neither is left empty.
+ */
+interface ShapeKey {
+  x: number
+  y: number
+  r?: number
+  key?: string
+  cell?: [row: number, column: number]
+  thumb?: number
 }
-/** What Fn adds: the last F keys, media under the left hand, arrows and their kin under the right. */
-const GLOVE80_FN: Record<string, Action> = {
-  F1: key(0x44), F2: key(0x45), F3: key(0x46), F4: key(0x47), F5: key(0x48),
-  a: media(0xb6), s: media(0xea), d: media(0xe2), f: media(0xe9), g: media(0xb5), t: media(0xcd),
-  h: key(0x50), j: key(0x51), k: key(0x52), l: key(0x4f),
-  y: key(0x4a), u: key(0x4e), i: key(0x4b), o: key(0x4d), p: key(0x49), ';': key(0x39),
-}
-/** How much lower each column of a Glove80 half sits, from the outer one inwards. */
-const GLOVE80_DROP = [0.5, 0.5, 0.2, 0, 0.15, 0.3]
 
-function glove80Half(side: 'left' | 'right', straight = false): SuggestedHalf {
-  const rows = GLOVE80[side]
-  /** The six rows of the fingers; the two after them are the thumb cluster. */
-  const FINGER_ROWS = 6
-  const turn = straight ? 0 : (25 * Math.PI) / 180
-  // Every key is placed as on the left half, then the right half is that mirrored.
-  const placed = rows.flatMap((row, line) =>
-    row.map((token, at) => {
-      // Counted from the outer edge on the left half; the right half's rows run from the middle outwards.
-      const fromOuter = side === 'left' ? at : row.length - 1 - at
-      if (line < FINGER_ROWS) return { token, x: fromOuter, y: line + (straight ? 0 : GLOVE80_DROP[fromOuter]), r: 0 }
-      // The thumb cluster: three keys a row, turned towards the middle, below the inner columns.
-      const down = line - FINGER_ROWS
-      return { token, x: 6.6 + 1.05 * (fromOuter * Math.cos(turn) - down * Math.sin(turn)), y: 4 + 1.05 * (fromOuter * Math.sin(turn) + down * Math.cos(turn)), r: straight ? 0 : 25 }
-    }),
-  )
-  const width = Math.max(...placed.map((each) => each.x)) + 1
-  const keys = placed.map((each) => ({
-    token: each.token,
-    shape: { x: Math.round((side === 'left' ? each.x : width - 1 - each.x) * UNIT), y: Math.round(each.y * UNIT), w: UNIT, h: UNIT, r: side === 'left' ? each.r : -each.r },
-  }))
+/** A shape of shapes.json: a keyboard drawn by hand, and what its keys do. */
+interface DrawnShape {
+  id: string
+  name: string
+  about: string
+  /** How its keys get what they do: by the names of keys, or as an ergonomic hand's letters and thumb keys. */
+  keymap: 'named' | 'ergo'
+  /** The names of the layers above the first. */
+  layers: string[]
+  /** keymap "named": what each key does on the layer Fn brings up, by key name. */
+  fn?: Record<string, string>
+  /** keymap "named": keys that are other keys on a Mac. */
+  mac?: Record<string, string>
+  /** keymap "ergo": the hand its letters and thumb keys are those of. */
+  hand?: Hand
+  /** Each half's keys row by row, as they are pressed; and where they sit when nothing is lower or turned, if not like that already. */
+  halves: { rows: ShapeKey[][]; straight?: [x: number, y: number][][] }[]
+}
+
+const DRAWN = shapesData.shapes as unknown as DrawnShape[]
+
+/** Media keys by name, for shapes.json. */
+const MEDIA: Record<string, number> = { Prev: 0xb6, Next: 0xb5, Play: 0xcd, Mute: 0xe2, VolUp: 0xe9, VolDown: 0xea }
+const named = (name: string): Action => (name in MEDIA ? media(MEDIA[name]) : key(namedUsage(name) ?? 0))
+
+function drawnHalf(shape: DrawnShape, index: number): SuggestedHalf {
+  const half = shape.halves[index]
+  const keys = half.rows.flat()
+  const side = index === 0 ? 'left' : 'right'
+  const at = (x: number, y: number, r = 0): KeyGeometry => ({ x, y, w: UNIT, h: UNIT, r })
+  const common = { layout: keys.map((each) => at(each.x, each.y, each.r)), rows: half.rows.map((row) => row.length), straight: half.straight?.flat().map(([x, y]) => at(x, y)) }
+  if (shape.keymap === 'ergo') {
+    const hand = shape.hand!
+    const cellOf = (each: ShapeKey): Cell | undefined => (each.cell ? { row: each.cell[0], column: each.cell[1] } : each.thumb !== undefined ? { thumb: each.thumb, side } : undefined)
+    return {
+      ...common,
+      layers: (options) => {
+        const perKey = keys.map((each) => {
+          const cell = cellOf(each)
+          return cell ? cellActions(cell, hand, options) : [NONE, THROUGH, THROUGH]
+        })
+        return [0, 1, 2].map((layer) => perKey.map((actions) => actions[layer]))
+      },
+      letterRows: [0, 1, 2].map((row) => keys.flatMap((each, n) => (each.cell && each.cell[0] === row && each.cell[1] >= 0 && each.cell[1] <= 9 ? [n] : []))),
+    }
+  }
   return {
-    layout: keys.map((each) => each.shape),
+    ...common,
     layers: (options) => {
       const alphas = alphasOf(options.alphas)
-      // On a Mac, Command is under the left thumb where Ctrl is on a PC, and the two swap on the right.
-      const forMac: Record<string, string> = { LCtrl: 'LGui', RGui: 'RCtrl', RCtrl: 'RGui' }
-      const base = keys.map(({ token }): Action => {
+      const base = keys.map(({ key: token = '' }): Action => {
         if (token === 'Fn') return { Basic: { MomentaryLayer: 1 } }
         const place = token.length === 1 ? letterPlace(token) : undefined
         if (place) return key(usageOf(alphas.rows[place[0]][place[1]]))
-        const usage = namedUsage(options.mac ? (forMac[token] ?? token) : token)
+        const usage = namedUsage(options.mac ? (shape.mac?.[token] ?? token) : token)
         return usage === undefined ? NONE : key(usage)
       })
-      return [base, keys.map(({ token }) => GLOVE80_FN[token] ?? THROUGH)]
+      return shape.fn ? [base, keys.map(({ key: token = '' }) => (shape.fn![token] ? named(shape.fn![token]) : THROUGH))] : [base]
     },
-    letterRows: QWERTY.rows.map((row) => [...row].map((char) => keys.findIndex((each) => each.token === char)).filter((n) => n >= 0)),
-    rows: rows.map((row) => row.length),
-    straight: straight ? undefined : glove80Half(side, true).layout,
+    letterRows: QWERTY.rows.map((row) => [...row].map((char) => keys.findIndex((each) => each.key === char)).filter((n) => n >= 0)),
   }
 }
 
-const GLOVE80_KEYS = GLOVE80.left.flat().length
+function drawnSuggestion(shape: DrawnShape): Suggestion {
+  return {
+    id: shape.id,
+    name: shape.name,
+    about: shape.about,
+    layerNames: shape.layers,
+    known: knownAs(shape.id),
+    homeRowMods: shape.keymap === 'ergo' ? shape.hand!.columns === 5 : undefined,
+    halves: shape.halves.map((_, index) => drawnHalf(shape, index)),
+  }
+}
+
+/** The shapes drawn by hand with this many keys in each half. */
+const drawnFor = (counts: number[]) =>
+  DRAWN.filter((shape) => shape.halves.length === counts.length && shape.halves.every((half, at) => half.rows.flat().length === counts[at])).map(drawnSuggestion)
 
 /** Two halves, each one hand. */
 function splitSuggestions(left: number, right: number): Suggestion[] {
   if (left !== right) return []
-  const glove80: Suggestion[] =
-    left === GLOVE80_KEYS
-      ? [
-          {
-            id: 'glove80',
-            name: 'Glove80',
-            about: 'F keys and digits above the letters, Shift, Ctrl, Backspace, Enter and Space under the thumbs. Media and more arrows with the Fn keys.',
-            layerNames: ['Fn'],
-            known: knownAs('glove80'),
-            halves: [glove80Half('left'), glove80Half('right')],
-          },
-        ]
-      : []
   const hands = handsOf(left).map((hand): Suggestion => ({
     id: handId(hand),
     name: handName(hand),
@@ -546,7 +556,9 @@ function splitSuggestions(left: number, right: number): Suggestion[] {
     homeRowMods: hand.columns === 5,
     halves: [ergoHalf(hand, 'left'), ergoHalf(hand, 'right')],
   }))
-  return [...glove80, ...hands]
+  // What is known to exist comes before what merely adds up, as among the hands.
+  const drawn = drawnFor([left, right])
+  return [...drawn.filter((each) => each.known.length), ...hands, ...drawn.filter((each) => !each.known.length)]
 }
 
 /** Both hands on one board: pressed row by row across both, then the thumb keys. */

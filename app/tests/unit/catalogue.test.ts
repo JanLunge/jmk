@@ -47,7 +47,7 @@ const CATALOGUE: [name: string, counts: number[], id: string, first?: boolean][]
   ['Corne, Piantor', [21, 21], 'ergo-3x6-3', true],
   ['a split of 3 × 6 and 4 thumb keys', [22, 22], 'ergo-3x6-4', true],
   ["Let's Split, Levinson", [24, 24], 'ortho-4x6', true],
-  ['Kyria', [25, 25], 'ergo-3x6-7', true],
+  ['Kyria', [25, 25], 'kyria', true],
   ['Iris', [28, 28], 'ergo-4x6-4', true],
   ['Lily58, Sofle', [29, 29], 'ergo-4x6-5', true],
   ['Nyquist', [30, 30], 'ortho-5x6', true],

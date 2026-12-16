@@ -1,0 +1,265 @@
+import { describe, expect, it } from 'vitest'
+import type { KeySignature } from '../../src/lib/infer'
+import data from '../../src/lib/keyboards.json'
+import { suggestions } from '../../src/lib/suggest'
+import { BOARDS } from '../../src/lib/boards'
+import { KNOWN, knownKeys, knownPicture, matchKnown, type KnownKeyboard } from '../../src/lib/known'
+
+const { controllers } = data as unknown as { controllers: { socket: string; names: string[]; pins: Record<string, number> }[] }
+/** The chip pin at each place of the socket, on a controller of QMK's converters. */
+const controller = (name: string, socket = 'promicro') => controllers.find((each) => each.socket === socket && each.names.includes(name))!.pins
+/** The chip pin at each place of the socket, on a board of the app's. */
+function boardPins(id: string): Record<string, number> {
+  const board = BOARDS.find((each) => each.id === id)!
+  const pins: Record<string, number> = {}
+  for (const [edge, pads] of [['L', board.left], ['R', board.right], ['B', board.bottom ?? []]] as const) {
+    pads.forEach((pad, at) => pad.pin !== undefined && (pins[`${edge}${at + 1}`] = pad.pin))
+  }
+  return pins
+}
+const ELITE_PI = controller('rp2040_ce')
+
+/** A pin by its name: a place in a socket, with an Elite-Pi, an RP2040-Zero, a Pico or a XIAO RP2040 in it; without one, GPn or an nRF52840's Pp.nn (32 pins a port). */
+function chipPin(keyboard: KnownKeyboard, name: string): number {
+  if (keyboard.socket === 'promicro') return ELITE_PI[name]
+  if (keyboard.socket === 'elite_c') return controller('rp2040_ce', 'elite_c')[name]
+  if (keyboard.socket === 'zero') return boardPins('rp2040-zero')[name]
+  if (keyboard.socket === 'pico') return boardPins('pico')[name]
+  if (keyboard.socket === 'xiao') return boardPins('xiao-rp2040')[name]
+  const nrf = /^P(\d)\.(\d+)$/.exec(name)
+  return nrf ? Number(nrf[1]) * 32 + Number(nrf[2]) : Number(name.replace('GP', ''))
+}
+/** A keyboard's keys with another controller in its socket: `pins` is the chip pin at each place. */
+const pressedOn = (keyboard: KnownKeyboard, pins: Record<string, number>) =>
+  keyboard.halves.map((half) => half.rows.flat().map((names): KeySignature => ({ kind: 'link', driven: pins[names[0]], sensed: pins[names[1]], diode: true })))
+
+const byId = (id: string) => KNOWN.find((keyboard) => keyboard.id === id)!
+
+/** The keys of a known keyboard as the wizard finds them, half by half, row by row: on an RP2040, or on its own chip. */
+function pressed(keyboard: KnownKeyboard, leave: (pins: string[]) => boolean = () => false): KeySignature[][] {
+  return keyboard.halves.map((half) =>
+    half.rows.flat().flatMap((pins): KeySignature[] => {
+      if (leave(pins)) return []
+      const [a, b] = pins.map((name) => chipPin(keyboard, name))
+      return [b === undefined ? { kind: 'ground', pin: a } : { kind: 'link', driven: a, sensed: b, diode: true }]
+    }),
+  )
+}
+const names = (keys: KeySignature[][], mcu: 'Rp2040' | 'Nrf52840' = 'Rp2040') => matchKnown(keys, mcu).map((match) => [match.keyboard.id, match.missing])
+
+/** The matches among these keyboards, leaving out others that happen to be wired alike. */
+const among = (ids: string[], found: (string | number)[][]) => found.filter(([id]) => ids.includes(id as string))
+
+describe('matchKnown', () => {
+  it('finds every keyboard from its own keys, first or with others wired just like it', () => {
+    for (const keyboard of KNOWN) {
+      const keys = pressed(keyboard)
+      const mcu = keyboard.halves[0].rows[0][0][0].startsWith('P') ? 'Nrf52840' : 'Rp2040'
+      const [best, ...rest] = matchKnown(keys, mcu)
+      const tied = [best, ...rest.filter((each) => each.inOrder === best.inOrder && each.missing === best.missing)].map((each) => each.keyboard.id)
+      expect(tied, keyboard.id).toContain(keyboard.id)
+    }
+  })
+
+  it('finds each keyboard from its own keys', () => {
+    for (const id of ['lily58/rev1', 'sofle/rev1', 'silakka54', 'ferris/sweep', 'crkbd/rev1:split_3x6_3', 'crkbd/rev4_1/standard:split_3x6_3_ex2']) {
+      expect(names(pressed(byId(id)))[0], id).toEqual([id, 0])
+    }
+  })
+
+  it('tells a Sofle from a Lily58 by its outer thumb key', () => {
+    const both = ['sofle/rev1', 'lily58/rev1']
+    expect(among(both, names(pressed(byId('sofle/rev1'))))).toEqual([['sofle/rev1', 0]])
+    // A Sofle without that key is wired just like a Lily58.
+    expect(among(both, names(pressed(byId('lily58/rev1'))))).toEqual([
+      ['lily58/rev1', 0],
+      ['sofle/rev1', 2],
+    ])
+  })
+
+  it('offers the larger build of a keyboard too, with the keys it has more', () => {
+    expect(among(['crkbd/rev1:split_3x5_3', 'crkbd/rev1:split_3x6_3'], names(pressed(byId('crkbd/rev1:split_3x5_3'))))).toEqual([
+      ['crkbd/rev1:split_3x5_3', 0],
+      ['crkbd/rev1:split_3x6_3', 6],
+    ])
+  })
+
+  it('does not care which way round a key was found', () => {
+    const [left, right] = pressed(byId('lily58/rev1'))
+    const flipped = right.map((key) => (key.kind === 'link' ? { ...key, driven: key.sensed, sensed: key.driven } : key))
+    expect(names([left, flipped])[0]).toEqual(['lily58/rev1', 0])
+  })
+
+  it('tells which half is which where they are wired differently', () => {
+    const [left, right] = pressed(byId('crkbd/rev4_1/standard:split_3x6_3_ex2'))
+    expect(matchKnown([right, left], 'Rp2040')[0]).toMatchObject({ keyboard: { id: 'crkbd/rev4_1/standard:split_3x6_3_ex2' }, halves: [1, 0], missing: 0 })
+  })
+
+  it('tells which half is which by the order the keys were pressed in, where they are wired alike', () => {
+    // A Lily58's right half is its left half's board turned over: the same pins join the same keys,
+    // but pressed from the left they come in the other order.
+    const [left, right] = pressed(byId('lily58/rev1'))
+    expect(matchKnown([right, left], 'Rp2040')[0]).toMatchObject({ keyboard: { id: 'lily58/rev1' }, halves: [1, 0] })
+  })
+
+  it('counts keys not pressed', () => {
+    const keys = pressed(byId('silakka54'), (pins) => pins.join() === 'R3,R8')
+    expect(names(keys)[0]).toEqual(['silakka54', 2])
+  })
+
+  it('finds nothing for a key that is not on the keyboard', () => {
+    const [left, right] = pressed(byId('lily58/rev1'))
+    expect(names([[...left, { kind: 'link', driven: 12, sensed: 13, diode: true }], right])).toEqual([])
+  })
+
+  it('takes no more halves than the keyboard has', () => {
+    const [left, right] = pressed(byId('lily58/rev1'))
+    expect(names([left, right, []])).toEqual([])
+  })
+
+  it('finds a keyboard with a XIAO nRF52840 where its XIAO RP2040 was', () => {
+    expect(names(pressedOn(byId('janus'), boardPins('xiao-nrf52840')), 'Nrf52840')[0]).toEqual(['janus', 0])
+  })
+
+  it('finds a keyboard with an nRF52840 board in its Pro Micro socket', () => {
+    const keys = pressedOn(byId('lily58/rev1'), boardPins('nice-nano'))
+    expect(names(keys, 'Nrf52840')[0]).toEqual(['lily58/rev1', 0])
+    // The same chip pin numbers mean other pads on an RP2040.
+    expect(names(keys)).toEqual([])
+  })
+})
+
+describe('matchKnown on a Glove80', () => {
+  const glove80 = byId('glove80')
+
+  it('finds it from its keys on its own nRF52840', () => {
+    expect(names(pressed(glove80), 'Nrf52840')).toEqual([['glove80', 0]])
+    // The same chip pin numbers mean other pins on an RP2040.
+    expect(names(pressed(glove80))).toEqual([])
+  })
+
+  it('finds it from the first key pressed', () => {
+    const [left] = pressed(glove80)
+    expect(names([[left[0]], []], 'Nrf52840')).toEqual([['glove80', 79]])
+  })
+
+  it('tells which half is which', () => {
+    const [left, right] = pressed(glove80)
+    expect(matchKnown([right, left], 'Nrf52840')[0]).toMatchObject({ keyboard: { id: 'glove80' }, halves: [1, 0], missing: 0 })
+  })
+})
+
+describe('matchKnown on other controllers of a Pro Micro’s shape', () => {
+  // A KB2040 has other chip pins at four pads than an Elite-Pi (QMK's promicro_to_kb2040).
+  const kb2040 = controller('kb2040')
+  const onKb2040 = (keyboard: KnownKeyboard) => pressedOn(keyboard, kb2040)
+
+  it('finds a keyboard whatever controller is in its socket', () => {
+    const corne = byId('crkbd/rev1:split_3x6_3')
+    expect(kb2040.R9).not.toBe(ELITE_PI.R9)
+    expect(names(onKb2040(corne))[0]).toEqual(['crkbd/rev1:split_3x6_3', 0])
+  })
+
+  it('is not settled while the keys pressed fit controllers that put the others on other pins', () => {
+    // The first four keys of a Corne's top row are on pads where a KB2040 and an Elite-Pi have the same pins; the fifth is on R9 (QMK's B1).
+    const all = onKb2040(byId('crkbd/rev1:split_3x6_3'))
+    expect(matchKnown([all[0].slice(0, 4), []], 'Rp2040')[0]).toMatchObject({ keyboard: { id: 'crkbd/rev1:split_3x6_3' }, settled: false })
+    expect(matchKnown([all[0].slice(0, 5), []], 'Rp2040')[0]).toMatchObject({ keyboard: { id: 'crkbd/rev1:split_3x6_3' }, settled: true })
+  })
+
+  it('gives the keys not pressed on the pins of the controller found', () => {
+    const all = onKb2040(byId('crkbd/rev1:split_3x6_3'))
+    const some = [all[0].slice(0, 5), []]
+    const [match] = matchKnown(some, 'Rp2040')
+    expect(knownKeys(match, some)).toEqual(all)
+  })
+})
+
+describe('matchKnown while keys are being pressed', () => {
+  it('guesses from the first few keys of the first half', () => {
+    const [left] = pressed(byId('ferris/sweep'))
+    expect(names([left.slice(0, 1), []])[0]).toEqual(['ferris/sweep', 33])
+  })
+
+  it('guesses with only one half plugged in', () => {
+    const [left] = pressed(byId('silakka54'))
+    expect(names([left.slice(0, 3)])[0]).toEqual(['silakka54', 51])
+  })
+
+  it('puts first the build whose keys come in the order pressed', () => {
+    // A Corne with five columns: its first key is the six-column build's second.
+    const [left] = pressed(byId('crkbd/rev1:split_3x5_3'))
+    const found = matchKnown([left.slice(0, 2), []], 'Rp2040').map((match) => [match.keyboard.id, match.inOrder])
+    expect(among(['crkbd/rev1:split_3x5_3', 'crkbd/rev1:split_3x6_3'], found)).toEqual([
+      ['crkbd/rev1:split_3x5_3', 2],
+      ['crkbd/rev1:split_3x6_3', 0],
+    ])
+  })
+
+  it('still finds a keyboard whose keys were pressed out of order', () => {
+    const [left] = pressed(byId('silakka54'))
+    expect(names([[left[2], left[0], left[1]], []])[0]).toEqual(['silakka54', 51])
+  })
+})
+
+describe('knownKeys', () => {
+  it('gives every key of each half in the keyboard’s order, from a few pressed', () => {
+    const all = pressed(byId('silakka54'))
+    const some = [all[0].slice(0, 3), []]
+    const [match] = matchKnown(some, 'Rp2040')
+    expect(knownKeys(match, some)).toEqual(all)
+  })
+
+  it('turns the keys round as the ones pressed are', () => {
+    const all = pressed(byId('silakka54'))
+    const flip = (key: KeySignature): KeySignature => (key.kind === 'link' ? { ...key, driven: key.sensed, sensed: key.driven } : key)
+    const some = [all[0].slice(0, 3).map(flip), []]
+    const [match] = matchKnown(some, 'Rp2040')
+    expect(knownKeys(match, some)).toEqual(all.map((half) => half.map(flip)))
+  })
+
+  it('gives each half its own pins where the halves are wired differently', () => {
+    const all = pressed(byId('glove80'))
+    const some = [all[0].slice(0, 1), all[1].slice(0, 1)]
+    const [match] = matchKnown(some, 'Nrf52840')
+    expect(knownKeys(match, some)).toEqual(all)
+  })
+
+  it('gives only the halves there are', () => {
+    const all = pressed(byId('glove80'))
+    const [match] = matchKnown([all[0].slice(0, 2)], 'Nrf52840')
+    expect(knownKeys(match, [all[0].slice(0, 2)])).toEqual([all[0]])
+  })
+})
+
+describe('the usual shapes', () => {
+  it('has the rows of the keyboard drawn as it', () => {
+    for (const keyboard of KNOWN.filter((each) => each.shape)) {
+      const shape = suggestions(keyboard.halves.map((half) => half.rows.flat().length)).find((each) => each.id === keyboard.shape)
+      expect(shape?.halves.map((half) => half.rows.join()), keyboard.id).toEqual(keyboard.halves.map((half) => half.rows.map((row) => row.length).join()))
+    }
+  })
+})
+
+describe('knownPicture', () => {
+  it('draws the keyboard as the shape it is given, half after half, the keys pressed lit', () => {
+    const keys = pressed(byId('silakka54'))
+    const [match] = matchKnown([keys[0].slice(0, 2), []], 'Rp2040')
+    const shape = Array.from({ length: 54 }, (_, n) => ({ x: n, y: 0, w: 1, h: 1, r: 0 }))
+    expect(knownPicture(match, [keys[0].slice(0, 2), []], shape)).toEqual({ layout: shape, lit: [0, 1] })
+  })
+
+  it('lights the keys of a half in the place of that half', () => {
+    const keys = pressed(byId('glove80'))
+    const [left, right] = keys
+    const [match] = matchKnown([right.slice(0, 2), left.slice(0, 1)], 'Nrf52840')
+    const shape = Array.from({ length: 80 }, (_, n) => ({ x: n, y: 0, w: 1, h: 1, r: 0 }))
+    expect(knownPicture(match, [right.slice(0, 2), left.slice(0, 1)], shape)?.lit).toEqual([40, 41, 0])
+  })
+
+  it('has nothing to draw with a shape of another number of keys', () => {
+    const keys = pressed(byId('silakka54'))
+    const [match] = matchKnown(keys, 'Rp2040')
+    expect(knownPicture(match, keys, [{ x: 0, y: 0, w: 1, h: 1, r: 0 }])).toBeUndefined()
+  })
+})
