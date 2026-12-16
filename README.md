@@ -56,8 +56,9 @@ What has actually run on hardware:
 - every change is saved to the keyboard by itself, with undo and redo
 - one file holds the whole keyboard (wiring, layout, keymap, lights) to back
   it up or set up the next one
-- brings an RP2040 keyboard over from QMK (keyboard.json or info.json with
-  keymap.c or keymap.json, and config.h for a split's cable) or from the first
+- brings an RP2040 keyboard over from QMK or Vial (keyboard.json or info.json
+  with keymap.c, keymap.json or a layout saved by Vial (.vil, with its tap
+  dances and combos), and config.h for a split's cable) or from the first
   POG and KMK (its pog.json), with its macros and each half's lights,
   saying which keys had no equivalent
 - firmware update from the app in one click, no reset button, both halves of a split

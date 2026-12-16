@@ -144,8 +144,8 @@ key(0x88, 'INTERNATIONAL_2', 'INT2', 'KANA')
 key(0x89, 'INTERNATIONAL_3', 'INT3', 'JYEN')
 key(0x8a, 'INTERNATIONAL_4', 'INT4', 'HENK')
 key(0x8b, 'INTERNATIONAL_5', 'INT5', 'MHEN')
-key(0x90, 'LANGUAGE_1', 'LANG1', 'HAEN')
-key(0x91, 'LANGUAGE_2', 'LANG2', 'HANJ')
+key(0x90, 'LANGUAGE_1', 'LANG1', 'LNG1', 'HAEN')
+key(0x91, 'LANGUAGE_2', 'LANG2', 'LNG2', 'HANJ')
 key(0xe0, 'LEFT_CTRL', 'LCTRL', 'LCTL')
 key(0xe1, 'LEFT_SHIFT', 'LSHIFT', 'LSFT')
 key(0xe2, 'LEFT_ALT', 'LALT', 'LOPT')
@@ -274,6 +274,8 @@ export class KeyReader {
   private readonly skipped = new Map<string, number>()
   /** Keys a keymap names that stand for a macro: QMK's custom keycodes. */
   private readonly namedMacros = new Map<string, number>()
+  /** The file's numbered macros (`M0`, `QK_MACRO_1`): which of these each one became. */
+  private readonly numberedMacros = new Map<number, number>()
   readonly notes: string[] = []
 
   /**
@@ -343,7 +345,7 @@ export class KeyReader {
   }
 
   private text(node: Node): string {
-    if (node.kind === 'num') return String(node.value)
+    if (node.kind === 'num') return node.value > 0xff ? `0x${node.value.toString(16)}` : String(node.value)
     if (node.kind === 'str') return JSON.stringify(node.value)
     if (node.kind === 'or') return node.parts.map((part) => this.text(part)).join(' | ')
     if (node.kind === 'tuple') return `(${node.parts.map((part) => this.text(part)).join(', ')})`
@@ -443,7 +445,8 @@ export class KeyReader {
   /** A key as one of this firmware's own, for anything but a hold-tap. */
   private basic(raw: Node): Basic | undefined {
     const node = this.resolve(raw)
-    if (node.kind === 'num') return { Key: node.value }
+    // A number above 0xff is one of QMK's own codes (Vial writes those it has no name for so), not a key.
+    if (node.kind === 'num') return node.value <= 0xff ? { Key: node.value } : undefined
     if (node.kind !== 'name') return undefined
     const name = this.bare(node.name)
     const args = node.args ?? []
@@ -456,7 +459,8 @@ export class KeyReader {
       if (this.namedMacros.has(node.name)) return { Macro: this.namedMacros.get(node.name)! }
       // QMK's `QK_MACRO_0`, `MACRO_0`, `M0`: the file's macros, read beforehand.
       const macro = /^(?:MACRO_?|M)(\d+)$/.exec(name)
-      if (macro && this.prefix === 'qmk') return { Macro: Number(macro[1]) }
+      const index = macro && this.prefix === 'qmk' ? this.numberedMacros.get(Number(macro[1])) : undefined
+      if (index !== undefined) return { Macro: index }
       return undefined
     }
     switch (name) {
@@ -512,6 +516,12 @@ export class KeyReader {
   }
 
   /** A name in the keymap that types macro `steps`, like a QMK custom keycode handled in process_record_user. */
+  /** The file's macro number `number` (`M0`, `QK_MACRO_0`): two the same become one here. */
+  numberMacro(number: number, steps: MacroStep[], name = `Macro ${number}`) {
+    const index = this.addMacro(steps, name)
+    if (index !== undefined) this.numberedMacros.set(number, index)
+  }
+
   nameMacro(name: string, steps: MacroStep[]) {
     const index = this.addMacro(steps, name)
     if (index !== undefined) this.namedMacros.set(name, index)
