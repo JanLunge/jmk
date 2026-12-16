@@ -21,7 +21,8 @@ test('macro pad: setup finds the matrix, keys type, edits are live and survive a
   await saved(page)
   // A firmware update restarts the keyboard; saved settings must come back.
   await page.click('[data-test=update-firmware]')
-  await expect(page.getByText('update mode')).toBeVisible()
+  // Each is shown for a moment only, one after the other: on a busy machine the first can pass unseen.
+  await expect(page.getByText('update mode').or(page.getByText('Firmware updated; your settings were kept'))).toBeVisible({ timeout: 10_000 })
   await expect(page.locator('[data-test=update-firmware]')).toBeVisible({ timeout: 10_000 })
   await tap(page, 0)
   await expect(typed(page)).toHaveText('afqq')
