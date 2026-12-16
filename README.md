@@ -37,6 +37,7 @@ What has actually run on hardware:
 | RP2350 (Pi Pico 2 and friends) | Compiles, from the same code as the RP2040. Has not run on a board yet. |
 | nRF52840 (nice!nano and friends) | Compiles. will wireup my first bluetooth board soon with it (wireless is not supported yet). |
 | Split keyboards over a cable | Works both with 2 pin and 1pin serial connections; two wires run on any RP2040 pins at 1 Mbaud |
+| Split keyboards with one controller | Works: both halves are one board and one matrix, such as a duplex matrix. The setup marks the left and right halves so their rows and letters run across the gap. |
 | Trackballs (PMW3360/PMW3389) | Both halves of a Svalboard, one pointing, one scrolling |
 | widirng types | Direct pin, matrix, duplex matrix and rotary encoders work |
 | RGB lights (WS2812) | RP2040 only (RP2350: built in, not tried). |
