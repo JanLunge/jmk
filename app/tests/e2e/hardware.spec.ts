@@ -19,7 +19,11 @@ test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
   // Which way is clockwise depends on how the knob was soldered; one click fixes it.
   const before = await typed(page).textContent()
   await page.click('[data-test=nav-hardware]')
+  // The knob's two pins, shown the other way round once the keyboard has the change.
+  const pins = page.locator('[data-test=reverse-0]').locator('..').locator('.mono')
+  const [a, b] = (await pins.textContent())!.split(' + ')
   await page.click('[data-test=reverse-0]')
+  await expect(pins).toHaveText(`${b} + ${a}`)
   await page.click('[data-test=knob-cw-0]')
   await expect(typed(page)).toHaveText(before! + before![1])
 
