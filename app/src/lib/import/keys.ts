@@ -4,8 +4,8 @@
 // (`KC_`, `KC.`) is dropped and the rest looked up in one table of names.
 
 import { textToSteps } from '../keycodes'
-import type { Action, Basic, HoldTapProfile, MacroStep } from '../protocol'
-import { LIMITS } from '../protocol'
+import type { Action, Basic, HoldTapProfile, MacroStep, TapDance } from '../protocol'
+import { LIMITS, NO_DANCE } from '../protocol'
 
 // --- Reading an expression ------------------------------------------------------
 
@@ -276,6 +276,9 @@ export class KeyReader {
   private readonly namedMacros = new Map<string, number>()
   /** The file's numbered macros (`M0`, `QK_MACRO_1`): which of these each one became. */
   private readonly numberedMacros = new Map<number, number>()
+  readonly tapDances: TapDance[] = []
+  /** The file's numbered tap dances (`TD(0)`): which of these each one became. */
+  private readonly numberedDances = new Map<number, number>()
   readonly notes: string[] = []
 
   /**
@@ -337,6 +340,23 @@ export class KeyReader {
     if (node.kind === 'name' && !node.args) {
       const name = this.bare(node.name)
       if (['TRNS', 'TRANSPARENT', '_______', '___', 'TRANS'].includes(name) || node.name === '_______') return 'Transparent'
+    }
+    // KMK's `KC.TD(KC.ESC, KC.CAPS, …, tap_time=200)`: the keys for one tap, two, and on; a hold-tap among them also holds.
+    if (node.kind === 'name' && this.bare(node.name) === 'TD' && this.prefix === 'kmk' && node.args?.length) {
+      const steps = node.args.slice(0, 4).map((arg) => this.fromNode(arg))
+      const part = (action: Action, hold: boolean): Basic =>
+        typeof action !== 'object' || 'TapDance' in action ? 'None' : 'Basic' in action ? (hold ? 'None' : action.Basic) : action.HoldTap[hold ? 'hold' : 'tap']
+      const four = (hold: boolean) => [0, 1, 2, 3].map((at) => (steps[at] ? part(steps[at], hold) : 'None')) as TapDance['taps']
+      if (node.args.length > 4) this.note('Tap dances keep their first four taps.')
+      const time = node.kwargs?.tap_time
+      const term = time?.kind === 'num' && time.value > 0 ? Math.min(time.value, 0xffff) : NO_DANCE.tapping_term_ms
+      return this.addDance({ taps: four(false), holds: four(true), tapping_term_ms: term }) ?? this.skip(this.text(raw))
+    }
+    if (node.kind === 'name' && this.bare(node.name) === 'TD' && node.args?.length === 1) {
+      // A number, or a name from the keymap's enum, like a layer's.
+      const number = this.layerOf(this.resolve(node.args[0]))
+      const index = number === undefined ? undefined : this.numberedDances.get(number)
+      return index === undefined ? this.skip(this.text(raw)) : { TapDance: index }
     }
     const held = this.holdTapOf(node)
     if (held !== null) return held ?? this.skip(this.text(raw))
@@ -520,6 +540,35 @@ export class KeyReader {
   numberMacro(number: number, steps: MacroStep[], name = `Macro ${number}`) {
     const index = this.addMacro(steps, name)
     if (index !== undefined) this.numberedMacros.set(number, index)
+  }
+
+  /**
+   * The file's tap dance number `number`: what one to four taps do and what
+   * holding does after none to three, each a key as written; empty for nothing.
+   */
+  numberDance(number: number, dance: { taps: string[]; holds: string[]; term?: number }) {
+    const slot = (text: string | undefined): Basic => {
+      if (!text) return 'None'
+      const action = this.action(text)
+      if (action === 'Transparent' || 'TapDance' in action) return 'None'
+      return 'Basic' in action ? action.Basic : action.HoldTap.tap
+    }
+    const four = (texts: string[]) => [0, 1, 2, 3].map((at) => slot(texts[at])) as TapDance['taps']
+    const term = dance.term && dance.term > 0 ? Math.min(dance.term, 0xffff) : NO_DANCE.tapping_term_ms
+    const index = this.addDance({ taps: four(dance.taps), holds: four(dance.holds), tapping_term_ms: term })
+    if (index) this.numberedDances.set(number, index.TapDance)
+  }
+
+  /** Add a tap dance; the key that has it, or undefined when no more fit. Two the same become one. */
+  private addDance(dance: TapDance): { TapDance: number } | undefined {
+    const same = this.tapDances.findIndex((each) => JSON.stringify(each) === JSON.stringify(dance))
+    if (same >= 0) return { TapDance: same }
+    if (this.tapDances.length >= LIMITS.tapDances) {
+      this.note(`Only ${LIMITS.tapDances} tap dances fit; the others were left out.`)
+      return undefined
+    }
+    this.tapDances.push(dance)
+    return { TapDance: this.tapDances.length - 1 }
   }
 
   nameMacro(name: string, steps: MacroStep[]) {

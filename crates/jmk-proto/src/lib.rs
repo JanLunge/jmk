@@ -19,6 +19,7 @@ use jmk_core::{
     ComboOptions,
     HoldTapProfile,
     MacroStep,
+    TapDance,
     Wireless,
 };
 use serde::{
@@ -48,8 +49,9 @@ use serde::{
 /// 32 [`jmk_core::Basic::OneShotKey`], [`jmk_core::Basic::OneShotLayer`]
 /// and an OLED display, [`Request::SetDisplay`]; 33 how the display looks
 /// and when it dims and goes dark, [`Request::SetDisplayLook`], and a
-/// picture for it, [`Request::SetDisplayPicture`].
-pub const PROTOCOL_VERSION: u16 = 33;
+/// picture for it, [`Request::SetDisplayPicture`]; 34 tap dances,
+/// [`jmk_core::Action::TapDance`] and [`Request::SetTapDance`].
+pub const PROTOCOL_VERSION: u16 = 34;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -58,12 +60,14 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 15, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 16, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
 pub const MAX_COMBOS: usize = 16;
 pub const MAX_HOLD_TAP_PROFILES: usize = 4;
+/// Tap dances a keymap holds; see [`jmk_core::TapDance`].
+pub const MAX_TAP_DANCES: usize = 16;
 pub const MAX_MATRIX_ROWS: usize = 16;
 pub const MAX_MATRIX_COLS: usize = 24;
 /// Bytes of text in one [`Event::Log`]; longer messages are cut short.
@@ -1435,6 +1439,15 @@ pub enum Request {
         start: u16,
         bytes: Vec<u8, PICTURE_CHUNK>,
     },
+    /// The tap dance with this index, answered with [`Response::TapDance`].
+    /// Protocol 34.
+    GetTapDance(u8),
+    /// Set the tap dance with this index, below [`MAX_TAP_DANCES`]. Keys
+    /// with a [`jmk_core::Action::TapDance`] use it at once. Protocol 34.
+    SetTapDance {
+        index: u8,
+        dance: TapDance,
+    },
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1511,6 +1524,7 @@ pub enum Response {
         start: u16,
         bytes: Vec<u8, PICTURE_CHUNK>,
     },
+    TapDance(TapDance),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -54,7 +54,7 @@ const CATALOGUE: [name: string, counts: number[], id: string, first?: boolean][]
   ['Glove80', [40, 40], 'glove80', true],
 ]
 
-const basics = (action: Action): Basic[] => (typeof action !== 'object' ? [] : 'HoldTap' in action ? [action.HoldTap.tap, action.HoldTap.hold] : [action.Basic])
+const basics = (action: Action): Basic[] => (typeof action !== 'object' ? [] : 'HoldTap' in action ? [action.HoldTap.tap, action.HoldTap.hold] : 'Basic' in action ? [action.Basic] : [])
 /** Every key code a suggestion can send, on any layer of any half, and the modifiers it has to hold. */
 function reach(suggestion: Suggestion) {
   const keys = new Set<number>()

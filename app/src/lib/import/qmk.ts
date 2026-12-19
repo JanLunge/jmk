@@ -83,6 +83,8 @@ export interface QmkKeymap {
   defines?: Map<string, string>
   /** Vial's layout instead of `layers`: per layer, per matrix row, per column. */
   matrix?: string[][][]
+  /** Tap dances by their number in the file: what one to four taps do, and holding after none to three, as keys are written. */
+  tapDances?: Map<number, { taps: string[]; holds: string[]; term?: number }>
   /** What the reader of the keymap's file already knows did not come along. */
   notes?: string[]
   /** keymap.c's custom keycodes and what process_record_user does when one is pressed, call by call. */
@@ -172,7 +174,20 @@ export function parseKeymapC(source: string): QmkKeymap {
     .filter((match) => sequences.has(match[1]))
     .map((match) => ({ keys: sequences.get(match[1])!, action: match[2].trim() }))
 
-  return { layout, layers: Array.from(layers, (layer) => layer ?? []), encoders, combos, numbers, defines, userMacros: userMacrosOf(text) }
+  // Tap dances QMK makes without code of the keymap's own: two keys, or a key and then a layer.
+  const tapDances: NonNullable<QmkKeymap['tapDances']> = new Map()
+  const actions = /tap_dance_actions\s*\[[^\]]*\]\s*=\s*\{/.exec(text)
+  if (actions) {
+    splitTopLevel(braced(text, actions.index)).forEach((entry, order) => {
+      const { index, value } = designated(entry)
+      const call = /^(ACTION_TAP_DANCE_\w+)\s*\(([\s\S]*)\)$/.exec(value)
+      const args = call ? splitTopLevel(call[2]) : []
+      const double = { ACTION_TAP_DANCE_DOUBLE: args[1], ACTION_TAP_DANCE_LAYER_MOVE: `TO(${args[1]})`, ACTION_TAP_DANCE_LAYER_TOGGLE: `TG(${args[1]})` }[call?.[1] ?? '']
+      if (double && args.length === 2) tapDances.set(indexOf(index, order), { taps: [args[0], double], holds: [] })
+    })
+  }
+
+  return { layout, layers: Array.from(layers, (layer) => layer ?? []), encoders, combos, numbers, defines, userMacros: userMacrosOf(text), tapDances }
 }
 
 /** The text inside the parenthesis that opens at `open`. */
@@ -449,6 +464,7 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
     // An empty one (Vial keeps sixteen whether used or not) is no macro.
     if (steps.length) reader.numberMacro(index, steps)
   }
+  for (const [number, dance] of keymap?.tapDances ?? []) reader.numberDance(number, dance)
   for (const macro of keymap?.userMacros ?? []) {
     const steps = macroOf(macro.calls, reader)
     if (steps?.length) reader.nameMacro(macro.name, steps)

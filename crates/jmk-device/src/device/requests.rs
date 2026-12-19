@@ -118,6 +118,17 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 Ok(Response::HoldTapProfiles(self.config.profiles.iter().copied().collect()))
             }
             Request::SetHoldTapProfile { index, profile } => self.set_hold_tap_profile(index, profile),
+            Request::GetTapDance(index) => self
+                .config
+                .tap_dances
+                .get(index as usize)
+                .map(|dance| Response::TapDance(*dance))
+                .ok_or(Error::OutOfRange),
+            Request::SetTapDance { index, dance } => {
+                let slot = self.config.tap_dances.get_mut(index as usize).ok_or(Error::OutOfRange)?;
+                *slot = dance;
+                Ok(Response::Ok)
+            }
             Request::GetCombos => Ok(Response::Combos(self.config.combos.clone())),
             Request::SetCombos(combos) => self.set_combos(combos, out),
             Request::GetComboOptions => Ok(Response::ComboOptions(self.config.combo_options.clone())),

@@ -81,7 +81,7 @@ export function guessAlphas(layer: Action[] | undefined, rows: number[][]): Alph
   const typed = (pos: number): number | undefined => {
     const action = layer?.[pos]
     if (!action || typeof action !== 'object') return undefined
-    const basic = 'HoldTap' in action ? action.HoldTap.tap : action.Basic
+    const basic = 'HoldTap' in action ? action.HoldTap.tap : 'Basic' in action ? action.Basic : undefined
     return typeof basic === 'object' && 'Key' in basic ? basic.Key : undefined
   }
   const score = (alphas: Alphas) => [...letterActions(rows, alphas)].filter(([pos, action]) => typed(pos) === ((action as { Basic: { Key: number } }).Basic.Key)).length

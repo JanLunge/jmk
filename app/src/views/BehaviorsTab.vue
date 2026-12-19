@@ -5,13 +5,14 @@ import ActionPicker from '../components/ActionPicker.vue'
 import KeyboardView from '../components/KeyboardView.vue'
 import MacroEditor from '../components/MacroEditor.vue'
 import { attempt } from '../lib/app'
-import { describeAction, legend } from '../lib/keycodes'
-import type { Action, Combo, HoldTapFlavor, HoldTapProfile } from '../lib/protocol'
+import { describeAction, describeBasic, HOLD_NAMES, legend, TAP_COUNTS } from '../lib/keycodes'
+import type { Action, Combo, HoldTapFlavor, HoldTapProfile, TapDance } from '../lib/protocol'
 import { LIMITS } from '../lib/protocol'
-import { canTuneCombos, knobPositions, setCombos, setProfile, type Session } from '../lib/session'
+import { canTapDance, canTuneCombos, knobPositions, setCombos, setProfile, setTapDance, usedTapDances, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
-type Section = 'hold-tap' | 'combos' | 'macros'
+type Section = 'hold-tap' | 'tap-dance' | 'combos' | 'macros'
+const SECTIONS: Record<Section, string> = { 'hold-tap': 'Hold and tap', 'tap-dance': 'Tap dance', combos: 'Combos', macros: 'Macros' }
 const section = ref<Section>('hold-tap')
 
 // --- Hold-tap ----------------------------------------------------------------
@@ -74,7 +75,35 @@ async function removeCombo() {
   comboIndex.value = Math.max(0, comboIndex.value - 1)
 }
 
-const baseLegend = (pos: number) => (props.session.layers[0]?.[pos] ? legend(props.session.layers[0][pos]) : undefined)
+const baseLegend = (pos: number) => (props.session.layers[0]?.[pos] ? legend(props.session.layers[0][pos], props.session.tapDances) : undefined)
+
+// --- Tap dances ---------------------------------------------------------------
+const isDance = (action: Action | undefined, index: number) => typeof action === 'object' && 'TapDance' in action && action.TapDance === index
+/** Where each tap dance is: the keys on each layer, and the combos, that have it. */
+const danceUses = (index: number) => [
+  ...props.session.layers.flatMap((layer, number) => layer.flatMap((action, pos) => (isDance(action, index) ? [{ layer: number, pos }] : []))),
+]
+const comboUses = (index: number) => props.session.combos.filter((combo) => isDance(combo.action, index)).length
+/** The tap dances a key or combo has. */
+const dances = computed(() => {
+  const used = usedTapDances(props.session)
+  return props.session.tapDances.flatMap((dance, index) => (used.has(index) ? [{ dance, index }] : []))
+})
+const danceKeys = computed(() => [...new Set(dances.value.flatMap(({ index }) => danceUses(index).filter((use) => use.layer === 0).map((use) => use.pos)))])
+const danceSlots = (dance: TapDance) => [
+  ...dance.taps.flatMap((basic, taps) => (basic === 'None' ? [] : [{ when: TAP_COUNTS[taps], what: describeBasic(basic) }])),
+  ...dance.holds.flatMap((basic, taps) => (basic === 'None' ? [] : [{ when: HOLD_NAMES[taps], what: describeBasic(basic) }])),
+]
+const whereName = (use: { layer: number; pos: number }) => {
+  const name = baseLegend(use.pos)?.word ?? baseLegend(use.pos)?.main
+  return `${name ? `the ${name} key` : `key ${use.pos + 1}`}${use.layer ? ` on layer ${use.layer}` : ''}`
+}
+const whereText = (index: number) => {
+  const combos = comboUses(index)
+  const places = [...danceUses(index).map(whereName), ...(combos ? [combos === 1 ? 'a combo' : `${combos} combos`] : [])]
+  return `On ${places.join(', ')}`
+}
+const updateDance = (index: number, change: Partial<TapDance>) => attempt(() => setTapDance(props.session, index, { ...props.session.tapDances[index], ...change }))
 
 // --- Macros ------------------------------------------------------------------
 const macroIndex = ref(0)
@@ -83,8 +112,8 @@ const macroIndex = ref(0)
 <template>
   <div class="behaviours">
     <nav class="col sections">
-      <button v-for="s in ['hold-tap', 'combos', 'macros'] as Section[]" :key="s" class="section" :class="{ on: section === s }" :data-test="'section-' + s" @click="section = s">
-        {{ { 'hold-tap': 'Hold and tap', combos: 'Combos', macros: 'Macros' }[s] }}
+      <button v-for="(name, s) in SECTIONS" :key="s" class="section" :class="{ on: section === s }" :data-test="'section-' + s" @click="section = s">
+        {{ name }}
       </button>
     </nav>
 
@@ -116,6 +145,40 @@ const macroIndex = ref(0)
             </label>
           </div>
         </div>
+      </div>
+
+      <!-- Tap dance ----------------------------------------------------------->
+      <div v-else-if="section === 'tap-dance'" key="tap-dance" class="pane scroll col" data-test="tap-dances">
+        <div class="intro">
+          <h2>One key, more taps</h2>
+          <p class="muted">
+            A tap dance counts how often you tap a key in a row: Escape on one tap, Caps Lock on two, and something else
+            again when held. To make one, pick a key in the Keymap tab and tick <em>Tap dance</em>.
+          </p>
+        </div>
+        <p v-if="!canTapDance(session)" class="note">Update the firmware to use tap dances.</p>
+        <template v-else>
+          <KeyboardView v-if="danceKeys.length" class="dance-board" :layout="session.layout" :legend="baseLegend" :selected="danceKeys" :pressed="session.pressed" :knobs="knobPositions(session)" />
+          <p v-if="!dances.length" class="note">No key has a tap dance yet.</p>
+          <div class="profiles">
+            <div v-for="{ dance, index } in dances" :key="index" class="card col dance-card" :data-test="'dance-' + index">
+              <h3>Tap dance {{ index + 1 }}</h3>
+              <p class="muted small">
+                {{ whereText(index) }}
+              </p>
+              <dl class="dance-slots">
+                <template v-for="slot in danceSlots(dance)" :key="slot.when">
+                  <dt class="muted small">{{ slot.when }}</dt>
+                  <dd>{{ slot.what }}</dd>
+                </template>
+              </dl>
+              <label class="field">Waits {{ dance.tapping_term_ms }} ms for the next tap
+                <input type="range" min="100" max="500" step="10" :value="dance.tapping_term_ms" :data-test="'dance-term-' + index" @change="updateDance(index, { tapping_term_ms: Number(($event.target as HTMLInputElement).value) })" />
+              </label>
+              <p class="muted small">One tap types only once this time has passed, unless the dance can do nothing more or another key follows.</p>
+            </div>
+          </div>
+        </template>
       </div>
 
       <!-- Combos --------------------------------------------------------------->
@@ -270,6 +333,27 @@ const macroIndex = ref(0)
 .flavor input,
 input[type='range'] {
   accent-color: var(--accent);
+}
+
+.dance-board {
+  max-width: min(100%, 560px);
+  flex: none;
+}
+
+.dance-slots {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  margin: 0;
+}
+
+.dance-slots dt {
+  align-self: baseline;
+  text-transform: capitalize;
+}
+
+.dance-slots dd {
+  margin: 0;
 }
 
 .combos {

@@ -47,7 +47,7 @@ What has actually run on hardware:
   without diodes, a duplex matrix, or a mix of them on one board
 - rotary knobs, split keyboards over a serial cable, RGB underglow and
   per-key lights
-- layers, hold-tap, combos (keys together or one after the other, per layer), one-shot modifiers, macros you can record
+- layers, hold-tap, tap dance (one thing on one tap, another on two or more, and when held), combos (keys together or one after the other, per layer), one-shot modifiers, macros you can record
 - keymap editor: click or drag keys, or just type on your normal keyboard to
   fill in key after key
 - puts QWERTY, Colemak, Colemak-DH or Dvorak on the letter keys in one go
@@ -144,7 +144,6 @@ in [docs/internals.md](docs/internals.md).
 ## wishlist
 - [ ] split halves over Bluetooth
 - [ ] more than one Bluetooth host, and a pairing mode
-- [ ] tap dance
 - [ ] key labels for German and other host layouts
 - [ ] a wiring preview while soldering
 - [ ] a registry for sharing keyboards and keymaps (was started, taken out until it works)
