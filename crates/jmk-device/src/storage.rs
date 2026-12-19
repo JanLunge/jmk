@@ -19,6 +19,7 @@ use heapless::Vec;
 use jmk_core::{
     Combo,
     ComboOptions,
+    TapDance,
 };
 use jmk_proto::{
     DisplayConfig,
@@ -38,6 +39,7 @@ use jmk_proto::{
     MAX_INDICATORS,
     MAX_KEYS,
     MAX_POINTERS,
+    MAX_TAP_DANCES,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -196,8 +198,10 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     // defaults after going back to it.
     // The display's look and picture likewise, each after the one before
     // (or its absence). A picture still being sent is not kept.
+    // The tap dances come last, after all three.
+    let dances = config.tap_dances.iter().any(|dance| *dance != TapDance::EMPTY);
     let picture = !config.display_picture.is_empty() && config.display_picture.fits();
-    let look = picture || config.display_look != DisplayLook::DEFAULT;
+    let look = dances || picture || config.display_look != DisplayLook::DEFAULT;
     if config.display.is_some() || look {
         put(buf, &mut used, &config.display)?;
     }
@@ -206,6 +210,11 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     }
     if picture {
         put(buf, &mut used, &config.display_picture)?;
+    } else if dances {
+        put(buf, &mut used, &DisplayPicture::NONE)?;
+    }
+    if dances {
+        put(buf, &mut used, &config.tap_dances)?;
     }
     Some(used)
 }
@@ -257,6 +266,8 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     // And those from before the display's look (protocol 32) here.
     let display_look: DisplayLook = if bytes.is_empty() { DisplayLook::DEFAULT } else { take(&mut bytes)? };
     let display_picture: DisplayPicture = if bytes.is_empty() { DisplayPicture::NONE } else { take(&mut bytes)? };
+    // And those from before tap dances (protocol 33) here.
+    let tap_dances = if bytes.is_empty() { [TapDance::EMPTY; MAX_TAP_DANCES] } else { take(&mut bytes)? };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
@@ -286,6 +297,7 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     config.display = display;
     config.display_look = display_look;
     config.display_picture = display_picture;
+    config.tap_dances = tap_dances;
     Some(())
 }
 
@@ -574,6 +586,35 @@ mod tests {
     }
 
     #[test]
+    fn tap_dances_are_kept_and_only_saved_when_there_are_any() {
+        use jmk_core::Basic;
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        config.display = None;
+        let none = encode(&config, &mut buf).unwrap();
+        let dance = TapDance {
+            taps: [Basic::Key(0x29), Basic::Key(0x39), Basic::None, Basic::None],
+            holds: [Basic::Mods(1), Basic::None, Basic::None, Basic::None],
+            tapping_term_ms: 180,
+        };
+        config.tap_dances[3] = dance;
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(len > none);
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!(loaded.tap_dances[3], dance);
+        assert_eq!(
+            (loaded.display.as_ref(), loaded.display_look, &loaded.display_picture),
+            (None, DisplayLook::DEFAULT, &DisplayPicture::NONE)
+        );
+        // A save from before tap dances has none.
+        config.tap_dances = [TapDance::EMPTY; MAX_TAP_DANCES];
+        assert_eq!(encode(&config, &mut buf).unwrap(), none);
+        assert!(decode(&buf[..none], &mut loaded, false).is_some());
+        assert_eq!(loaded.tap_dances, [TapDance::EMPTY; MAX_TAP_DANCES]);
+    }
+
+    #[test]
     fn the_fullest_configuration_with_a_picture_fits_a_slot() {
         use jmk_core::{
             Basic,
@@ -600,6 +641,9 @@ mod tests {
         config.display_look = DisplayLook { picture_after_s: Some(0), ..DisplayLook::DEFAULT };
         config.display_picture =
             DisplayPicture { width: 128, height: 64, bits: [0xFF; MAX_PICTURE].into_iter().collect() };
+        let biggest = Basic::Consumer(u16::MAX);
+        config.tap_dances =
+            [TapDance { taps: [biggest; 4], holds: [biggest; 4], tapping_term_ms: u16::MAX }; MAX_TAP_DANCES];
         let mut buf = vec![0u8; SLOT_SIZE as usize];
         let len = encode(&config, &mut buf).expect("fits");
         assert!(len < SLOT_SIZE as usize - 1024, "{len} bytes leave too little room");

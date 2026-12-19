@@ -63,7 +63,30 @@ export interface WirelessStatus {
   prefer_bluetooth: boolean
 }
 
-export type Action = 'Transparent' | { Basic: Basic } | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
+export type Action =
+  | 'Transparent'
+  | { Basic: Basic }
+  | { HoldTap: { hold: Basic; tap: Basic; profile: number } }
+  /** Does what the tap dance with this index says for the taps in a row, or a hold (protocol 34). */
+  | { TapDance: number }
+
+/**
+ * One key that does different things when tapped once, twice, three or four
+ * times in a row, and when held (crates/jmk-core, `TapDance`).
+ */
+export interface TapDance {
+  /** What one, two, three and four taps do. */
+  taps: [Basic, Basic, Basic, Basic]
+  /** What holding does on the first press, after one tap, after two and after three. 'None' holds what that many taps do. */
+  holds: [Basic, Basic, Basic, Basic]
+  /** How long the key waits for the next tap, and how long it must be held to count as held. */
+  tapping_term_ms: number
+}
+
+/** A tap dance that does nothing, as every one starts out. */
+export const NO_DANCE: TapDance = { taps: ['None', 'None', 'None', 'None'], holds: ['None', 'None', 'None', 'None'], tapping_term_ms: 200 }
+/** A tap dance that does nothing, whatever its wait. */
+export const isNoDance = (dance: TapDance) => [...dance.taps, ...dance.holds].every((basic) => basic === 'None')
 
 export type HoldTapFlavor = 'TapPreferred' | 'Balanced' | 'HoldPreferred'
 export interface HoldTapProfile {
@@ -525,6 +548,9 @@ export type Request =
   | { GetDisplayPicture: { start: number } }
   /** A part of the picture: `start` 0 begins a new one of this size, each part goes on where the last ended. */
   | { SetDisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
+  /** The tap dance with this index (protocol 34). */
+  | { GetTapDance: number }
+  | { SetTapDance: { index: number; dance: TapDance } }
 
 export type DeviceError =
   | 'Malformed'
@@ -572,6 +598,7 @@ export type Response =
   | { Display: DisplayStatus }
   | { DisplayLook: DisplayLook }
   | { DisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
+  | { TapDance: TapDance }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
@@ -624,6 +651,7 @@ export const LIMITS = {
   /** What firmware before combo options could hold. */
   comboKeysBefore: 4,
   holdTapProfiles: 4,
+  tapDances: 16,
   encoders: 4,
   /** Groups of switches besides the first. */
   moreWiring: 7,

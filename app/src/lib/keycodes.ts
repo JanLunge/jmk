@@ -1,7 +1,7 @@
 // What can be put on a key, with the names people know them by.
 
 import { ALTGR_BIT, charsOf, heldName, keyFor, language, US } from './language'
-import type { Action, Basic, MacroStep, Wireless } from './protocol'
+import type { Action, Basic, MacroStep, TapDance, Wireless } from './protocol'
 
 export interface KeyInfo {
   usage: number
@@ -368,9 +368,24 @@ export function basicLegend(basic: Basic): Legend {
   return { main: `#${basic.Custom}`, sub: 'custom', kind: 'special' }
 }
 
-export function legend(action: Action): Legend {
+/** How many taps each slot of a tap dance is, as words. */
+export const TAP_COUNTS = ['once', 'twice', 'three times', 'four times']
+/** What a tap dance's slots are called: the taps, then a hold after that many taps. */
+export const HOLD_NAMES = ['held', 'tapped, then held', 'tapped twice, then held', 'tapped three times, then held']
+
+/** What to print on a key with a tap dance: its single tap big, its double tap small. */
+function danceLegend(index: number, dance: TapDance | undefined): Legend {
+  const [once, twice] = (dance?.taps ?? []).map(basicLegend)
+  if (!once || (once.kind === 'empty' && (!twice || twice.kind === 'empty'))) return { main: `TD${index + 1}`, sub: 'tap dance', kind: 'special' }
+  const sub = twice && twice.kind !== 'empty' ? `2×: ${twice.word ?? twice.main}` : 'tap dance'
+  return { main: once.main || `TD${index + 1}`, sub, kind: once.kind === 'empty' ? 'special' : once.kind, layer: once.layer }
+}
+
+/** `dances`: the keyboard's tap dances, to show what one does; without, a key with one shows its number. */
+export function legend(action: Action, dances?: TapDance[]): Legend {
   if (action === 'Transparent') return { main: '▽', kind: 'through' }
   if ('Basic' in action) return basicLegend(action.Basic)
+  if ('TapDance' in action) return danceLegend(action.TapDance, dances?.[action.TapDance])
   const tap = basicLegend(action.HoldTap.tap)
   const hold = basicLegend(action.HoldTap.hold)
   return { main: tap.main, sub: `hold: ${hold.word ?? hold.main}`, kind: tap.kind === 'empty' ? hold.kind : tap.kind, layer: hold.layer ?? tap.layer }
@@ -402,9 +417,22 @@ export function describeBasic(basic: Basic): string {
   return `Custom action ${basic.Custom}`
 }
 
-export function describeAction(action: Action): string {
+/** What a tap dance does, slot by slot: "Escape once, Caps Lock twice, Ctrl when held". */
+export function describeDance(dance: TapDance): string {
+  const parts = [
+    ...dance.taps.flatMap((basic, taps) => (basic === 'None' ? [] : [`${describeBasic(basic)} ${TAP_COUNTS[taps]}`])),
+    ...dance.holds.flatMap((basic, taps) => (basic === 'None' ? [] : [`${describeBasic(basic)} when ${HOLD_NAMES[taps]}`])),
+  ]
+  return parts.join(', ') || 'Nothing yet'
+}
+
+export function describeAction(action: Action, dances?: TapDance[]): string {
   if (action === 'Transparent') return 'See-through: uses the key from the layer below'
   if ('Basic' in action) return describeBasic(action.Basic)
+  if ('TapDance' in action) {
+    const dance = dances?.[action.TapDance]
+    return dance ? `Tap dance ${action.TapDance + 1}: ${describeDance(dance)}` : `Tap dance ${action.TapDance + 1}`
+  }
   return `${describeBasic(action.HoldTap.tap)} when tapped, ${describeBasic(action.HoldTap.hold)} when held`
 }
 

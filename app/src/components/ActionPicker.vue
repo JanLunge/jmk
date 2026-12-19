@@ -5,12 +5,14 @@
 // drag it onto any key.
 import { computed, ref, watch } from 'vue'
 import { startDrag, type Dragged } from '../lib/drag'
-import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
+import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, HOLD_NAMES, TAP_COUNTS, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
-import type { Action, Basic } from '../lib/protocol'
+import type { Action, Basic, TapDance } from '../lib/protocol'
+import { NO_DANCE } from '../lib/protocol'
 import { BLUETOOTH_PROFILES } from '../lib/client'
-import { canMouse, canOneShot, canTrackball, hasWirelessKeys, macroLabel, type Session } from '../lib/session'
+import { canMouse, canOneShot, canTapDance, canTrackball, freeTapDance, hasWirelessKeys, macroLabel, setTapDance, type Session } from '../lib/session'
+import { attempt } from '../lib/app'
 import MacroEditor from './MacroEditor.vue'
 
 const props = defineProps<{
@@ -37,7 +39,9 @@ const props = defineProps<{
  */
 const emit = defineEmits<{ change: [action: Action, each?: (before: Action) => Action]; minimize: [on: boolean] }>()
 const holdTapOf = (action: Action) => (typeof action === 'object' && 'HoldTap' in action ? action.HoldTap : undefined)
-const basicOf = (action: Action): Basic => (typeof action === 'object' && 'Basic' in action ? action.Basic : (holdTapOf(action)?.tap ?? 'None'))
+const danceOf = (action: Action) => (typeof action === 'object' && 'TapDance' in action ? action.TapDance : undefined)
+const basicOf = (action: Action): Basic =>
+  typeof action === 'object' && 'Basic' in action ? action.Basic : (holdTapOf(action)?.tap ?? (danceOf(action) === undefined ? 'None' : (props.session.tapDances[danceOf(action)!]?.taps[0] ?? 'None')))
 
 const search = ref('')
 // Looking for a key means wanting to see what is found.
@@ -56,9 +60,59 @@ const slot = ref<'tap' | 'hold'>('tap')
 const holdTap = computed(() => (typeof props.action === 'object' && 'HoldTap' in props.action ? props.action.HoldTap : undefined))
 watch(holdTap, (now) => !now && (slot.value = 'tap'))
 
+// --- Tap dance ---------------------------------------------------------------
+/** The number of the tap dance on the selected key, if it has one. */
+const danceIndex = computed(() => (props.action === undefined ? undefined : danceOf(props.action)))
+const dance = computed<TapDance | undefined>(() => (danceIndex.value === undefined ? undefined : (props.session.tapDances[danceIndex.value] ?? NO_DANCE)))
+/** Which part of a tap dance is being chosen: what that many taps do, or a hold after that many taps. */
+const danceSlot = ref<{ hold: boolean; taps: number }>({ hold: false, taps: 0 })
+/** Where to start once the key just made a tap dance shows as one: at two taps, as one tap is what it did. */
+let startAt: number | undefined
+watch(danceIndex, () => {
+  danceSlot.value = { hold: false, taps: startAt ?? 0 }
+  startAt = undefined
+})
+/** Holds after two or three taps are rare; they show once set. */
+const danceHolds = computed(() => [0, 1, 2, 3].filter((taps) => taps < 2 || dance.value?.holds[taps] !== 'None'))
+const DANCE_TERMS = [120, 150, 175, 200, 250, 300, 400]
+const danceTaps = (taps: number) => (taps === 0 ? '1 tap' : `${taps + 1} taps`)
+
+function changeDance(change: (dance: TapDance) => TapDance) {
+  if (danceIndex.value === undefined || !dance.value) return
+  const index = danceIndex.value
+  attempt(() => setTapDance(props.session, index, change(JSON.parse(JSON.stringify(dance.value)))))
+}
+
+function toggleTapDance() {
+  if (danceIndex.value !== undefined) {
+    // Back to what one tap does; the dance is left for any other key that has it.
+    const tap = dance.value?.taps[0] ?? 'None'
+    emit('change', { Basic: tap }, (before) => (danceOf(before) === undefined ? before : { Basic: basicOf(before) }))
+    return
+  }
+  const index = freeTapDance(props.session)
+  if (index === undefined) return
+  const before = props.action ?? 'Transparent'
+  const two = holdTapOf(before)
+  // What the key did stays its single tap, and its hold its hold.
+  const start: TapDance = { ...NO_DANCE, taps: [basicOf(before), 'None', 'None', 'None'], holds: [two?.hold ?? 'None', 'None', 'None', 'None'] }
+  attempt(async () => {
+    await setTapDance(props.session, index, start)
+    startAt = 1
+    emit('change', { TapDance: index }, () => ({ TapDance: index }))
+  })
+}
+
 /** Put `basic` where the user is pointing: the whole key, or one half of a hold-tap. */
 function choose(basic: Basic) {
   if (props.action === undefined) return
+  if (dance.value) {
+    const { hold, taps } = danceSlot.value
+    return changeDance((now) => {
+      ;(hold ? now.holds : now.taps)[taps] = basic
+      return now
+    })
+  }
   if (!holdTap.value) return emit('change', { Basic: basic })
   // Only the half pointed at changes, on every selected key that has two halves; the others get the key whole.
   const part = slot.value
@@ -104,6 +158,7 @@ function toggleHoldTap() {
 }
 
 const current = computed<Basic | undefined>(() => {
+  if (dance.value) return (danceSlot.value.hold ? dance.value.holds : dance.value.taps)[danceSlot.value.taps]
   if (holdTap.value) return holdTap.value[slot.value]
   return typeof props.action === 'object' && 'Basic' in props.action ? props.action.Basic : undefined
 })
@@ -204,7 +259,7 @@ const summary = computed(() => {
   if (props.action === undefined) return 'Click a key above'
   if ((props.count ?? 1) > 1 && props.mixed) return 'different things'
   if (chosenMacro.value !== undefined && !holdTap.value && props.session.macroNames[chosenMacro.value]) return `Macro: ${macroLabel(props.session, chosenMacro.value)}`
-  return describeAction(props.action)
+  return describeAction(props.action, props.session.tapDances)
 })
 </script>
 
@@ -223,9 +278,13 @@ const summary = computed(() => {
       </div>
 
       <template v-if="action !== undefined && !minimized">
-        <label class="row toggle" title="For example a letter when tapped and Shift when held">
+        <label v-if="!dance" class="row toggle" title="For example a letter when tapped and Shift when held">
           <input type="checkbox" :checked="!!holdTap" data-test="hold-tap" @change="toggleHoldTap" />
           <span>Different when held</span>
+        </label>
+        <label v-if="canTapDance(session) && (dance || freeTapDance(session) !== undefined)" class="row toggle" title="A tap dance: one thing on one tap, another on two or three taps in a row, and when held">
+          <input type="checkbox" :checked="!!dance" data-test="tap-dance" @change="toggleTapDance" />
+          <span>Tap dance</span>
         </label>
         <div v-if="holdTap" class="slots row">
           <button class="slot" :class="{ on: slot === 'tap' }" data-test="slot-tap" @click="slot = 'tap'">
@@ -249,6 +308,22 @@ const summary = computed(() => {
         </optgroup>
       </select>
       <input v-model="search" class="input search" placeholder="Search keys…" data-test="search" />
+    </div>
+
+    <div v-if="dance && !minimized" class="dance row wrap" data-test="dance-slots">
+      <button v-for="taps in 4" :key="'tap' + taps" class="slot" :class="{ on: !danceSlot.hold && danceSlot.taps === taps - 1, unset: dance.taps[taps - 1] === 'None' }" :data-test="`dance-tap-${taps}`" :title="`What the key does when tapped ${TAP_COUNTS[taps - 1]} in a row`" @click="danceSlot = { hold: false, taps: taps - 1 }">
+        <span class="muted small">{{ danceTaps(taps - 1) }}</span>{{ dance.taps[taps - 1] === 'None' ? '—' : describeBasic(dance.taps[taps - 1]) }}
+      </button>
+      <span class="divider" />
+      <button v-for="taps in danceHolds" :key="'hold' + taps" class="slot" :class="{ on: danceSlot.hold && danceSlot.taps === taps, unset: dance.holds[taps] === 'None' }" :data-test="`dance-hold-${taps}`" :title="`What the key does when ${HOLD_NAMES[taps]}. Left empty, it holds what ${taps + 1 === 1 ? 'one tap does' : `${taps + 1} taps do`}.`" @click="danceSlot = { hold: true, taps }">
+        <span class="muted small">{{ HOLD_NAMES[taps] }}</span>{{ dance.holds[taps] === 'None' ? '—' : describeBasic(dance.holds[taps]) }}
+      </button>
+      <span class="grow" />
+      <label class="row feel muted small" title="How long the key waits for another tap, and how long it must be held to count as held">waits
+        <select class="input term" :value="dance.tapping_term_ms" data-test="dance-term" @change="changeDance((now) => ({ ...now, tapping_term_ms: Number(($event.target as HTMLSelectElement).value) }))">
+          <option v-for="ms in DANCE_TERMS.includes(dance.tapping_term_ms) ? DANCE_TERMS : [...DANCE_TERMS, dance.tapping_term_ms].sort((a, b) => a - b)" :key="ms" :value="ms">{{ ms }} ms</option>
+        </select>
+      </label>
     </div>
 
     <div v-show="!minimized" class="tabs row">
@@ -517,6 +592,37 @@ const summary = computed(() => {
 
 .feel {
   gap: 6px;
+}
+
+.dance {
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--panel-2);
+  border: 1px dashed var(--line);
+}
+
+.dance .slot {
+  background: var(--panel);
+}
+
+.dance .slot.on {
+  background: var(--accent-soft);
+}
+
+.dance .slot.unset {
+  color: var(--muted);
+}
+
+.dance .divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 4px;
+  background: var(--line);
+}
+
+.dance .term {
+  width: auto;
 }
 
 .feel .input {

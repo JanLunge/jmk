@@ -32,6 +32,7 @@ import type {
   Request,
   Response,
   SplitStatus,
+  TapDance,
 } from './protocol'
 import { describeError, LIMITS, NO_SCAN, type ScanConfig } from './protocol'
 import type { Transport } from './transport'
@@ -83,6 +84,8 @@ export const INDICATOR_LEVELS_PROTOCOL = 25
 export const indicatorLimit = (protocol: number) => (protocol < INDICATOR_LEVELS_PROTOCOL ? 8 : LIMITS.indicators)
 /** Firmware that looks for I2C devices, such as touchpads, on its free pins. */
 export const FIND_SENSORS_PROTOCOL = 26
+/** Firmware with tap dances: keys that do different things on one, two, three or four taps, and held. */
+export const TAP_DANCE_PROTOCOL = 34
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
 export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
@@ -454,6 +457,16 @@ export class KeyboardClient {
       await this.shared({ SetMacro: { index, start: i, steps: steps.slice(i, i + LIMITS.macroStepsPerChunk) } })
     }
   }
+
+  /** Every tap dance; none on firmware from before them. */
+  async tapDances(): Promise<TapDance[]> {
+    if (this.protocol < TAP_DANCE_PROTOCOL) return []
+    const dances: TapDance[] = []
+    for (let index = 0; index < LIMITS.tapDances; index++) dances.push(await this.expect({ GetTapDance: index }, 'TapDance'))
+    return dances
+  }
+
+  setTapDance = (index: number, dance: TapDance) => this.shared({ SetTapDance: { index, dance } })
 
   async close(): Promise<void> {
     bridge({ op: 'close', channel: this.channel })

@@ -24,8 +24,10 @@ pub use action::{
     MacroStep,
     MouseKeys,
     PointingKey,
+    TapDance,
     Wireless,
     MAX_COMBO_KEYS,
+    MAX_DANCE_TAPS,
 };
 pub use engine::{
     Engine,

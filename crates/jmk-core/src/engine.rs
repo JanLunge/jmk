@@ -9,7 +9,9 @@ use crate::action::{
     HoldTapProfile,
     MacroStep,
     MouseKeys,
+    TapDance,
     Wireless,
+    MAX_DANCE_TAPS,
 };
 use crate::combo::{
     ComboStage,
@@ -49,6 +51,10 @@ pub trait Keymap {
     }
     fn macro_steps(&self, _index: u8) -> &[MacroStep] {
         &[]
+    }
+    /// One without an entry does nothing.
+    fn tap_dance(&self, _index: u8) -> TapDance {
+        TapDance::EMPTY
     }
     /// By the number of the layer: the layers (one bit each) that turn it on
     /// while all of them are on. Nothing, or 0, for a layer without such a
@@ -196,6 +202,7 @@ impl Engine {
             Action::HoldTap { profile, .. } if head.pressed => {
                 Some(head.time + keymap.hold_tap_profile(profile).tapping_term_ms as Millis)
             }
+            Action::TapDance(index) if head.pressed => self.dance(&keymap.tap_dance(index), 0, false).err(),
             _ => None,
         });
         [hold_tap, self.combos.deadline(all_combos(keymap)), self.playback.map(|p| p.next)].into_iter().flatten().min()
@@ -295,6 +302,19 @@ impl Engine {
                     Decision::Wait if force => hold,
                     Decision::Wait => return,
                 },
+                Action::TapDance(index) => match self.dance(&keymap.tap_dance(index), now, force) {
+                    Ok((basic, last_press)) => {
+                        // The taps before the last press are used up; the head
+                        // stands for that press, whose release may still follow.
+                        let mut at = 0;
+                        self.queue.retain(|ev| {
+                            at += 1;
+                            !(at > 1 && at <= last_press + 1 && ev.src == head.src)
+                        });
+                        basic
+                    }
+                    Err(_) => return,
+                },
             };
             force = false;
             self.queue.remove(0);
@@ -333,6 +353,66 @@ impl Engine {
         } else {
             Decision::Wait
         }
+    }
+
+    /// What the tap dance at the front of the queue comes to, with the place
+    /// in the queue of the press it ends on; or, while it can still go
+    /// either way, when it will be decided by the clock. With `force`, or
+    /// once `now` passes that time, it is decided as things are.
+    fn dance(&self, dance: &TapDance, now: Millis, force: bool) -> Result<(Basic, usize), Millis> {
+        let head = self.queue[0];
+        let term = dance.tapping_term_ms as Millis;
+        let tap = |count: usize| dance.taps[count - 1];
+        let held = |count: usize| match dance.holds[count - 1] {
+            Basic::None => tap(count),
+            hold => hold,
+        };
+        // Pressed `count` times so far, the last time at `last_press`.
+        let (mut count, mut last_press, mut down, mut since) = (1, 0, true, head.time);
+        // Another key went down while this one is.
+        let mut interrupted = false;
+        let settled = |count: usize, down: bool| {
+            let more = dance.taps[count..].iter().chain(&dance.holds[count..]).any(|b| *b != Basic::None);
+            !more && !(down && dance.holds[count - 1] != Basic::None)
+        };
+        if settled(count, down) {
+            return Ok((tap(count), last_press));
+        }
+        for (at, ev) in self.queue.iter().enumerate().skip(1) {
+            if ev.time >= since + term {
+                return Ok((if down { held(count) } else { tap(count) }, last_press));
+            }
+            if ev.src == head.src {
+                if ev.pressed {
+                    if count == MAX_DANCE_TAPS {
+                        return Ok((tap(count), last_press));
+                    }
+                    (count, last_press, down, interrupted) = (count + 1, at, true, false);
+                } else {
+                    down = false;
+                    if interrupted {
+                        return Ok((tap(count), last_press));
+                    }
+                }
+                since = ev.time;
+                if settled(count, down) {
+                    return Ok((tap(count), last_press));
+                }
+            } else if ev.pressed {
+                // Another key ends the count; held down, this one may yet be a hold.
+                if !down || dance.holds[count - 1] == Basic::None {
+                    return Ok((tap(count), last_press));
+                }
+                interrupted = true;
+            } else if interrupted {
+                // That key was pressed and let go while this one is down.
+                return Ok((held(count), last_press));
+            }
+        }
+        if force || now >= since + term {
+            return Ok((if down { held(count) } else { tap(count) }, last_press));
+        }
+        Err(since + term)
     }
 
     /// The action for an event and the layer it comes from: the highest

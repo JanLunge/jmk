@@ -7,7 +7,7 @@
 // has its own, and neither can undo the other's work.
 
 import { reactive } from 'vue'
-import type { Action, Combo, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep } from './protocol'
+import type { Action, Combo, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, TapDance } from './protocol'
 import {
   canLight,
   onChange,
@@ -21,6 +21,7 @@ import {
   setMacro,
   setMacroName,
   setProfile,
+  setTapDance,
   touch,
   type Session,
 } from './session'
@@ -35,6 +36,7 @@ interface Snapshot {
   combos: Combo[]
   macros: MacroStep[][]
   macroNames: string[]
+  tapDances: TapDance[]
   letterRows: number[][]
   lighting: LightingConfig
 }
@@ -67,8 +69,8 @@ function of(session: Session): History {
 const text = (value: unknown) => JSON.stringify(value)
 
 function take(session: Session): Snapshot {
-  const { layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, letterRows, lighting } = session
-  return JSON.parse(text({ layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, letterRows, lighting }))
+  const { layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows, lighting } = session
+  return JSON.parse(text({ layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows, lighting }))
 }
 
 function show(history: History) {
@@ -151,6 +153,9 @@ async function restore(session: Session, to: Snapshot): Promise<void> {
   if (text(session.combos) !== text(to.combos)) await setCombos(session, to.combos)
   for (const [index, steps] of to.macros.entries()) {
     if (text(session.macros[index]) !== text(steps)) await setMacro(session, index, steps)
+  }
+  for (const [index, dance] of to.tapDances.entries()) {
+    if (text(session.tapDances[index]) !== text(dance)) await setTapDance(session, index, dance)
   }
   for (const [index, name] of to.macroNames.entries()) {
     if ((session.macroNames[index] ?? '') !== name) await setMacroName(session, index, name)

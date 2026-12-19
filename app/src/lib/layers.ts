@@ -1,7 +1,7 @@
 // A colour per layer, so a layer and the keys that lead to it are found at a glance.
 
 import { legend, type Legend } from './keycodes'
-import type { Action, Basic } from './protocol'
+import type { Action, Basic, TapDance } from './protocol'
 import type { Session } from './session'
 
 /** Colour numbers as stored on the keyboard start at 1; 0 means none was chosen. */
@@ -60,12 +60,12 @@ export function effective(session: Pick<Session, 'layers' | 'layersWith'>, layer
 }
 
 /** What to print on the key at `pos` when `layer` is drawn. A see-through key shows, faintly, what it falls through to; a key that plays a named macro shows the name, as far as it fits. */
-export function layerLegend(session: Pick<Session, 'layers' | 'layersWith' | 'macroNames'>, layer: number, pos: number): Legend | undefined {
+export function layerLegend(session: Pick<Session, 'layers' | 'layersWith' | 'macroNames'> & { tapDances?: TapDance[] }, layer: number, pos: number): Legend | undefined {
   const found = effective(session, layer, pos)
   if (!found) return undefined
-  if (found.layer !== layer && found.action !== 'Transparent') return { ...legend(found.action), kind: 'through' }
+  if (found.layer !== layer && found.action !== 'Transparent') return { ...legend(found.action, session.tapDances), kind: 'through' }
   const { action } = found
-  const drawn = legend(action)
+  const drawn = legend(action, session.tapDances)
   const basic = typeof action === 'object' && 'Basic' in action ? action.Basic : undefined
   const index = typeof basic === 'object' && 'Macro' in basic ? basic.Macro : undefined
   const name = index === undefined ? '' : (session.macroNames[index] ?? '')
@@ -91,7 +91,8 @@ export function heldOn(session: Pick<Session, 'layers' | 'layersWith' | 'pressed
 /** The layer new presses are looked up on first; none on firmware that does not say. */
 export const topLayer = (session: Pick<Session, 'layerAware' | 'activeLayers'>) => (session.layerAware ? 31 - Math.clz32(session.activeLayers | 1) : undefined)
 
-const tapOf = (action: Action): Basic | undefined => (action === 'Transparent' ? undefined : 'Basic' in action ? action.Basic : action.HoldTap.tap)
+const tapOf = (action: Action): Basic | undefined =>
+  action === 'Transparent' || 'TapDance' in action ? undefined : 'Basic' in action ? action.Basic : action.HoldTap.tap
 
 /** How well a key types what `usage` with `mods` held types: 2 exactly, 1 with the modifiers left to other keys, 0 not at all. */
 function types(action: Action, usage: number, mods: number): number {
