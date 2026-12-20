@@ -3,7 +3,7 @@ import { inferWiring, type KeySignature } from '../../src/lib/infer'
 import data from '../../src/lib/keyboards.json'
 import { suggestions } from '../../src/lib/suggest'
 import { BOARDS } from '../../src/lib/boards'
-import { KNOWN, knownKeys, knownPicture, matchKnown, type KnownKeyboard } from '../../src/lib/known'
+import { applyKnownMatch, KNOWN, knownKeys, knownPicture, matchKnown, swapConfirmedMatch, type KnownKeyboard } from '../../src/lib/known'
 
 const { controllers } = data as unknown as { controllers: { socket: string; names: string[]; pins: Record<string, number> }[] }
 /** The chip pin at each place of the socket, on a controller of QMK's converters. */
@@ -294,5 +294,72 @@ describe('knownPicture', () => {
     const keys = pressed(byId('silakka54'))
     const [match] = matchKnown(keys, 'Rp2040')
     expect(knownPicture(match, keys, [{ x: 0, y: 0, w: 1, h: 1, r: 0 }])).toBeUndefined()
+  })
+})
+
+describe('applyKnownMatch and swapConfirmedMatch', () => {
+  it('puts the left half first when the right half of a split is pressed first', () => {
+    const [left, right] = pressed(byId('silakka54'))
+    const [match] = matchKnown([right.slice(0, 3), []], 'Rp2040')
+    expect(match.halves).toEqual([1, 0])
+
+    const applied = applyKnownMatch(match, [
+      { id: 'half-right', keys: right.slice(0, 3) },
+      { id: 'half-left', keys: [] },
+    ])
+    expect(applied?.order).toEqual(['half-left', 'half-right'])
+    expect(applied?.match.halves).toEqual([0, 1])
+    expect(applied?.keysByHalf.get('half-left')).toEqual(left)
+    expect(applied?.keysByHalf.get('half-right')).toEqual(right)
+  })
+
+  it('keeps half order when the left half is pressed first', () => {
+    const [left, right] = pressed(byId('silakka54'))
+    const [match] = matchKnown([left.slice(0, 3), []], 'Rp2040')
+
+    const applied = applyKnownMatch(match, [
+      { id: 'half-left', keys: left.slice(0, 3) },
+      { id: 'half-right', keys: [] },
+    ])
+    expect(applied?.order).toEqual(['half-left', 'half-right'])
+    expect(applied?.match.halves).toEqual([0, 1])
+    expect(applied?.keysByHalf.get('half-left')).toEqual(left)
+    expect(applied?.keysByHalf.get('half-right')).toEqual(right)
+  })
+
+  it('refuses an unsettled match or a split keyboard when only one half is connected', () => {
+    const [sofleLeft, sofleRight] = pressed(byId('sofle/rev1'))
+    const matches = matchKnown([sofleRight.slice(0, 5), []], 'Rp2040')
+    const keyhive = matches.find((m) => m.keyboard.id === 'sofle/keyhive')!
+    expect(keyhive.settled).toBe(false)
+    expect(
+      applyKnownMatch(keyhive, [
+        { id: 'a', keys: sofleRight.slice(0, 5) },
+        { id: 'b', keys: [] },
+      ]),
+    ).toBeUndefined()
+
+    const sofle = matches.find((m) => m.keyboard.id === 'sofle/rev1')!
+    expect(applyKnownMatch(sofle, [{ id: 'only', keys: sofleRight.slice(0, 5) }])).toBeUndefined()
+    const applied = applyKnownMatch(sofle, [
+      { id: 'a', keys: sofleRight.slice(0, 5) },
+      { id: 'b', keys: [] },
+    ])
+    expect(applied?.order).toEqual(['b', 'a'])
+    expect(applied?.keysByHalf.get('b')).toEqual(sofleLeft)
+    expect(applied?.keysByHalf.get('a')).toEqual(sofleRight)
+  })
+
+  it('confirms a one-piece keyboard and flips only split halves on swapConfirmedMatch', () => {
+    const [cheapino] = pressed(byId('cheapino2'))
+    const [single] = matchKnown([cheapino.slice(0, 2)], 'Rp2040')
+    const applied = applyKnownMatch(single, [{ id: 'board', keys: cheapino.slice(0, 2) }])
+    expect(applied?.order).toEqual(['board'])
+    expect(applied?.keysByHalf.get('board')).toEqual(cheapino)
+    expect(swapConfirmedMatch(applied!.match).halves).toEqual([0])
+
+    const [silakkaLeft] = pressed(byId('silakka54'))
+    const [split] = matchKnown([silakkaLeft.slice(0, 2), []], 'Rp2040')
+    expect(swapConfirmedMatch(split).halves).toEqual([1, 0])
   })
 })

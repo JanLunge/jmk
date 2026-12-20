@@ -18,7 +18,7 @@ import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
 import { pictureOf, suggestions, type Suggestion, type SuggestOptions } from '../../lib/suggest'
 import { keyboardsOf } from '../../lib/catalogue'
-import { knownKeys, knownPicture, matchKnown, type KnownKeyboard, type Match } from '../../lib/known'
+import { applyKnownMatch, knownPicture, matchKnown, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
 import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
@@ -499,6 +499,8 @@ export function createWizard(props: { session: Session }) {
   const confirmedKnown = ref<Match>()
   /** The keys as pressed before the keyboard was confirmed, by half: undo goes back to them. */
   let pressedBefore: Map<string, KeySignature[]> | undefined
+  /** Which half was first before the keyboard was confirmed, so undo puts it back too. */
+  let firstBefore: string | undefined
   /**
    * It is the keyboard guessed: every key it has counts as pressed, and its
    * rows are known. One that can have knobs stays to have them turned;
@@ -506,17 +508,20 @@ export function createWizard(props: { session: Session }) {
    */
   function confirmKnown() {
     const guess = knownGuess.value
-    if (!guess) return
+    if (!guess || lonelyHalf.value) return
     const halvesNow = ordered.value
-    const keys = knownKeys(guess.match, halvesNow.map((half) => setupOf(half).collector.keys))
-    if (!keys) return
+    const applied = applyKnownMatch(guess.match, halvesNow.map((half) => ({ id: half.id, keys: setupOf(half).collector.keys })))
+    if (!applied) return
     pressedBefore = new Map(halvesNow.map((half) => [half.id, [...setupOf(half).collector.keys]]))
-    halvesNow.forEach((half, at) => {
+    firstBefore = firstId.value
+    for (const half of halvesNow) {
+      ensure(half)
       const collector = setupOf(half).collector
-      collector.keys = keys[at]
+      collector.keys = applied.keysByHalf.get(half.id)!
       collector.last = undefined
-    })
-    confirmedKnown.value = guess.match
+    }
+    if (halvesNow.length === 2 && applied.order[0] !== halvesNow[0].id) firstId.value = applied.order[0]
+    confirmedKnown.value = applied.match
     rowEnds.value = {}
     bump.value++
     if (!mayHaveKnobs.value) afterKeys()
@@ -528,8 +533,17 @@ export function createWizard(props: { session: Session }) {
    * to the finished keyboard, as its rows are known; else to the rows.
    */
   function afterKeys() {
-    const shape = confirmedKnown.value && knownSuggestion(confirmedKnown.value.keyboard)
-    if (problem.value || !shape || !ordered.value.every((half) => knownRowsOf(half))) return allPressed()
+    const match = confirmedKnown.value
+    const shape = match && knownSuggestion(match.keyboard)
+    if (
+      problem.value ||
+      !match ||
+      !shape ||
+      ordered.value.length !== match.keyboard.halves.length ||
+      !ordered.value.every((half) => knownRowsOf(half))
+    ) {
+      return allPressed()
+    }
     suggestionId.value = shape.id
     byHand.value = false
     suggestLayer.value = 0
@@ -541,7 +555,9 @@ export function createWizard(props: { session: Session }) {
       const collector = setups.get(id)?.collector
       if (collector) collector.keys = keys
     }
+    firstId.value = firstBefore
     pressedBefore = undefined
+    firstBefore = undefined
     confirmedKnown.value = undefined
     bump.value++
   }
@@ -555,7 +571,10 @@ export function createWizard(props: { session: Session }) {
   }
 
   function swapSides() {
-    if (ordered.value.length === 2) firstId.value = ordered.value[1].id
+    if (ordered.value.length === 2) {
+      firstId.value = ordered.value[1].id
+      if (confirmedKnown.value) confirmedKnown.value = swapConfirmedMatch(confirmedKnown.value)
+    }
   }
 
   /** Take back the key found last; right after a keyboard was confirmed, take back that. */

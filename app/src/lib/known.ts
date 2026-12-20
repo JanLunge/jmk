@@ -253,3 +253,45 @@ export function knownKeys(match: Match, pressed: KeySignature[][]): KeySignature
   }
   return result
 }
+
+/** The result of confirming a matched keyboard across the connected halves. */
+export interface ConfirmedMatch {
+  /** Confirmed match normalized so `halves` is in left-to-right order (`[0, 1]` for a split). */
+  match: Match
+  /** Connected half IDs reordered left-first (`order[0]` is the left half). */
+  order: string[]
+  /** Every key of the keyboard, keyed by connected half ID. */
+  keysByHalf: Map<string, KeySignature[]>
+}
+
+/**
+ * Resolves a settled `match` onto the currently connected `halves` (in their
+ * current wizard order). When the right half of a split was pressed first
+ * (`match.halves` is `[1, 0]`), `order` puts the left half first and
+ * `match.halves` is normalized to `[0, 1]` so layout and keymap match the
+ * physical sides. Returns undefined if the match is not settled, does not
+ * match the number of connected halves, or cannot be mapped to chip pins.
+ */
+export function applyKnownMatch(match: Match, halves: { id: string; keys: KeySignature[] }[]): ConfirmedMatch | undefined {
+  if (!match.settled || halves.length !== match.keyboard.halves.length) return undefined
+  const keys = knownKeys(match, halves.map((half) => half.keys))
+  if (!keys) return undefined
+  const keysByHalf = new Map(halves.map((half, at) => [half.id, keys[at]]))
+  if (halves.length === 2 && match.halves[1] === 0) {
+    return {
+      match: { ...match, halves: [0, 1] },
+      order: [halves[1].id, halves[0].id],
+      keysByHalf,
+    }
+  }
+  return {
+    match,
+    order: halves.map((half) => half.id),
+    keysByHalf,
+  }
+}
+
+/** Flips a confirmed split match's half order when the user swaps sides. */
+export function swapConfirmedMatch(match: Match): Match {
+  return match.halves.length === 2 ? { ...match, halves: [match.halves[1], match.halves[0]] } : match
+}
