@@ -1,7 +1,7 @@
 // The first picture and keymap of a keyboard that was just set up: rows from
 // the order the keys were pressed in, and letters from a known arrangement.
 import { hasKey, NO_KEY, UNIT } from './layout'
-import type { Action, KeyGeometry } from './protocol'
+import type { Action, KeyGeometry, MatrixConfig } from './protocol'
 
 /** The three letter rows of an arrangement, ten keys each, top row first. */
 export interface Alphas {
@@ -66,8 +66,40 @@ export function rowFrom(layout: KeyGeometry[], pos: number, limit = ALPHA_ROW_LE
     .map((key) => key.index)
 }
 
-/** The letters of an arrangement on the keys chosen for its rows, and the digits on a fourth row if one is chosen. */
-export function letterActions(rows: number[][], alphas: Alphas): Map<number, Action> {
+/**
+ * Where the keys pressed so far split into two halves, as an index into the
+ * press order, when the wiring makes the cut clear: the two runs use no
+ * common row and no common column. A split keyboard often gives each half its
+ * own column pins and shares the rows, or gives each half its own rows. Keys
+ * pressed in a jumbled order have no clear cut, and this returns undefined.
+ */
+export function suggestSplit(positions: number[], matrix: MatrixConfig): number | undefined {
+  if (matrix === 'None' || !('Matrix' in matrix) || positions.length < 4) return undefined
+  const { rows, cols } = matrix.Matrix
+  const crossings = rows.length * cols.length
+  if (!crossings) return undefined
+  const axis = positions.map((pos) => {
+    const crossing = pos % crossings
+    return { row: Math.floor(crossing / cols.length), col: crossing % cols.length }
+  })
+  const overlap = (to: number, pick: (at: { row: number; col: number }) => number) => {
+    const left = new Set(axis.slice(0, to).map(pick))
+    const right = new Set(axis.slice(to).map(pick))
+    let shared = 0
+    for (const value of left) if (right.has(value)) shared++
+    return shared
+  }
+  let best: { at: number; separation: number; balance: number } | undefined
+  const margin = Math.min(2, Math.floor(positions.length / 2))
+  for (let at = margin; at <= positions.length - margin; at++) {
+    const separation = Math.min(overlap(at, (key) => key.row), overlap(at, (key) => key.col))
+    const balance = Math.abs(at - (positions.length - at))
+    if (!best || separation < best.separation || (separation === best.separation && balance < best.balance)) best = { at, separation, balance }
+  }
+  return best?.separation === 0 ? best.at : undefined
+}
+
+/** The letters of an arrangement on the keys chosen for its rows, and the digits on a fourth row if one is chosen. */export function letterActions(rows: number[][], alphas: Alphas): Map<number, Action> {
   const actions = new Map<number, Action>()
   const texts = [...alphas.rows, NUMBER_ROW]
   rows.slice(0, 4).forEach((row, line) =>
