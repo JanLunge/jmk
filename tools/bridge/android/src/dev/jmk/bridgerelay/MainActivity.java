@@ -2,6 +2,8 @@ package dev.jmk.bridgerelay;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -22,6 +24,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.net.Inet4Address;
@@ -108,6 +111,17 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1f);
         buttons.addView(reconnect, half);
         buttons.addView(pauseButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button copy = new Button(this);
+        copy.setText("Copy");
+        copy.setMinHeight(dp(56));
+        copy.setOnClickListener(v -> {
+            String address = tailscaleAddress();
+            String line = "jmk-bridge --via http://" + (address == null ? "PHONE" : address) + ":" + HttpRelay.PORT
+                    + " --token " + token;
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("jmk-bridge", line));
+            Toast.makeText(this, "Copied the line with the token", Toast.LENGTH_SHORT).show();
+        });
+        buttons.addView(copy, new LinearLayout.LayoutParams(0, -2, 1f));
         reconnect.setText("Reconnect");
 
         root.addView(bridgeText);
