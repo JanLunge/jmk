@@ -94,7 +94,8 @@ impl Relay {
         let response = self.request(reqwest::Method::GET, "/frame.jpg").send().await.context("reaching the relay")?;
         let code = response.status();
         if !code.is_success() {
-            bail!("relay answered {code}");
+            let text = response.text().await.unwrap_or_default();
+            bail!("relay answered {code}: {}", text.trim());
         }
         Ok(response.bytes().await?.to_vec())
     }

@@ -12,8 +12,10 @@ import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
+import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.WindowManager;
@@ -46,8 +48,18 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     private TextView bridgeText;
     private TextView relayText;
     private TextureView preview;
+    private Button pauseButton;
     private Camera camera;
-    private int cameraRotation;
+    private int sensorOrientation;
+    private int previewWidth;
+    private int previewHeight;
+    // The agent's picture is turned by how the phone is held, not by how the
+    // display is turned, so it is upright even with auto-rotate off.
+    private volatile int deviceDegrees;
+    private OrientationEventListener orientation;
+    private DisplayManager.DisplayListener displayListener;
+    // Paused: the camera is off and the agent gets no picture.
+    private static boolean cameraPaused;
 
     // The newest preview frame (NV21).
     private final Object frameLock = new Object();
@@ -86,15 +98,50 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
                 + "window (press its reset button once, or switch Caps Lock four times on the target), then tap "
                 + "Reconnect and enter the bridge's passkey when Android asks.");
         preview = new TextureView(this);
+        pauseButton = new Button(this);
+        pauseButton.setMinHeight(dp(56));
+        pauseButton.setOnClickListener(v -> setCameraPaused(!cameraPaused));
+        showPaused();
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1f);
+        buttons.addView(reconnect, half);
+        buttons.addView(pauseButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        reconnect.setText("Reconnect");
 
         root.addView(bridgeText);
         root.addView(relayText);
-        root.addView(reconnect, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
         root.addView(help);
         LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(-1, 0, 1f);
         fill.topMargin = dp(12);
         root.addView(preview, fill);
         setContentView(root);
+
+        orientation = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int degrees) {
+                // Flat on a table there is no answer: keep the last one.
+                if (degrees == ORIENTATION_UNKNOWN) return;
+                deviceDegrees = ((degrees + 45) / 90 * 90) % 360;
+            }
+        };
+        displayListener = new DisplayManager.DisplayListener() {
+            @Override
+            public void onDisplayAdded(int id) {
+            }
+
+            @Override
+            public void onDisplayRemoved(int id) {
+            }
+
+            @Override
+            public void onDisplayChanged(int id) {
+                // Also catches a turn by 180 degrees, which changes no configuration.
+                turnPreview();
+            }
+        };
 
         if (token == null) token = newToken();
         if (missingPermissions()) {
@@ -102,6 +149,24 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         } else {
             startRelay();
         }
+    }
+
+    private void setCameraPaused(boolean paused) {
+        cameraPaused = paused;
+        if (paused) {
+            closeCamera();
+            synchronized (frameLock) {
+                frame = null;
+            }
+        } else if (!missingPermissions()) {
+            openCamera();
+        }
+        showPaused();
+    }
+
+    private void showPaused() {
+        pauseButton.setText(cameraPaused ? "Share camera" : "Pause camera");
+        preview.setAlpha(cameraPaused ? 0f : 1f);
     }
 
     private TextView text(int sp, int color) {
@@ -180,6 +245,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
                     .append((status[2] & 2) != 0 ? ", CAPS LOCK ON" : "")
                     .append((status[1] & 1) != 0 ? ", pairing window open" : "");
         }
+        line.append(cameraPaused ? "\nCamera: paused, the agent sees nothing" : "\nCamera: shared with the agent");
         bridgeText.setText(line);
         String address = tailscaleAddress();
         relayText.setText((address == null
@@ -193,6 +259,8 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     protected void onResume() {
         super.onResume();
         if (!missingPermissions()) openCamera();
+        if (orientation.canDetectOrientation()) orientation.enable();
+        getSystemService(DisplayManager.class).registerDisplayListener(displayListener, null);
         changed();
         bridgeText.postDelayed(this::tick, 1000);
     }
@@ -213,11 +281,13 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     @Override
     protected void onStop() {
         super.onStop();
+        orientation.disable();
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         closeCamera();
     }
 
     private void openCamera() {
-        if (camera != null) return;
+        if (camera != null || cameraPaused) return;
         if (preview.isAvailable()) {
             startCamera(preview.getSurfaceTexture());
         } else {
@@ -229,6 +299,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
 
                 @Override
                 public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int w, int h) {
+                    turnPreview();
                 }
 
                 @Override
@@ -245,7 +316,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     }
 
     private void startCamera(SurfaceTexture surface) {
-        if (camera != null || missingPermissions()) return;
+        if (camera != null || cameraPaused || missingPermissions()) return;
         try {
             int id = 0;
             Camera.CameraInfo info = new Camera.CameraInfo();
@@ -274,10 +345,11 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
                 params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
             }
             camera.setParameters(params);
-            int degrees = displayDegrees();
-            cameraRotation = (info.orientation - degrees + 360) % 360;
-            camera.setDisplayOrientation(cameraRotation);
+            sensorOrientation = info.orientation;
             Camera.Size size = camera.getParameters().getPreviewSize();
+            previewWidth = size.width;
+            previewHeight = size.height;
+            turnPreview();
             int bytes = size.width * size.height * 3 / 2;
             camera.addCallbackBuffer(new byte[bytes]);
             camera.addCallbackBuffer(new byte[bytes]);
@@ -287,7 +359,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
                     System.arraycopy(data, 0, frame, 0, data.length);
                     frameWidth = size.width;
                     frameHeight = size.height;
-                    frameRotation = cameraRotation;
+                    frameRotation = (sensorOrientation + deviceDegrees) % 360;
                 }
                 cam.addCallbackBuffer(data);
             });
@@ -297,6 +369,26 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
             bridgeText.setText("Camera: " + e);
             closeCamera();
         }
+    }
+
+    /** Turns the preview with the display and keeps the picture's proportions. */
+    private void turnPreview() {
+        if (camera == null) return;
+        int turn = (sensorOrientation - displayDegrees() + 360) % 360;
+        try {
+            camera.setDisplayOrientation(turn);
+        } catch (Exception ignored) {
+        }
+        // The view stretches the picture to fill it: scale it back to fit.
+        float vw = preview.getWidth();
+        float vh = preview.getHeight();
+        if (vw == 0 || vh == 0 || previewWidth == 0) return;
+        float cw = turn % 180 == 0 ? previewWidth : previewHeight;
+        float ch = turn % 180 == 0 ? previewHeight : previewWidth;
+        float scale = Math.min(vw / cw, vh / ch);
+        Matrix matrix = new Matrix();
+        matrix.setScale(cw * scale / vw, ch * scale / vh, vw / 2, vh / 2);
+        preview.setTransform(matrix);
     }
 
     private int displayDegrees() {
@@ -326,9 +418,8 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     @Override
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
-        // The display turned: start the camera again with the new rotation.
-        closeCamera();
-        openCamera();
+        // The display turned or the phone was unfolded.
+        preview.post(this::turnPreview);
     }
 
     /** The newest camera frame as an upright JPEG. */
@@ -338,6 +429,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         int w;
         int h;
         int rotation;
+        if (cameraPaused) throw new IllegalStateException("the camera is paused on the phone");
         synchronized (frameLock) {
             if (frame == null) return null;
             nv21 = frame.clone();

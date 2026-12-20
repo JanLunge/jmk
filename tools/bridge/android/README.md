@@ -41,6 +41,10 @@ for them on first start.
    screen.
    - To chat with the agent on the same phone, use split screen: the
      camera keeps running while the app is visible.
+   - **Pause camera** turns the camera off: the agent's `look` then fails
+     with "the camera is paused on the phone" until you tap **Share camera**.
+   - The agent's picture is turned by how the phone is held, so it is
+     upright even with auto-rotate off.
 4. **Give the agent the line the app shows**, with the token:
    ```sh
    jmk-bridge --via http://100.x.y.z:8765 --token TOKEN look -o screen.jpg
