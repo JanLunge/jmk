@@ -459,7 +459,11 @@ fn device_id() -> [u8; 8] {
 fn bluetooth_address() -> [u8; 6] {
     let low = pac::FICR.deviceaddr(0).read().to_le_bytes();
     let high = pac::FICR.deviceaddr(1).read().to_le_bytes();
-    [low[0], low[1], low[2], low[3], high[0], high[1] | 0xC0]
+    // The bridge goes by an address of its own: computers and phones that
+    // knew the board as a keyboard keep what they learned about it by
+    // address, and would treat the bridge as that keyboard.
+    let first = if cfg!(feature = "bridge") { low[0] ^ 0xB5 } else { low[0] };
+    [first, low[1], low[2], low[3], high[0], high[1] | 0xC0]
 }
 
 /// GPREGRET value that makes the Adafruit nRF52 bootloader stay in UF2 mode

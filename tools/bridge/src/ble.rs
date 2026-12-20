@@ -170,6 +170,12 @@ impl BleLink {
         self.read_status().await
     }
 
+    /// Let the bridge go: it serves one connection at a time, and a phone
+    /// or another computer may want it next.
+    pub async fn close(self) {
+        let _ = self.peripheral.disconnect().await;
+    }
+
     pub async fn send(&mut self, packet: &[u8]) -> Result<()> {
         self.peripheral
             .write(&self.input, packet, WriteType::WithResponse)

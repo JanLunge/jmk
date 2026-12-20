@@ -72,10 +72,8 @@ show up as profiles of the other.
    cargo install --path tools/bridge     # puts jmk-bridge in ~/.cargo/bin
    brew install ffmpeg                   # for `jmk-bridge look`
    ```
-2. **Forget the old keyboard.** If the Mac was ever paired with this board
-   as a keyboard ("JMK Keyboard …"), remove it under System Settings →
-   Bluetooth first.
-3. **Pair.**
+2. **Pair.** The bridge has a Bluetooth address of its own, so a Mac
+   that knew the board as a JMK keyboard does not mix the two up.
    1. Plug the bridge into the target PC, or any USB charger.
    2. Open the pairing window: press reset once, or switch Caps Lock four
       times on the target PC. The light blinks blue.
@@ -85,7 +83,7 @@ show up as profiles of the other.
       passkey.
    4. `status` should then print something like `usb: computer listening;
       caps lock off …`.
-4. **Use it:**
+3. **Use it:**
    ```sh
    jmk-bridge keys win+r                         # Run dialog
    jmk-bridge type "cmd" --enter
@@ -175,9 +173,12 @@ into wdesk:
   - The one exception: dead acute + space decodes as `'` in the Linux
     compose table; Windows types `´` there.
 
+The same test also passed through the Android relay app (phone paired
+with the passkey, 4.9 s): see `android/README.md`.
+
 Not yet tried:
-- a real Windows target
+- a real Windows target. wdesk's Windows VM could not start: the disk was
+  too full.
 - the Mac as the laptop
 - the reset-button window
 - the lights
-- the phone relay

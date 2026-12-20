@@ -48,7 +48,7 @@
 //!   minutes after the reset button is pressed once, and for two minutes
 //!   after Caps Lock is switched four times within three seconds on the
 //!   target computer (with its own keyboard). A pairing at any other time
-//!   gets no keys and is let go. [`HOSTS`] hosts are kept; a new one
+//!   is let go, and its keys are not kept. [`HOSTS`] hosts are kept; a new one
 //!   replaces the oldest.
 //! - Built with `JMK_BRIDGE_PASSKEY=123456` in the environment, pairing needs
 //!   that six-digit code on the host (protection against a third device
@@ -254,7 +254,9 @@ async fn serve(controller: SoftdeviceController<'_>, address: [u8; 6], bonds: Bo
     let bonds = &RefCell::new(bonds);
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name,
-        appearance: &appearance::human_interface_device::KEYBOARD,
+        // Not a keyboard: Android pairs a keyboard by showing a code for it
+        // to type, and answers that code itself, which fails the passkey.
+        appearance: &appearance::UNKNOWN,
     })) else {
         log::error!("the attribute table did not fit");
         return;
@@ -318,9 +320,11 @@ async fn serve_host(
     connection: &GattConnection<'_, '_, DefaultPacketPool>,
     bonds: &RefCell<Bonds<'_>>,
 ) {
-    let open = pairing_open();
-    let _ = connection.raw().set_bondable(open);
-    log::info!("a host connected, pairing window {}", if open { "open" } else { "closed" });
+    // Bonding is always offered; whether a pairing counts is decided when
+    // it completes (see `judge`), so a window opened while the host is
+    // already connected still lets it pair.
+    let _ = connection.raw().set_bondable(true);
+    log::info!("a host connected, pairing window {}", if pairing_open() { "open" } else { "closed" });
     let trusted = Signal::<NoopRawMutex, ()>::new();
     let watch = async {
         if embassy_time::with_timeout(SECURITY_TIMEOUT, trusted.wait()).await.is_err() {

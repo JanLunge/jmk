@@ -154,6 +154,7 @@ async fn main() -> Result<()> {
             let mut link = connect(&cli).await?;
             let status = link.status().await?;
             println!("{}: {status}", link.name());
+            link.close().await;
             Ok(())
         }
         Command::Release => run(&cli, vec![Op::ReleaseAll]).await,
@@ -253,6 +254,12 @@ impl Link {
         }
     }
 
+    async fn close(self) {
+        if let Link::Ble(link) = self {
+            link.close().await;
+        }
+    }
+
     async fn send(&mut self, packet: &[u8]) -> Result<()> {
         match self {
             Link::Ble(link) => link.send(packet).await,
@@ -292,7 +299,9 @@ async fn run_text(cli: &Cli, ops: Vec<Op>, needs_num_lock: bool, caps_off: bool)
         prefix.push(Op::Tap(Stroke { mods: 0, key: layout::NUM_LOCK }));
     }
     prefix.extend(ops);
-    play(cli, &mut link, status, prefix).await
+    let result = play(cli, &mut link, status, prefix).await;
+    link.close().await;
+    result
 }
 
 async fn run(cli: &Cli, ops: Vec<Op>) -> Result<()> {
@@ -306,7 +315,9 @@ async fn run(cli: &Cli, ops: Vec<Op>) -> Result<()> {
     }
     let mut link = connect(cli).await?;
     let status = link.status().await?;
-    play(cli, &mut link, status, ops).await
+    let result = play(cli, &mut link, status, ops).await;
+    link.close().await;
+    result
 }
 
 /// Send the operations and wait until the bridge has typed them all.
