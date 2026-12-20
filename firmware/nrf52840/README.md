@@ -263,6 +263,16 @@ The Nordic SoftDevice Controller and MPSL libraries that get linked in are
 closed source and have their own licence (see the `nrf-sdc` and `nrf-mpsl`
 crates).
 
+## The typing bridge
+
+Built with `--features bridge` (`scripts/bridge.sh`), this firmware is no
+keyboard but a USB keyboard that types what a paired laptop or phone sends
+over Bluetooth, through a service of its own (`src/bridge.rs`). The matrix,
+the keyboard's Bluetooth and sleep are off; USB, the configurator channel,
+flash and the bond table are the same, so `jmk flash` replaces it like any
+other image. The laptop side, set-up and what was tested are in
+`tools/bridge/README.md`.
+
 ## Bringing up a new board
 
 `cargo build --release --features bringup` is for a first start without a

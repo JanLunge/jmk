@@ -43,6 +43,9 @@ sleep-soon = []
 # Bring-up on new hardware: progress in the Bluetooth name, and back to the
 # bootloader after a while without USB. See src/bringup.rs.
 bringup = []
+# The typing bridge instead of a keyboard: types over USB what a paired
+# computer or phone sends over Bluetooth. See src/bridge.rs.
+bridge = []
 
 [profile.release]
 opt-level = "s"
