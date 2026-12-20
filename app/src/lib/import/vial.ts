@@ -56,18 +56,22 @@ function keyOf(code: unknown, dances: Map<number, string>): string {
 /** The keymap a .vil holds, by matrix place: the keyboard's QMK files say where each place is. */
 export function keymapOfVial(vial: VialLayout): QmkKeymap {
   const notes: string[] = []
-  // Tap dances: what a tap does, and a hold if it has one. Double taps have no place here.
+  // Tap dances. One that only taps and holds becomes a plain key or a
+  // hold-tap, which every firmware has; one with a double tap stays a tap dance.
   const dances = new Map<number, string>()
-  let lostTaps = 0
+  const tapDances: NonNullable<QmkKeymap['tapDances']> = new Map()
   for (const [index, dance] of (vial.tap_dance ?? []).entries()) {
     if (!Array.isArray(dance)) continue
-    const [tap, hold, double, tapHold, term] = dance.map((part, at) => (at < 4 ? keyOf(part, new Map()) : part))
-    if (NONE.has(String(tap)) && NONE.has(String(hold))) continue
-    if (!NONE.has(String(double)) || !NONE.has(String(tapHold))) lostTaps++
-    const time = typeof term === 'number' && term > 0 ? `, tap_time=${term}` : ''
-    dances.set(index, NONE.has(String(hold)) ? String(tap) : `HT(${tap}, ${hold}${time})`)
+    const [tap, hold, double, tapHold, term] = dance.map((part, at) => (at < 4 ? keyOf(part, new Map()) : part)) as [string, string, string, string, unknown]
+    const time = typeof term === 'number' && term > 0 ? term : undefined
+    if (!NONE.has(double) || !NONE.has(tapHold)) {
+      const slot = (key: string) => (NONE.has(key) ? '' : key)
+      tapDances.set(index, { taps: [slot(tap), slot(double)], holds: [slot(hold), slot(tapHold)], term: time })
+      continue
+    }
+    if (NONE.has(tap) && NONE.has(hold)) continue
+    dances.set(index, NONE.has(hold) ? tap : `HT(${tap}, ${hold}${time ? `, tap_time=${time}` : ''})`)
   }
-  if (lostTaps) notes.push(`Tap dances keep what a tap and a hold do; what ${lostTaps === 1 ? 'one does' : `${lostTaps} do`} on a double tap was left out.`)
 
   let matrix = vial.layout.map((rows) => rows.map((row) => row.map((code) => keyOf(code, dances))))
   let encoders = vial.encoder_layout?.map((knobs) => knobs.map((turns) => [keyOf(turns?.[0], dances), keyOf(turns?.[1], dances)] as [string, string]))
@@ -106,5 +110,5 @@ export function keymapOfVial(vial: VialLayout): QmkKeymap {
   const overrides = (vial.key_override ?? []).filter((override) => isObject(override) && !NONE.has(String(override.trigger ?? 'KC_NO')))
   if (overrides.length) notes.push(`Key overrides have no place in this firmware; ${overrides.length === 1 ? 'one was' : `${overrides.length} were`} left out.`)
 
-  return { layers: [], matrix, encoders, macros, combos, notes }
+  return { layers: [], matrix, encoders, macros, combos, notes, tapDances }
 }

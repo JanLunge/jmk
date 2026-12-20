@@ -145,6 +145,9 @@ pub enum Action {
         tap: Basic,
         profile: u8,
     },
+    /// Does what the [`TapDance`] with this index says for the number of
+    /// times it is tapped in a row, or held.
+    TapDance(u8),
 }
 
 impl Action {
@@ -179,6 +182,37 @@ pub struct HoldTapProfile {
 impl Default for HoldTapProfile {
     fn default() -> Self {
         Self { flavor: HoldTapFlavor::Balanced, tapping_term_ms: 200, require_prior_idle_ms: 0 }
+    }
+}
+
+/// How many taps in a row a [`TapDance`] tells apart.
+pub const MAX_DANCE_TAPS: usize = 4;
+
+/// One key that does different things when tapped once, twice or more, and
+/// when held. The taps count while each follows the one before within
+/// `tapping_term_ms`; then the key does what that many taps do. Any other
+/// key ends the count at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TapDance {
+    /// What one, two, three and four taps do.
+    pub taps: [Basic; MAX_DANCE_TAPS],
+    /// What holding the key down does: on its first press, after one tap,
+    /// after two and after three. [`Basic::None`] holds what that many taps
+    /// do instead.
+    pub holds: [Basic; MAX_DANCE_TAPS],
+    /// How long the key waits for the next tap, and how long it must be held
+    /// down to count as held.
+    pub tapping_term_ms: u16,
+}
+
+impl TapDance {
+    pub const EMPTY: TapDance =
+        TapDance { taps: [Basic::None; MAX_DANCE_TAPS], holds: [Basic::None; MAX_DANCE_TAPS], tapping_term_ms: 200 };
+}
+
+impl Default for TapDance {
+    fn default() -> Self {
+        Self::EMPTY
     }
 }
 

@@ -327,7 +327,7 @@ const facts = computed(() => {
 })
 
 // --- A conflict, shown as the two keymaps side by side ---------------------------
-const legendOf = (half: Session) => (pos: number) => (half.layers[0]?.[pos] ? legend(half.layers[0][pos]) : undefined)
+const legendOf = (half: Session) => (pos: number) => (half.layers[0]?.[pos] ? legend(half.layers[0][pos], half.tapDances) : undefined)
 /** Positions whose key differs between the halves on any layer. */
 const differing = computed(() => {
   const theirs = partner.value

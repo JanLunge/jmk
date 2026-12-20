@@ -10,6 +10,7 @@ use jmk_core::{
     HoldTapProfile,
     Keymap,
     MacroStep,
+    TapDance,
 };
 use jmk_proto::{
     DisplayConfig,
@@ -39,6 +40,7 @@ use jmk_proto::{
     MAX_MACRO_NAME,
     MAX_MACRO_STEPS,
     MAX_POINTERS,
+    MAX_TAP_DANCES,
 };
 
 pub type MacroName = String<MAX_MACRO_NAME>;
@@ -54,6 +56,8 @@ pub struct Config {
     /// Layers and kind of each combo, by its index. May be shorter than
     /// `combos`: the rest have the defaults.
     pub combo_options: Vec<ComboOptions, MAX_COMBOS>,
+    /// What keys with a [`Action::TapDance`] do, by its index.
+    pub tap_dances: [TapDance; MAX_TAP_DANCES],
     pub meta: Meta,
     pub layout: Vec<KeyGeometry, MAX_KEYS>,
     /// The second rectangles of keys in `layout` made of two.
@@ -131,7 +135,8 @@ impl serde::Serialize for Shared<'_> {
         // Only when there are any, so that a keymap without named macros reads
         // the same as on firmware from before macros had names.
         let lights = (config.lighting.keys, config.lighting.underglow);
-        let parts = !config.key_parts.is_empty();
+        let dances = config.tap_dances.iter().any(|dance| *dance != TapDance::EMPTY);
+        let parts = dances || !config.key_parts.is_empty();
         let with = parts || config.layers_with != [0; MAX_LAYERS];
         let lit = with || lights != Default::default();
         let options = lit || config.combo_options.iter().any(|options| *options != ComboOptions::default());
@@ -158,6 +163,10 @@ impl serde::Serialize for Shared<'_> {
         // And the second rectangles of keys, which came after those.
         if parts {
             out.serialize_element(&config.key_parts)?;
+        }
+        // And the tap dances, which came after those.
+        if dances {
+            out.serialize_element(&config.tap_dances)?;
         }
         out.end()
     }
@@ -209,6 +218,7 @@ impl Config {
             profiles: [Self::DEFAULT_PROFILE; MAX_HOLD_TAP_PROFILES],
             combos: Vec::new(),
             combo_options: Vec::new(),
+            tap_dances: [TapDance::EMPTY; MAX_TAP_DANCES],
             meta: Self::EMPTY_META,
             layout: Vec::new(),
             key_parts: Vec::new(),
@@ -244,6 +254,7 @@ impl Config {
             profiles,
             combos,
             combo_options,
+            tap_dances,
             meta,
             layout,
             key_parts,
@@ -277,6 +288,7 @@ impl Config {
         *profiles = [Self::DEFAULT_PROFILE; MAX_HOLD_TAP_PROFILES];
         combos.clear();
         combo_options.clear();
+        *tap_dances = [TapDance::EMPTY; MAX_TAP_DANCES];
         *meta = Self::EMPTY_META;
         layout.clear();
         key_parts.clear();
@@ -361,6 +373,7 @@ impl Config {
             if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
         self.layers_with = if bytes.is_empty() { [0; MAX_LAYERS] } else { take(&mut bytes)? };
         self.key_parts = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
+        self.tap_dances = if bytes.is_empty() { [TapDance::EMPTY; MAX_TAP_DANCES] } else { take(&mut bytes)? };
         (bytes.is_empty() && parts_fit(&self.key_parts, self.layout.len())).then_some(())
     }
 
@@ -440,6 +453,10 @@ impl Keymap for Config {
 
     fn layers_with(&self) -> &[u8] {
         &self.layers_with
+    }
+
+    fn tap_dance(&self, index: u8) -> TapDance {
+        self.tap_dances.get(index as usize).copied().unwrap_or_default()
     }
 
     fn macro_steps(&self, index: u8) -> &[MacroStep] {

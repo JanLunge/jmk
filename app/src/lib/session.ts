@@ -7,7 +7,7 @@ import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
 import { DEFAULT_LOOK, DISPLAY_LOOK_PROTOCOL, NO_PICTURE, displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
-import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, WIRELESS_PROTOCOL } from './client'
+import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, TAP_DANCE_PROTOCOL, WIRELESS_PROTOCOL } from './client'
 import type { DemoHalf } from './demos'
 import { localPositions, partPins, pointersOf, wiringParts } from './definition'
 import type { Definition, Keymap } from './definition'
@@ -35,8 +35,9 @@ import type {
   PowerConfig,
   Batteries,
   SplitStatus,
+  TapDance,
 } from './protocol'
-import { DEFAULT_POWER, LIMITS } from './protocol'
+import { DEFAULT_POWER, isNoDance, LIMITS, NO_DANCE } from './protocol'
 import { bounds, gridLayout, hasKey, NO_KEY, UNIT } from './layout'
 import type { Transport } from './transport'
 import { VirtualTransport } from './transport'
@@ -61,6 +62,8 @@ export interface Session {
   macros: MacroStep[][]
   /** What the user calls each macro; empty for one without a name. */
   macroNames: string[]
+  /** What keys with a tap dance do, by its number; empty on firmware from before them. */
+  tapDances: TapDance[]
   /** The key positions of the top, home and bottom row of letters; empty rows when never told. */
   letterRows: number[][]
   split: SplitStatus
@@ -396,6 +399,8 @@ export const canMouse = (session: Session) => session.info.protocol >= MOUSE_PRO
 /** From this protocol on, any key and any layer can be one-shot: for the next key only. */
 export const ONE_SHOT_PROTOCOL = 32
 export const canOneShot = (session: Session) => session.info.protocol >= ONE_SHOT_PROTOCOL
+/** From this protocol on, a key can do different things when tapped once, twice or more, and held. */
+export const canTapDance = (session: Session) => session.info.protocol >= TAP_DANCE_PROTOCOL
 /** Firmware that drives trackballs and has keys for them. */
 export const canTrackball = (session: Session) => session.info.protocol >= POINTING_PROTOCOL
 /** Firmware that keeps a list of trackballs and trackpads, set up from the Hardware tab. */
@@ -442,6 +447,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     combos: [],
     macros: [],
     macroNames: [],
+    tapDances: [],
     letterRows: [[], [], []],
     split: { ...NO_SPLIT },
     lighting: noLighting(),
@@ -528,6 +534,7 @@ export async function refresh(session: Session): Promise<void> {
   const names: string[] = []
   if (canNameMacros(session)) for (let index = 0; index < LIMITS.macros; index++) names.push(await client.macroName(index))
   session.macroNames = names
+  session.tapDances = await client.tapDances()
   session.letterRows = canKeepLetterRows(session) ? await client.letterRows() : [[], [], []]
   session.lighting = canLight(session) ? await client.lighting() : noLighting()
   if (canIndicate(session)) session.indicators = await client.indicators()
@@ -772,6 +779,35 @@ export function setMacro(session: Session, index: number, steps: MacroStep[]): P
   return sendNewest(session, 'macro' + index, () => session.client.setMacro(index, steps))
 }
 
+export function setTapDance(session: Session, index: number, dance: TapDance): Promise<void> {
+  session.tapDances[index] = dance
+  return sendNewest(session, 'tapDance' + index, () => session.client.setTapDance(index, dance))
+}
+
+/** The numbers of the tap dances a key or combo has. */
+export function usedTapDances(session: Pick<Session, 'layers' | 'combos'>): Set<number> {
+  const used = new Set(session.layers.flat().flatMap((action) => (typeof action === 'object' && 'TapDance' in action ? [action.TapDance] : [])))
+  for (const combo of session.combos) if (typeof combo.action === 'object' && 'TapDance' in combo.action) used.add(combo.action.TapDance)
+  return used
+}
+
+/**
+ * The number of a tap dance no key or combo has, to make a new one in: one
+ * that does nothing yet if there is one, or else one left over from a key
+ * that became something else.
+ */
+export function freeTapDance(session: Session): number | undefined {
+  const used = usedTapDances(session)
+  const free = [...session.tapDances.keys()].filter((index) => !used.has(index))
+  return free.find((index) => isNoDance(session.tapDances[index])) ?? free[0]
+}
+
+/** What a tap dance's single tap does: what a key gets on firmware that has no tap dances. */
+export function withoutTapDances(action: Action, dances: TapDance[] | undefined): Action {
+  if (typeof action !== 'object' || !('TapDance' in action)) return action
+  return { Basic: dances?.[action.TapDance]?.taps[0] ?? 'None' }
+}
+
 export function setMacroName(session: Session, index: number, name: string): Promise<void> {
   const fitted = fitName(name)
   session.macroNames[index] = fitted
@@ -874,6 +910,8 @@ export function exportKeymap(session: Session): Keymap {
       layerColors: session.layerColors.slice(0, session.layers.length),
       layersWith: session.layers.map((_, layer) => session.layersWith[layer] ?? 0),
       macroNames: [...Array(LIMITS.macros).keys()].map((index) => session.macroNames[index] ?? ''),
+      // Only when there are any, so a keymap without them reads as before.
+      tapDances: session.tapDances.some((dance) => !isNoDance(dance)) ? session.tapDances : undefined,
     }),
   )
 }
@@ -882,9 +920,13 @@ export function exportKeymap(session: Session): Keymap {
 export async function applyKeymap(session: Session, keymap: Keymap): Promise<void> {
   const { client } = session
   await client.setLayerCount(Math.max(1, keymap.layers.length))
-  for (const [index, layer] of keymap.layers.entries()) await client.setActions(index, 0, layer)
+  const dances = canTapDance(session)
+  if (dances) for (let index = 0; index < LIMITS.tapDances; index++) await client.setTapDance(index, keymap.tapDances?.[index] ?? NO_DANCE)
+  // Firmware from before tap dances gets what one tap does.
+  const fit = (action: Action) => (dances ? action : withoutTapDances(action, keymap.tapDances))
+  for (const [index, layer] of keymap.layers.entries()) await client.setActions(index, 0, layer.map(fit))
   for (const [index, profile] of keymap.profiles.slice(0, LIMITS.holdTapProfiles).entries()) await client.setProfile(index, profile)
-  await client.setCombos(keymap.combos.slice(0, LIMITS.combos))
+  await client.setCombos(keymap.combos.slice(0, LIMITS.combos).map((combo) => ({ ...combo, action: fit(combo.action) })))
   for (let index = 0; index < LIMITS.macros; index++) await client.setMacro(index, keymap.macros[index] ?? [])
   if (canColorLayers(session)) await client.setLayerColors((keymap.layerColors ?? []).slice(0, session.info.max_layers))
   if (canJoinLayers(session)) await client.setLayersWith(keymap.layersWith ?? [])

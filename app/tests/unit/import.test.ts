@@ -234,6 +234,27 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     expect(opened.notes.join(' ')).toContain('LOCKOUT')
   })
 
+  it('keeps the tap dances QMK makes from two keys, or a key and a layer', () => {
+    const withDances = keymapC
+      .replace('enum layers { _BASE, _NAV };', 'enum layers { _BASE, _NAV };\nenum dances { TD_ESC_CAPS, TD_Q_NAV, TD_OWN };')
+      .replace('KC_Q,    KC_W,  LT(_NAV, KC_E),', 'TD(TD_ESC_CAPS), TD(TD_Q_NAV), TD(TD_OWN),')
+      .concat(`
+tap_dance_action_t tap_dance_actions[] = {
+    [TD_ESC_CAPS] = ACTION_TAP_DANCE_DOUBLE(KC_ESC, KC_CAPS),
+    [TD_Q_NAV] = ACTION_TAP_DANCE_LAYER_MOVE(KC_Q, _NAV),
+    [TD_OWN] = ACTION_TAP_DANCE_FN(dance_own),
+};`)
+    const opened = readKeyboardFiles([file('keyboard.json', qmkSplit), file('keymap.c', withDances), file('config.h', configH)])
+    const [base] = opened.definition.keymap.layers
+    expect(base.slice(0, 3)).toEqual([{ TapDance: 0 }, { TapDance: 1 }, { Basic: 'None' }])
+    expect(opened.definition.keymap.tapDances).toEqual([
+      { taps: [{ Key: 0x29 }, { Key: 0x39 }, 'None', 'None'], holds: ['None', 'None', 'None', 'None'], tapping_term_ms: 200 },
+      { taps: [{ Key: 0x14 }, { ToLayer: 1 }, 'None', 'None'], holds: ['None', 'None', 'None', 'None'], tapping_term_ms: 200 },
+    ])
+    // One with code of its own cannot come along, and says so.
+    expect(opened.notes.join(' ')).toMatch(/Left empty.*TD\(/)
+  })
+
   it('asks for the keyboard file when only a keymap is picked, and for config.h when the cable pins are missing', () => {
     expect(() => readKeyboardFiles([file('keymap.c', keymapC)])).toThrow(/keyboard.json or info.json/)
     expect(() => readKeyboardFiles([file('keyboard.json', qmkSplit)])).toThrow(/config\.h/)
@@ -328,13 +349,19 @@ describe('a layout saved by Vial', () => {
     expect(opened.notes.join(' ')).not.toMatch(/layers/)
   })
 
-  it('keeps a tap dance’s tap and hold, with its own timing', () => {
+  it('keeps a tap dance that only taps and holds as a hold-tap, with its own timing', () => {
     // TD(0): A, Ctrl when held, after 180 ms.
     expect(base[3]).toEqual({ HoldTap: { hold: { Mods: 0x01 }, tap: { Key: 0x04 }, profile: 1 } })
-    // TD(1): space, layer 1 when held; its double tap is gone.
-    expect(base[rightStart + 3]).toEqual({ HoldTap: { hold: { MomentaryLayer: 1 }, tap: { Key: 0x2c }, profile: 0 } })
     expect(definition.keymap.profiles.map((profile) => profile.tapping_term_ms)).toEqual([200, 180])
-    expect(opened.notes.join(' ')).toMatch(/double tap/)
+  })
+
+  it('keeps a tap dance with a double tap as a tap dance', () => {
+    // TD(1): space, Enter on a double tap, layer 1 when held.
+    expect(base[rightStart + 3]).toEqual({ TapDance: 0 })
+    expect(definition.keymap.tapDances).toEqual([
+      { taps: [{ Key: 0x2c }, { Key: 0x28 }, 'None', 'None'], holds: [{ MomentaryLayer: 1 }, 'None', 'None', 'None'], tapping_term_ms: 200 },
+    ])
+    expect(opened.notes.join(' ')).not.toMatch(/double tap/)
   })
 
   it('brings its macros along under their own numbers, empty ones left out', () => {
@@ -458,6 +485,15 @@ describe('a pog.json from POG v1', () => {
     expect(definition.halves[1].lighting?.leds).toHaveLength(4)
     expect(definition.lighting?.underglow).toEqual({ effect: 'Breathing', hue: 170, sat: 200, val: 120, speed: 75 })
     expect(opened.notes.join(' ')).toMatch(/RGB_TOG/)
+  })
+
+  it('keeps KMK tap dances, a hold-tap among their keys holding too', () => {
+    const keymap = [pog1.keymap[0], pog1.keymap[1].map((key) => (key === 'KC.NO' ? 'KC.TD(KC.ESC, KC.CAPS, KC.HT(KC.F1, KC.LCTL), tap_time=250)' : key))]
+    const { definition } = readKeyboardFiles([file('pog.json', { ...pog1, keymap })])
+    expect(definition.keymap.layers[1].filter((action) => typeof action === 'object' && 'TapDance' in action)).toEqual([{ TapDance: 0 }])
+    expect(definition.keymap.tapDances).toEqual([
+      { taps: [{ Key: 0x29 }, { Key: 0x39 }, { Key: 0x3a }, 'None'], holds: ['None', 'None', { Mods: 0x01 }, 'None'], tapping_term_ms: 250 },
+    ])
   })
 
   it('turns down pins it cannot place', () => {

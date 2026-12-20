@@ -194,6 +194,11 @@ fn saves_of_every_earlier_firmware_load_whole() {
         let expected = if scans { scan() } else { ScanConfig::default() };
         assert_eq!(kb.request(Request::GetScan), Response::Scan(expected), "scan settings after a save from {version}");
         assert_eq!(
+            kb.request(Request::GetTapDance(0)),
+            Response::TapDance(jmk_core::TapDance::EMPTY),
+            "tap dances after a save from {version}"
+        );
+        assert_eq!(
             kb.request(Request::GetDoubles),
             Response::Doubles(Default::default()),
             "doubles after a save from {version}"

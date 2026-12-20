@@ -2963,3 +2963,38 @@ fn a_picture_is_sent_in_parts_kept_and_shown_when_idle() {
     rig.ok(Request::SetDisplayPicture { width: 0, height: 0, start: 0, bytes: Default::default() });
     assert_eq!(picture_of(&mut rig), (0, 0, vec![]));
 }
+
+#[test]
+fn a_tap_dance_counts_taps_and_follows_to_the_other_half() {
+    use jmk_core::TapDance;
+    let dance =
+        TapDance { taps: [Basic::Key(kc::ESCAPE), Basic::Key(kc::A), Basic::None, Basic::None], ..TapDance::EMPTY };
+    let mut rig = Rig::new(Wiring::direct(&[7]));
+    rig.ok(Request::SetHardware(direct(&[7])));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [Action::TapDance(2)].into_iter().collect() });
+    assert_eq!(rig.kb.request(Request::SetTapDance { index: 16, dance }), Response::Error(Error::OutOfRange));
+    rig.ok(Request::SetTapDance { index: 2, dance });
+    let tap = |rig: &mut Rig| {
+        rig.kb.set_key(0, true);
+        rig.run(30);
+        rig.kb.set_key(0, false);
+        rig.run(30);
+    };
+    // Twice is the last it knows, so it types at once.
+    tap(&mut rig);
+    tap(&mut rig);
+    assert_eq!(rig.out(), ["00:04", "00:"]);
+    tap(&mut rig);
+    assert!(rig.out().is_empty());
+    rig.run(250);
+    assert_eq!(rig.out(), ["00:29", "00:"]);
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(rig.kb.request(Request::GetTapDance(2)), Response::TapDance(dance));
+
+    let (mut left, mut right) = saved_pair();
+    left.ok(Request::SetTapDance { index: 0, dance });
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    assert_eq!(right.kb.request(Request::GetTapDance(0)), Response::TapDance(dance));
+}

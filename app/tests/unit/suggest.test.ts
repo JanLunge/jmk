@@ -4,7 +4,7 @@ import type { Action } from '../../src/lib/protocol'
 import { fitKeyboard, suggestions, type SuggestOptions } from '../../src/lib/suggest'
 
 const options: SuggestOptions = { alphas: 'qwerty', mac: false, homeRowMods: true }
-const tapOf = (action: Action) => (typeof action === 'object' && 'HoldTap' in action ? action.HoldTap.tap : typeof action === 'object' ? action.Basic : undefined)
+const tapOf = (action: Action) => (typeof action === 'object' && 'HoldTap' in action ? action.HoldTap.tap : typeof action === 'object' && 'Basic' in action ? action.Basic : undefined)
 const usage = (action: Action) => {
   const tap = tapOf(action)
   return typeof tap === 'object' && 'Key' in tap ? tap.Key : undefined

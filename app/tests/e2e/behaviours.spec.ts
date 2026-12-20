@@ -1,6 +1,6 @@
 // Behaviours: macros and combos, set up and tried on the keyboard.
 import { expect, test } from '@playwright/test'
-import { chord, openDemo, pace, runWizard, saved, tap, typed } from './helpers'
+import { chord, hold, openDemo, pace, pastTappingTerm, release, runWizard, saved, tap, typed } from './helpers'
 
 test('macros and combos', async ({ page }) => {
   await openDemo(page, 'macropad')
@@ -114,4 +114,79 @@ test('a macro is named and recorded right in the keymap', async ({ page }) => {
   await page.click('[data-test=macro-slot-2]')
   await expect(page.locator('[data-test=macro-name]')).toHaveValue('Greet')
   await expect(steps).toHaveCount(6)
+})
+
+test('a tap dance: one tap, two taps and held each do their own', async ({ page }) => {
+  const pause = () => page.waitForTimeout(process.env.SHOTS ? 900 : 0)
+  await openDemo(page, 'macropad')
+  await runWizard(page)
+  // The pad's keys are A, B, C…; the first becomes a tap dance that keeps A for one tap.
+  await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
+  await pause()
+  await page.check('[data-test=tap-dance]')
+  await expect(page.locator('[data-test=dance-tap-1]')).toContainText('A')
+  // Two taps are next to choose.
+  await expect(page.locator('[data-test=dance-tap-2]')).toHaveClass(/on/)
+  await pause()
+  await page.click('.picker [data-usage="27"]') // X
+  await page.click('[data-test=dance-hold-0]')
+  await page.click('.picker [data-usage="225"]') // Left Shift
+  // A wait long enough for a test machine under load.
+  await page.fill('[data-test=dance-term]', '400')
+  await page.press('[data-test=dance-term]', 'Enter')
+  await expect(page.locator('[data-test=action-description]')).toContainText('Tap dance 1: A once, X twice, Left Shift when held')
+  await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('2×: X')
+  if (process.env.SHOTS) await page.locator('.picker').screenshot({ path: `${process.env.SHOTS}/tap-dance-picker.png` })
+  await pause()
+
+  await tap(page, 0, 60)
+  await pace(page, 500)
+  await expect(typed(page)).toHaveText('a')
+  await tap(page, 0, 60)
+  await tap(page, 0, 60)
+  await expect(typed(page)).toHaveText('ax')
+  await hold(page, 0)
+  await pastTappingTerm(page)
+  await pace(page, 200)
+  await tap(page, 1)
+  await release(page, 0)
+  await expect(typed(page)).toHaveText('axB')
+  await pause()
+
+  // The Behaviours tab lists it, and where it is.
+  await page.click('[data-test=nav-behaviours]')
+  await page.click('[data-test=section-tap-dance]')
+  const card = page.locator('[data-test=dance-0]')
+  await expect(card).toContainText('Tap dance 1')
+  await expect(card).toContainText('twice')
+  await expect(card).toContainText('Waits 400 ms')
+  await expect(card).toContainText('On the A key')
+  await pause()
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tap-dance-behaviours.png` })
+
+  // Any wait can be typed in; one too short becomes the shortest there is.
+  const ms = page.locator('[data-test=dance-term-ms-0]')
+  await ms.fill('333')
+  await ms.press('Enter')
+  await expect(card).toContainText('Waits 333 ms')
+  if (process.env.SHOTS) {
+    await card.scrollIntoViewIfNeeded()
+    await card.screenshot({ path: `${process.env.SHOTS}/tap-dance-wait.png` })
+  }
+  await ms.fill('5')
+  await ms.press('Enter')
+  await expect(card).toContainText('Waits 50 ms')
+  await expect(ms).toHaveValue('50')
+
+  // Off again: the key types A at once.
+  await page.click('[data-test=nav-keymap]')
+  await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
+  await page.uncheck('[data-test=tap-dance]')
+  await expect(page.locator('[data-test=action-description]')).toHaveText('A')
+  await saved(page)
+  await page.click('[data-test=nav-behaviours]')
+  await page.click('[data-test=section-tap-dance]')
+  await expect(page.locator('[data-test=tap-dances]')).toContainText('No key has a tap dance yet')
 })

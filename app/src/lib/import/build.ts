@@ -74,6 +74,7 @@ export function keymapOf(layers: Action[][], reader: KeyReader, combos: Keymap['
     combos: combos.slice(0, LIMITS.combos),
     macros: reader.macros,
     macroNames: reader.macroNames,
+    ...(reader.tapDances.length ? { tapDances: reader.tapDances } : {}),
   }
 }
 
