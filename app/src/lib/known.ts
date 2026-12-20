@@ -34,7 +34,7 @@ export interface KnownKeyboard {
 }
 
 /** A controller of a Pro Micro's or Elite-C's shape with an RP2040, as QMK's converters have it. */
-interface Controller {
+export interface Controller {
   socket: string
   /** QMK's names for it: controllers with the same pins in the same places are one. */
   names: string[]
@@ -44,6 +44,8 @@ interface Controller {
 
 export const KNOWN = (data as unknown as { keyboards: KnownKeyboard[] }).keyboards
 const CONTROLLERS = (data as unknown as { controllers: Controller[] }).controllers
+/** Minimum keys pressed before the wizard offers known-keyboard matches. */
+export const MIN_KNOWN_KEYS = 1
 
 /** One way to name a chip's pins as a keyboard's data does. */
 export interface Naming {
@@ -62,13 +64,13 @@ const fits = (naming: Naming, keyboard: KnownKeyboard) => socketOf(naming.socket
  * a socket, once for each controller with this chip that fits one (QMK's
  * converters, and the app's own boards), and by the chip's own names.
  */
-function namings(mcu: Mcu): Naming[] {
+function namings(mcu: Mcu, controllers = CONTROLLERS): Naming[] {
   const all: Naming[] = []
   const add = (socket: string | undefined, pins: Map<Pin, string>) => {
     const same = (each: Naming) => each.socket === socket && each.pins.size === pins.size && [...pins].every(([pin, name]) => each.pins.get(pin) === name)
     if (pins.size && !all.some(same)) all.push({ socket, pins })
   }
-  for (const controller of mcu === 'Rp2040' || mcu === 'Simulated' ? CONTROLLERS : []) {
+  for (const controller of mcu === 'Rp2040' || mcu === 'Simulated' ? controllers : []) {
     add(controller.socket, new Map(Object.entries(controller.pins).map(([place, pin]) => [pin, place])))
   }
   for (const board of boardsFor(mcu).filter((each) => each.socket)) {
@@ -127,38 +129,72 @@ function ordersOf(pressed: number, halves: number): number[][] {
   return ordersOf(pressed - 1, halves).flatMap((order) => [...Array(halves).keys()].filter((half) => !order.includes(half)).map((half) => [...order, half]))
 }
 
+/** Precomputed comma-terminated prefix string for a half's keys in press order. */
+const halfPrefix = (half: KnownKeyboard['halves'][number]) => half.rows.flat().map((pins) => `${keyId(pins, half.diodes)},`).join('')
+
+const prefixCache = new WeakMap<KnownKeyboard, { prefixes: string[]; total: number }>()
+function compiledOf(keyboard: KnownKeyboard) {
+  let entry = prefixCache.get(keyboard)
+  if (!entry) {
+    entry = {
+      prefixes: keyboard.halves.map(halfPrefix),
+      total: keyboard.halves.reduce((sum, half) => sum + half.rows.flat().length, 0),
+    }
+    prefixCache.set(keyboard, entry)
+  }
+  return entry
+}
+
+/** Formats a half's pressed keys as a comma-terminated prefix string for `names`, or undefined if any pin is unmapped. */
+function pressedPrefix(keys: KeySignature[], names: Map<Pin, string>): string | undefined {
+  let out = ''
+  for (const key of keys) {
+    const id = idOf(key, names)
+    if (id === undefined) return undefined
+    out += `${id},`
+  }
+  return out
+}
+
 /**
- * The known keyboards that have every key pressed, the likeliest first: the
- * most keys pressed in the keyboard's order, then the fewest keys left over.
- * Each half has to be one of the keyboard's halves; which one does not
- * matter, since either may be set up first. A half not pressed yet, or not
- * plugged in yet, can be left out.
+ * The known keyboards whose keys begin with every key pressed so far (in
+ * row-by-row, left-to-right order), the fewest keys left over first. Each
+ * half has to be one of the keyboard's halves; which one does not matter,
+ * since either may be set up first. A half not pressed yet, or not plugged
+ * in yet, can be left out.
  */
-export function matchKnown(pressed: KeySignature[][], mcu: Mcu): Match[] {
-  const ways = namings(mcu)
+export function matchKnown(
+  pressed: KeySignature[][],
+  mcu: Mcu,
+  catalog: { keyboards: KnownKeyboard[]; controllers: Controller[] } = { keyboards: KNOWN, controllers: CONTROLLERS },
+): Match[] {
+  const pressedCount = pressed.reduce((sum, keys) => sum + keys.length, 0)
+  if (pressedCount === 0) return []
+  const ways = namings(mcu, catalog.controllers)
   const matches: Match[] = []
-  for (const keyboard of KNOWN) {
+  for (const keyboard of catalog.keyboards) {
     if (keyboard.halves.length < pressed.length) continue
-    const halfIds = keyboard.halves.map((half) => half.rows.flat().map((pins) => keyId(pins, half.diodes)))
-    const total = halfIds.reduce((sum, keys) => sum + keys.length, 0)
+    const { prefixes, total } = compiledOf(keyboard)
     let best: Match | undefined
     /** For each controller the keys fit, the chip pins of all the keyboard's keys. */
     const placed = new Set<string>()
+    /** Which half-orderings fit: both halves matching identically means side is not settled yet. */
+    const orders = new Set<string>()
     for (const { pins } of ways.filter((way) => fits(way, keyboard))) {
-      const ids = pressed.map((keys) => keys.map((key) => idOf(key, pins)))
+      const queries = pressed.map((keys) => pressedPrefix(keys, pins))
+      if (queries.some((q) => q === undefined)) continue
       for (const order of ordersOf(pressed.length, keyboard.halves.length)) {
-        const fits = ids.every((keys, at) => keys.length === new Set(keys).size && keys.every((id) => id !== undefined && halfIds[order[at]].includes(id)))
-        if (!fits) continue
+        if (!queries.every((query, at) => prefixes[order[at]].startsWith(query!))) continue
         const pinOf = new Map([...pins].map(([pin, name]) => [name, pin]))
         placed.add(JSON.stringify(keyboard.halves.map((half) => half.rows.flat().map((names) => names.map((name) => pinOf.get(name))))))
-        const missing = total - ids.reduce((sum, keys) => sum + keys.length, 0)
-        const inOrder = ids.reduce((sum, keys, at) => sum + keys.filter((id, n) => halfIds[order[at]][n] === id).length, 0)
-        if (!best || inOrder > best.inOrder || (inOrder === best.inOrder && missing < best.missing)) best = { keyboard, halves: order, missing, inOrder, pins, settled: true }
+        orders.add(order.join(','))
+        const missing = total - pressedCount
+        if (!best || missing < best.missing) best = { keyboard, halves: order, missing, inOrder: pressedCount, pins, settled: true }
       }
     }
-    if (best) matches.push({ ...best, settled: placed.size === 1 })
+    if (best) matches.push({ ...best, settled: placed.size === 1 && orders.size === 1 })
   }
-  return matches.sort((a, b) => b.inOrder - a.inOrder || a.missing - b.missing)
+  return matches.sort((a, b) => a.missing - b.missing)
 }
 
 /** A known keyboard drawn whole, with the keys pressed so far lit. */

@@ -90,17 +90,19 @@ describe('matchKnown', () => {
   it('tells a Sofle from a Lily58 by its outer thumb key', () => {
     const both = ['sofle/rev1', 'lily58/rev1']
     expect(among(both, names(pressed(byId('sofle/rev1'))))).toEqual([['sofle/rev1', 0]])
-    // A Sofle without that key is wired just like a Lily58.
-    expect(among(both, names(pressed(byId('lily58/rev1'))))).toEqual([
-      ['lily58/rev1', 0],
-      ['sofle/rev1', 2],
+    // Before the thumb row, both match; once row 5 starts, Lily58's first thumb key diverges from Sofle's.
+    const [lilyLeft] = pressed(byId('lily58/rev1'))
+    expect(among(both, names([lilyLeft.slice(0, 24), []]))).toEqual([
+      ['lily58/rev1', 34],
+      ['sofle/rev1', 36],
     ])
+    expect(among(both, names([lilyLeft.slice(0, 25), []]))).toEqual([['lily58/rev1', 33]])
   })
 
-  it('offers the larger build of a keyboard too, with the keys it has more', () => {
-    expect(among(['crkbd/rev1:split_3x5_3', 'crkbd/rev1:split_3x6_3'], names(pressed(byId('crkbd/rev1:split_3x5_3'))))).toEqual([
-      ['crkbd/rev1:split_3x5_3', 0],
-      ['crkbd/rev1:split_3x6_3', 6],
+  it('offers the larger build of a keyboard too when the smaller is a prefix of it', () => {
+    expect(among(['keebio/nyquist/rev5:ortho_4x12', 'keebio/nyquist/rev5:ortho_5x12'], names(pressed(byId('keebio/nyquist/rev5:ortho_4x12'))))).toEqual([
+      ['keebio/nyquist/rev5:ortho_4x12', 0],
+      ['keebio/nyquist/rev5:ortho_5x12', 12],
     ])
   })
 
@@ -125,9 +127,9 @@ describe('matchKnown', () => {
     expect(matchKnown([right, left], 'Rp2040')[0]).toMatchObject({ keyboard: { id: 'lily58/rev1' }, halves: [1, 0] })
   })
 
-  it('counts keys not pressed', () => {
-    const keys = pressed(byId('silakka54'), (pins) => pins.join() === 'R3,R8')
-    expect(names(keys)[0]).toEqual(['silakka54', 2])
+  it('counts keys not pressed yet', () => {
+    const [left, right] = pressed(byId('silakka54'))
+    expect(names([left.slice(0, -1), right.slice(0, -1)])[0]).toEqual(['silakka54', 2])
   })
 
   it('finds nothing for a key that is not on the keyboard', () => {
@@ -209,19 +211,25 @@ describe('matchKnown while keys are being pressed', () => {
     expect(names([left.slice(0, 3)])[0]).toEqual(['silakka54', 51])
   })
 
-  it('puts first the build whose keys come in the order pressed', () => {
-    // A Corne with five columns: its first key is the six-column build's second.
+  it('tells a 5-column Corne from a 6-column Corne on the first key', () => {
+    // A Corne with five columns: its first key is the six-column build's second, so only the five-column build matches.
     const [left] = pressed(byId('crkbd/rev1:split_3x5_3'))
-    const found = matchKnown([left.slice(0, 2), []], 'Rp2040').map((match) => [match.keyboard.id, match.inOrder])
-    expect(among(['crkbd/rev1:split_3x5_3', 'crkbd/rev1:split_3x6_3'], found)).toEqual([
-      ['crkbd/rev1:split_3x5_3', 2],
-      ['crkbd/rev1:split_3x6_3', 0],
-    ])
+    expect(among(['crkbd/rev1:split_3x5_3', 'crkbd/rev1:split_3x6_3'], names([left.slice(0, 2), []]))).toEqual([['crkbd/rev1:split_3x5_3', 34]])
   })
 
-  it('still finds a keyboard whose keys were pressed out of order', () => {
+  it('does not match when keys are pressed out of order or starting in the middle', () => {
     const [left] = pressed(byId('silakka54'))
-    expect(names([[left[2], left[0], left[1]], []])[0]).toEqual(['silakka54', 51])
+    expect(names([[left[10]], []])).toEqual([])
+    expect(names([[left[2], left[0], left[1]], []])).toEqual([])
+  })
+
+  it('is not settled when both halves match the same pressed prefix identically', () => {
+    // Sofle Keyhive has identical rows 0–3 on both halves, so side cannot be told until row 4 (key 25).
+    const [left] = pressed(byId('sofle/keyhive'))
+    const early = matchKnown([left.slice(0, 6), []], 'Rp2040').find((m) => m.keyboard.id === 'sofle/keyhive')
+    expect(early?.settled).toBe(false)
+    const later = matchKnown([left.slice(0, 25), []], 'Rp2040').find((m) => m.keyboard.id === 'sofle/keyhive')
+    expect(later?.settled).toBe(true)
   })
 })
 
