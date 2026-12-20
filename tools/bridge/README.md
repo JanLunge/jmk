@@ -94,6 +94,10 @@ show up as profiles of the other.
    ```
    The layout defaults to `de-win`. Change it with `--layout us` or
    `JMK_BRIDGE_LAYOUT=us`.
+   - `look` finds the screen in the picture, straightens and crops it, and
+     keeps the camera's picture with the screen outlined as
+     `NAME-camera.jpg`. If it finds no screen it keeps the picture as
+     taken; `--raw` skips this, `--from PICTURE` straightens a saved one.
    - `look` uses camera 0. List the cameras with
      `ffmpeg -f avfoundation -list_devices true -i ""` and pick one with
      `--camera 1`.

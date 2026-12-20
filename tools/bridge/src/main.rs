@@ -11,6 +11,7 @@ mod layout;
 mod look;
 mod protocol;
 mod relay;
+mod straighten;
 
 use std::io::Read;
 use std::time::Duration;
@@ -118,7 +119,42 @@ enum Command {
         /// Camera: /dev/videoN on Linux, a number on macOS.
         #[arg(long)]
         camera: Option<String>,
+        /// Keep the camera's picture as it is. Otherwise the screen is
+        /// found, straightened and cropped, and the camera's picture, with
+        /// the screen outlined, goes next to it as NAME-camera.jpg.
+        #[arg(long)]
+        raw: bool,
+        /// Straighten this picture instead of taking one.
+        #[arg(long, conflicts_with = "raw")]
+        from: Option<String>,
     },
+}
+
+/// Replace the picture at `path` by its screen, straightened, and keep the
+/// camera's picture with the screen outlined next to it.
+fn straighten_picture(path: &str) -> Result<()> {
+    let picture = image::ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .with_context(|| path.to_string())?
+        .decode()
+        .with_context(|| path.to_string())?
+        .to_rgb8();
+    let camera = match path.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}-camera.{ext}"),
+        None => format!("{path}-camera.jpg"),
+    };
+    let Some(quad) = straighten::find(&picture) else {
+        eprintln!("no screen found in the picture: kept it as the camera took it");
+        return Ok(());
+    };
+    let Some(flat) = straighten::flatten(&picture, quad) else {
+        eprintln!("the screen found was too small: kept the picture as the camera took it");
+        return Ok(());
+    };
+    straighten::outline(&picture, quad).save(&camera).with_context(|| camera.clone())?;
+    flat.save(path).with_context(|| path.to_string())?;
+    eprintln!("straightened the screen; the camera's picture, outlined: {camera}");
+    Ok(())
 }
 
 #[tokio::main]
@@ -132,15 +168,24 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Look { output, camera } => match &cli.via {
-            Some(base) => {
-                let jpeg = relay::Relay::new(base, cli.token.clone())?.frame().await?;
-                std::fs::write(output, jpeg).with_context(|| output.clone())?;
-                println!("{output}");
-                Ok(())
+        Command::Look { output, camera, raw, from } => {
+            if let Some(from) = from {
+                std::fs::copy(from, output).with_context(|| from.clone())?;
+            } else {
+                match &cli.via {
+                    Some(base) => {
+                        let jpeg = relay::Relay::new(base, cli.token.clone())?.frame().await?;
+                        std::fs::write(output, jpeg).with_context(|| output.clone())?;
+                    }
+                    None => look::capture(output, camera.as_deref())?,
+                }
             }
-            None => look::capture(output, camera.as_deref()),
-        },
+            if !raw {
+                straighten_picture(output)?;
+            }
+            println!("{output}");
+            Ok(())
+        }
         Command::Scan { seconds } => {
             if cli.via.is_some() {
                 bail!("scan looks for bridges near this computer; with --via, ask `status`");

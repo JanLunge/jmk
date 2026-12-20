@@ -22,7 +22,7 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 "$TOOLS/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest AndroidManifest.xml \
-    --min-sdk-version 31 --target-sdk-version 34 --version-code 1 --version-name 0.1
+    --min-sdk-version 31 --target-sdk-version 34 --version-code 2 --version-name 0.2
 javac -source 17 -target 17 -Xlint:-options -encoding UTF-8 -cp "$JAR" -d "$OUT/classes" \
     $(find src -name '*.java')
 "$TOOLS/d8" --min-api 31 --lib "$JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')

@@ -2,13 +2,21 @@ package dev.jmk.bridgerelay;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
+import android.graphics.drawable.Icon;
+import android.os.Build;
+import android.util.Rational;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -17,14 +25,10 @@ import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.WindowManager;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
@@ -49,10 +53,17 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     private static HttpRelay relay;
     private static String token;
 
-    private TextView bridgeText;
-    private TextView relayText;
+    private static final String TOGGLE_CAMERA = "dev.jmk.bridgerelay.TOGGLE_CAMERA";
+    private Screen screen;
     private TextureView preview;
-    private Button pauseButton;
+    // The floating window's pause button.
+    private final BroadcastReceiver toggle = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            setCameraPaused(!cameraPaused);
+        }
+    };
+    private final Runnable tick = this::tick;
     private volatile Camera camera;
     private int sensorOrientation;
     private int previewWidth;
@@ -79,60 +90,27 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         // On a stand, pointed at a screen, the phone may lock: keep showing.
         setShowWhenLocked(true);
         setTurnScreenOn(true);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(18, 18, 20));
-        int pad = dp(16);
-        root.setPadding(pad, pad, pad, pad);
-
-        bridgeText = text(20, Color.WHITE);
-        relayText = text(16, Color.rgb(180, 190, 200));
-        relayText.setTextIsSelectable(true);
-        Button reconnect = new Button(this);
-        reconnect.setText("Reconnect to the bridge");
-        reconnect.setMinHeight(dp(56));
-        reconnect.setOnClickListener(v -> {
+        screen = new Screen(this);
+        preview = screen.preview;
+        screen.reconnect.setOnClickListener(v -> {
             if (bridge != null) {
                 bridge.stop();
                 bridge.start();
             }
         });
-        TextView help = text(14, Color.rgb(140, 150, 160));
-        help.setText("Point the camera at the target's screen. To pair a new phone, open the bridge's pairing "
-                + "window (press its reset button once, or switch Caps Lock four times on the target), then tap "
-                + "Reconnect and enter the bridge's passkey when Android asks.");
-        preview = new TextureView(this);
-        pauseButton = new Button(this);
-        pauseButton.setMinHeight(dp(56));
-        pauseButton.setOnClickListener(v -> setCameraPaused(!cameraPaused));
-        showPaused();
-
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1f);
-        buttons.addView(reconnect, half);
-        buttons.addView(pauseButton, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button copy = new Button(this);
-        copy.setText("Copy");
-        copy.setMinHeight(dp(56));
-        copy.setOnClickListener(v -> {
+        screen.copy.setOnClickListener(v -> {
             String address = tailscaleAddress();
             String line = "jmk-bridge --via http://" + (address == null ? "PHONE" : address) + ":" + HttpRelay.PORT
                     + " --token " + token;
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("jmk-bridge", line));
-            Toast.makeText(this, "Copied the line with the token", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Copied the agent's link with the token", Toast.LENGTH_SHORT).show();
         });
-        buttons.addView(copy, new LinearLayout.LayoutParams(0, -2, 1f));
-        reconnect.setText("Reconnect");
-
-        root.addView(bridgeText);
-        root.addView(relayText);
-        root.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(help);
-        LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(-1, 0, 1f);
-        fill.topMargin = dp(12);
-        root.addView(preview, fill);
-        setContentView(root);
+        screen.pause.setOnClickListener(v -> setCameraPaused(!cameraPaused));
+        screen.floatButton.setOnClickListener(v -> enterPictureInPictureMode(pipParams()));
+        screen.showCamera(cameraPaused);
+        setContentView(screen.root);
+        getWindow().setStatusBarColor(Screen.BACKGROUND);
+        getWindow().setNavigationBarColor(Screen.BACKGROUND);
 
         orientation = new OrientationEventListener(this) {
             @Override
@@ -159,6 +137,12 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         };
 
         if (token == null) token = newToken();
+        IntentFilter filter = new IntentFilter(TOGGLE_CAMERA);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(toggle, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(toggle, filter);
+        }
         if (missingPermissions()) {
             requestPermissions(PERMISSIONS, 1);
         } else {
@@ -180,21 +164,47 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     }
 
     private void showPaused() {
-        pauseButton.setText(cameraPaused ? "Share camera" : "Pause camera");
-        preview.setAlpha(cameraPaused ? 0f : 1f);
+        screen.showCamera(cameraPaused);
+        changed();
+        updatePip();
     }
 
-    private TextView text(int sp, int color) {
-        TextView view = new TextView(this);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        view.setPadding(0, dp(4), 0, dp(4));
-        view.setGravity(Gravity.START);
-        return view;
+    /** The floating window: the camera's shape, and a pause button. */
+    private PictureInPictureParams pipParams() {
+        boolean upright = (sensorOrientation - displayDegrees() + 360) % 180 != 0;
+        int w = previewWidth == 0 ? 16 : previewWidth;
+        int h = previewHeight == 0 ? 9 : previewHeight;
+        Rational shape = upright ? new Rational(h, w) : new Rational(w, h);
+        PendingIntent intent = PendingIntent.getBroadcast(this, 0,
+                new Intent(TOGGLE_CAMERA).setPackage(getPackageName()),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        RemoteAction action = new RemoteAction(
+                Icon.createWithResource(this,
+                        cameraPaused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause),
+                cameraPaused ? "Share camera" : "Pause camera",
+                cameraPaused ? "Let the agent see the camera" : "Stop the agent seeing the camera",
+                intent);
+        return new PictureInPictureParams.Builder()
+                .setAspectRatio(shape)
+                .setActions(Collections.singletonList(action))
+                // Leaving the app floats the camera instead of stopping it.
+                .setAutoEnterEnabled(!cameraPaused)
+                .setSeamlessResizeEnabled(true)
+                .build();
     }
 
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+    private void updatePip() {
+        try {
+            setPictureInPictureParams(pipParams());
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean floating, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(floating, config);
+        screen.floating(floating);
+        preview.post(this::turnPreview);
     }
 
     private boolean missingPermissions() {
@@ -208,7 +218,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         if (code == 2) return; // The notification: optional.
         if (missingPermissions()) {
-            bridgeText.setText("Needs Bluetooth and camera permission: allow them in the app's settings.");
+            screen.bridge.show(Screen.BAD, "Needs Bluetooth and camera permission: allow them in the app's settings");
         } else {
             startRelay();
             openCamera();
@@ -256,24 +266,37 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
 
     @Override
     public void changed() {
-        if (bridge == null) return;
+        if (bridge == null || screen == null) return;
         byte[] status = bridge.status();
-        StringBuilder line = new StringBuilder("Bridge: ").append(bridge.state());
+        String state = bridge.state();
+        boolean ready = state.startsWith("ready");
+        boolean failed = state.startsWith("not paired") || state.contains("off") || state.contains("missing")
+                || state.contains("other firmware");
+        screen.bridge.show(ready ? Screen.GOOD : failed ? Screen.BAD : Screen.WAIT,
+                ready ? "Connected" + ((status != null && status.length > 1 && (status[1] & 1) != 0)
+                        ? " · pairing window open" : "") : capital(state));
         if (status != null && status.length >= 7) {
             int usb = status[3];
-            line.append("\nTarget: ")
-                    .append(usb == 2 ? "listening" : usb == 1 ? "asleep" : "no computer on USB")
-                    .append((status[2] & 2) != 0 ? ", CAPS LOCK ON" : "")
-                    .append((status[1] & 1) != 0 ? ", pairing window open" : "");
+            screen.computer.show(usb == 2 ? Screen.GOOD : usb == 1 ? Screen.WAIT : Screen.BAD,
+                    (usb == 2 ? "Listening" : usb == 1 ? "Asleep" : "No computer on USB")
+                            + ((status[2] & 2) != 0 ? " · Caps Lock on" : ""));
+        } else {
+            screen.computer.show(Screen.MUTED, "Unknown until the bridge connects");
         }
-        line.append(cameraPaused ? "\nCamera: paused, the agent sees nothing" : "\nCamera: shared with the agent");
-        bridgeText.setText(line);
         String address = tailscaleAddress();
-        relayText.setText((address == null
-                        ? "Tailscale is not connected on this phone: the agent cannot reach the relay."
-                        : "jmk-bridge --via http://" + address + ":" + HttpRelay.PORT)
-                + "\nToken: " + token
-                + (relay == null ? "" : "\nLast request: " + relay.lastRequest));
+        if (address == null) {
+            screen.agent.show(Screen.BAD, "Tailscale is off: the agent can't reach this phone");
+            screen.link.setText("Tailscale not connected");
+        } else {
+            String last = relay == null ? "" : relay.lastRequest;
+            screen.agent.show(last.startsWith("none") ? Screen.WAIT : Screen.GOOD,
+                    last.startsWith("none") ? "Waiting for the agent" : "Last: " + last.replaceFirst(" from .*", ""));
+            screen.link.setText(address + ":" + HttpRelay.PORT + "  ·  " + token);
+        }
+    }
+
+    private static String capital(String text) {
+        return text.isEmpty() ? text : Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 
     @Override
@@ -283,20 +306,21 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         if (orientation.canDetectOrientation()) orientation.enable();
         getSystemService(DisplayManager.class).registerDisplayListener(displayListener, null);
         changed();
-        bridgeText.postDelayed(this::tick, 1000);
+        preview.removeCallbacks(tick);
+        preview.postDelayed(tick, 1000);
     }
 
     private void tick() {
         if (isFinishing() || isDestroyed()) return;
         changed();
-        bridgeText.postDelayed(this::tick, 1000);
+        preview.postDelayed(tick, 1000);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        // In split screen the activity stays visible and keeps the camera.
-        if (!isInMultiWindowMode()) closeCamera();
+        // In split screen or floating the activity stays visible and keeps the camera.
+        if (!isInMultiWindowMode() && !isInPictureInPictureMode()) closeCamera();
     }
 
     @Override
@@ -386,8 +410,9 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
             });
             camera.setPreviewTexture(surface);
             camera.startPreview();
+            updatePip();
         } catch (Exception e) {
-            bridgeText.setText("Camera: " + e);
+            screen.bridge.show(Screen.BAD, "Camera: " + e);
             closeCamera();
         }
     }
@@ -480,8 +505,18 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     }
 
     @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        unregisterReceiver(toggle);
+    }
+
+    @Override
     public void onBackPressed() {
-        // Leaving keeps the relay running; the camera stops while hidden.
-        moveTaskToBack(true);
+        // Leaving keeps the relay running. With the camera shared, it floats.
+        if (!cameraPaused && camera != null) {
+            enterPictureInPictureMode(pipParams());
+        } else {
+            moveTaskToBack(true);
+        }
     }
 }

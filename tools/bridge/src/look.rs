@@ -28,6 +28,5 @@ pub fn capture(output: &str, camera: Option<&str>) -> Result<()> {
     if !status.success() {
         bail!("ffmpeg could not take a picture ({status})");
     }
-    println!("{output}");
     Ok(())
 }
