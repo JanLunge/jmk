@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -52,7 +53,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     private TextView relayText;
     private TextureView preview;
     private Button pauseButton;
-    private Camera camera;
+    private volatile Camera camera;
     private int sensorOrientation;
     private int previewWidth;
     private int previewHeight;
@@ -205,6 +206,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code == 2) return; // The notification: optional.
         if (missingPermissions()) {
             bridgeText.setText("Needs Bluetooth and camera permission: allow them in the app's settings.");
         } else {
@@ -221,6 +223,11 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         if (relay == null) {
             relay = new HttpRelay(bridge, this, token);
             relay.start();
+        }
+        // Keeps the relay answering while the app is in the background.
+        startForegroundService(new Intent(this, RelayService.class));
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 2);
         }
         changed();
     }
@@ -427,6 +434,10 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         } catch (Exception ignored) {
         }
         camera = null;
+        // Never hand the agent an old picture as if it were the screen now.
+        synchronized (frameLock) {
+            frame = null;
+        }
     }
 
     @Override
@@ -444,6 +455,9 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         int h;
         int rotation;
         if (cameraPaused) throw new IllegalStateException("the camera is paused on the phone");
+        if (camera == null) {
+            throw new IllegalStateException("the relay app is in the background on the phone, so the camera is off");
+        }
         synchronized (frameLock) {
             if (frame == null) return null;
             nv21 = frame.clone();

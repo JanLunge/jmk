@@ -45,6 +45,8 @@ for them on first start.
      with "the camera is paused on the phone" until you tap **Share camera**.
    - The agent's picture is turned by how the phone is held, so it is
      upright even with auto-rotate off.
+   - In the background the app keeps running with a notification, so the
+     agent can still type, but the camera is off and `look` says so.
 4. **Give the agent the line the app shows**, with the token:
    ```sh
    jmk-bridge --via http://100.x.y.z:8765 --token TOKEN look -o screen.jpg
