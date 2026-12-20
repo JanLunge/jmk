@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatMarkdown, generateReport, type ReportCatalog } from '../../scripts/keyboard-report'
-import { boardPlaces, controllersOf, converterPads, entriesOf, matrixSize, merge, withNew, write, zmkEntry, type Entry, type Qmk } from '../../scripts/keyboards'
+import { boardPlaces, controllersOf, converterPads, entriesOf, matrixSize, merge, parseCliArgs, withNew, write, zmkEntry, type Entry, type Qmk } from '../../scripts/keyboards'
 import { BOARDS } from '../../src/lib/boards'
 import { matchKnown } from '../../src/lib/known'
 import data from '../../src/lib/keyboards.json'
@@ -254,5 +254,19 @@ describe('keyboard-report', () => {
     expect(tableLines).toHaveLength(rows.length + 2)
     // Every table line has the same aligned width.
     expect(new Set(tableLines.map((line) => line.length)).size).toBe(1)
+  })
+})
+
+describe('parseCliArgs', () => {
+  it('requires at least one of --qmk or --zmk and rejects positional arguments', () => {
+    expect(() => parseCliArgs([])).toThrow(/Missing required source path/)
+    expect(() => parseCliArgs(['/tmp/qmk'])).toThrow()
+  })
+
+  it('accepts --qmk, --zmk, both, or --help', () => {
+    expect(parseCliArgs(['--qmk', '/tmp/qmk'])).toEqual({ qmk: '/tmp/qmk', zmk: undefined })
+    expect(parseCliArgs(['--zmk', '/tmp/zmk'])).toEqual({ qmk: undefined, zmk: '/tmp/zmk' })
+    expect(parseCliArgs(['--qmk', '/tmp/qmk', '--zmk', '/tmp/zmk'])).toEqual({ qmk: '/tmp/qmk', zmk: '/tmp/zmk' })
+    expect(parseCliArgs(['--help'])).toEqual({ help: true })
   })
 })

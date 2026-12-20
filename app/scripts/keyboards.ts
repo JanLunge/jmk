@@ -3,10 +3,11 @@
 // has the user press them in. Keyboards come from QMK, and from ZMK for
 // those QMK does not have.
 //
-//   node scripts/keyboards.ts [qmk_firmware] [zmk]
+//   node scripts/keyboards.ts --qmk <path/to/qmk_firmware> [--zmk <path/to/zmk>]
+//   node scripts/keyboards.ts --zmk <path/to/zmk>
 //
-// Without paths, it reads the qmk_firmware and zmk folders next to this
-// repository.
+// At least one of --qmk or --zmk must be provided; only the sources given
+// are read.
 //
 // keyboards.json is the truth, corrected by hand: a keyboard's rows of keys
 // where QMK's matrix rows are not them, a layout of QMK's that is wrong for
@@ -33,6 +34,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
 import type { Board } from '../src/lib/boards'
 
 /**
@@ -44,7 +46,7 @@ import type { Board } from '../src/lib/boards'
  * Not here yet: the Reviungs, whose matrix rows are not their rows of keys
  * at all.
  */
-export const KEYBOARDS: { folder: string; socket?: Socket }[] = [
+export const QMK_KEYBOARDS: { folder: string; socket?: Socket }[] = [
   // A Pro Micro's socket.
   { folder: 'crkbd/rev1' },
   { folder: 'ferris/sweep' },
@@ -369,7 +371,9 @@ function socketOf(keyboard: Qmk, listed?: Socket): Socket | undefined {
 // --- ZMK --------------------------------------------------------------------------
 
 /** ZMK boards to read: a folder of app/boards, and the board of each half, left first. */
-const ZMK_KEYBOARDS = [{ folder: 'moergo/glove80', halves: ['glove80_lh', 'glove80_rh'] }]
+const ZMK_KEYBOARDS = [
+  { folder: 'moergo/glove80', halves: ['glove80_lh', 'glove80_rh'] },
+]
 
 /** An nRF52840 pin as ZMK's `&gpio1 8` names it: P1.08. */
 const nrfPin = (port: string, pin: string) => `P${port}.${pin.padStart(2, '0')}`
@@ -450,28 +454,76 @@ export function withNew(there: Entry[], more: Entry[]): Entry[] {
   return [...there, ...more.filter((entry) => !read.has(readFrom(entry)))]
 }
 
+export const USAGE =
+  'Usage: node scripts/keyboards.ts [--qmk <path/to/qmk_firmware>] [--zmk <path/to/zmk>]\n\nAt least one source path (--qmk or --zmk) must be provided.'
+
+export interface CliOptions {
+  qmk?: string
+  zmk?: string
+  help?: boolean
+}
+
+/** Parses CLI flags; throws if unknown arguments are passed or no source path is given. */
+export function parseCliArgs(args: string[]): CliOptions {
+  const { values } = parseArgs({
+    args,
+    allowPositionals: false,
+    options: {
+      qmk: { type: 'string' },
+      zmk: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  })
+  if (values.help) return { help: true }
+  const qmk = values.qmk ? resolve(values.qmk) : undefined
+  const zmk = values.zmk ? resolve(values.zmk) : undefined
+  if (!qmk && !zmk) fail(`Missing required source path.\n${USAGE}`)
+  return { qmk, zmk }
+}
+
 async function main() {
-  const qmk = resolve(process.argv[2] ?? fileURLToPath(new URL('../../../qmk_firmware', import.meta.url)))
-  const zmk = resolve(process.argv[3] ?? fileURLToPath(new URL('../../../zmk', import.meta.url)))
+  let options: CliOptions
+  try {
+    options = parseCliArgs(process.argv.slice(2))
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
+  if (options.help) {
+    console.log(USAGE)
+    return
+  }
+  if (options.qmk && !existsSync(options.qmk)) fail(`QMK directory not found: ${options.qmk}`)
+  if (options.zmk && !existsSync(options.zmk)) fail(`ZMK directory not found: ${options.zmk}`)
+
   const out = fileURLToPath(new URL('../src/lib/keyboards.json', import.meta.url))
   const there = (readJson(out) ?? {}) as { controllers?: Controller[]; keyboards?: Entry[] }
   const kept = there.keyboards ?? []
   const read = new Set(kept.map(readFrom))
-  // Loaded as it is: its only import is of types.
-  const { BOARDS } = (await import(new URL('../src/lib/boards.ts', import.meta.url).href)) as typeof import('../src/lib/boards')
-  const converters = loadConverters(qmk)
-  const elite = converters.find((each) => each.folder === 'elite_c_to_rp2040_ce')?.defs ?? fail('no elite_c_to_rp2040_ce converter')
-  const qmkNames = qmkPlaces(elite)
   const more: Entry[] = []
-  for (const { folder, socket: listed } of KEYBOARDS) {
-    if (read.has(`qmk keyboards/${folder}`)) continue
-    const keyboard = loadQmk(qmk, folder)
-    const socket = socketOf(keyboard, listed)
-    more.push(...entriesOf(folder, keyboard, socket, placer(folder, socket, qmkNames, BOARDS)))
+  let controllers = there.controllers
+
+  if (options.qmk) {
+    // Loaded as it is: its only import is of types.
+    const { BOARDS } = (await import(new URL('../src/lib/boards.ts', import.meta.url).href)) as typeof import('../src/lib/boards')
+    const converters = loadConverters(options.qmk)
+    const elite = converters.find((each) => each.folder === 'elite_c_to_rp2040_ce')?.defs ?? fail('no elite_c_to_rp2040_ce converter')
+    const qmkNames = qmkPlaces(elite)
+    for (const { folder, socket: listed } of QMK_KEYBOARDS) {
+      if (read.has(`qmk keyboards/${folder}`)) continue
+      const keyboard = loadQmk(options.qmk, folder)
+      const socket = socketOf(keyboard, listed)
+      more.push(...entriesOf(folder, keyboard, socket, placer(folder, socket, qmkNames, BOARDS)))
+    }
+    controllers ??= controllersOf(converters)
   }
-  for (const { folder, halves } of ZMK_KEYBOARDS) if (!read.has(`zmk app/boards/${folder}`)) more.push(loadZmk(zmk, folder, halves))
+  if (!controllers) fail('keyboards.json has no controllers yet; pass --qmk <path/to/qmk_firmware> to generate them')
+  if (options.zmk) {
+    for (const { folder, halves } of ZMK_KEYBOARDS) {
+      if (!read.has(`zmk app/boards/${folder}`)) more.push(loadZmk(options.zmk, folder, halves))
+    }
+  }
   const keyboards = withNew(kept, more)
-  const controllers = there.controllers ?? controllersOf(converters)
   writeFileSync(out, `${write({ controllers, keyboards })}\n`)
   const { writeReport } = (await import(new URL('./keyboard-report.ts', import.meta.url).href)) as typeof import('./keyboard-report')
   await writeReport()
