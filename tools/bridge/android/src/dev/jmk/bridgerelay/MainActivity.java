@@ -52,6 +52,9 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     private static Bridge bridge;
     private static HttpRelay relay;
     private static String token;
+    // The bridge and the relay outlive the activity (Android recreates it,
+    // for one when it starts floating): they reach whichever one is current.
+    private static MainActivity current;
 
     private static final String TOGGLE_CAMERA = "dev.jmk.bridgerelay.TOGGLE_CAMERA";
     private Screen screen;
@@ -90,6 +93,7 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
         // On a stand, pointed at a screen, the phone may lock: keep showing.
         setShowWhenLocked(true);
         setTurnScreenOn(true);
+        current = this;
         screen = new Screen(this);
         preview = screen.preview;
         screen.reconnect.setOnClickListener(v -> {
@@ -227,11 +231,19 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
 
     private void startRelay() {
         if (bridge == null) {
-            bridge = new Bridge(this, this);
+            bridge = new Bridge(this, () -> {
+                if (current != null) current.changed();
+            });
             bridge.start();
         }
         if (relay == null) {
-            relay = new HttpRelay(bridge, this, token);
+            relay = new HttpRelay(bridge, () -> {
+                MainActivity activity = current;
+                if (activity == null) {
+                    throw new IllegalStateException("the relay app is closed on the phone, so the camera is off");
+                }
+                return activity.jpeg();
+            }, token);
             relay.start();
         }
         // Keeps the relay answering while the app is in the background.
@@ -505,8 +517,22 @@ public final class MainActivity extends Activity implements Bridge.Listener, Htt
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Switching apps from the taskbar or recents does not float the camera
+        // by itself, only the Home gesture does: float it here too.
+        if (!cameraPaused && camera != null && !isInPictureInPictureMode()) {
+            try {
+                enterPictureInPictureMode(pipParams());
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (current == this) current = null;
         unregisterReceiver(toggle);
     }
 
