@@ -87,6 +87,14 @@ export interface TapDance {
 export const NO_DANCE: TapDance = { taps: ['None', 'None', 'None', 'None'], holds: ['None', 'None', 'None', 'None'], tapping_term_ms: 200 }
 /** A tap dance that does nothing, whatever its wait. */
 export const isNoDance = (dance: TapDance) => [...dance.taps, ...dance.holds].every((basic) => basic === 'None')
+/** The shortest and longest wait a tap dance can be given in the app. */
+export const DANCE_TERM = { min: 50, max: 2000 }
+/** A typed-in wait as a whole number of milliseconds within DANCE_TERM, or undefined when it is no number. */
+export function danceTerm(typed: string | number): number | undefined {
+  const ms = Math.round(Number(typed))
+  if (typed === '' || !Number.isFinite(ms)) return undefined
+  return Math.min(DANCE_TERM.max, Math.max(DANCE_TERM.min, ms))
+}
 
 export type HoldTapFlavor = 'TapPreferred' | 'Balanced' | 'HoldPreferred'
 export interface HoldTapProfile {

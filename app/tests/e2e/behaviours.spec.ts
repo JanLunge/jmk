@@ -133,7 +133,8 @@ test('a tap dance: one tap, two taps and held each do their own', async ({ page 
   await page.click('[data-test=dance-hold-0]')
   await page.click('.picker [data-usage="225"]') // Left Shift
   // A wait long enough for a test machine under load.
-  await page.selectOption('[data-test=dance-term]', '400')
+  await page.fill('[data-test=dance-term]', '400')
+  await page.press('[data-test=dance-term]', 'Enter')
   await expect(page.locator('[data-test=action-description]')).toContainText('Tap dance 1: A once, X twice, Left Shift when held')
   await expect(page.locator('[data-test=keymap-board] [data-pos="0"]')).toContainText('2×: X')
   if (process.env.SHOTS) await page.locator('.picker').screenshot({ path: `${process.env.SHOTS}/tap-dance-picker.png` })
@@ -163,6 +164,20 @@ test('a tap dance: one tap, two taps and held each do their own', async ({ page 
   await expect(card).toContainText('On the A key')
   await pause()
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tap-dance-behaviours.png` })
+
+  // Any wait can be typed in; one too short becomes the shortest there is.
+  const ms = page.locator('[data-test=dance-term-ms-0]')
+  await ms.fill('333')
+  await ms.press('Enter')
+  await expect(card).toContainText('Waits 333 ms')
+  if (process.env.SHOTS) {
+    await card.scrollIntoViewIfNeeded()
+    await card.screenshot({ path: `${process.env.SHOTS}/tap-dance-wait.png` })
+  }
+  await ms.fill('5')
+  await ms.press('Enter')
+  await expect(card).toContainText('Waits 50 ms')
+  await expect(ms).toHaveValue('50')
 
   // Off again: the key types A at once.
   await page.click('[data-test=nav-keymap]')

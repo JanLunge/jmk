@@ -9,7 +9,7 @@ import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, HOLD_NAMES, TA
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
 import type { Action, Basic, TapDance } from '../lib/protocol'
-import { NO_DANCE } from '../lib/protocol'
+import { DANCE_TERM, NO_DANCE, danceTerm } from '../lib/protocol'
 import { BLUETOOTH_PROFILES } from '../lib/client'
 import { canMouse, canOneShot, canTapDance, canTrackball, freeTapDance, hasWirelessKeys, macroLabel, setTapDance, type Session } from '../lib/session'
 import { attempt } from '../lib/app'
@@ -75,6 +75,16 @@ watch(danceIndex, () => {
 /** Holds after two or three taps are rare; they show once set. */
 const danceHolds = computed(() => [0, 1, 2, 3].filter((taps) => taps < 2 || dance.value?.holds[taps] !== 'None'))
 const DANCE_TERMS = [120, 150, 175, 200, 250, 300, 400]
+
+/** Sets the wait typed in, or puts the field back when it holds no number. */
+function typeDanceTerm(event: Event) {
+  const field = event.target as HTMLInputElement
+  if (!dance.value) return
+  const now = dance.value.tapping_term_ms
+  const ms = danceTerm(field.value)
+  field.value = String(ms ?? now)
+  if (ms !== undefined && ms !== now) changeDance((before) => ({ ...before, tapping_term_ms: ms }))
+}
 const danceTaps = (taps: number) => (taps === 0 ? '1 tap' : `${taps + 1} taps`)
 
 function changeDance(change: (dance: TapDance) => TapDance) {
@@ -320,9 +330,8 @@ const summary = computed(() => {
       </button>
       <span class="grow" />
       <label class="row feel muted small" title="How long the key waits for another tap, and how long it must be held to count as held">waits
-        <select class="input term" :value="dance.tapping_term_ms" data-test="dance-term" @change="changeDance((now) => ({ ...now, tapping_term_ms: Number(($event.target as HTMLSelectElement).value) }))">
-          <option v-for="ms in DANCE_TERMS.includes(dance.tapping_term_ms) ? DANCE_TERMS : [...DANCE_TERMS, dance.tapping_term_ms].sort((a, b) => a - b)" :key="ms" :value="ms">{{ ms }} ms</option>
-        </select>
+        <input class="input term" type="number" :min="DANCE_TERM.min" :max="DANCE_TERM.max" step="5" list="dance-terms" :value="dance.tapping_term_ms" data-test="dance-term" @change="typeDanceTerm" />ms
+        <datalist id="dance-terms"><option v-for="ms in DANCE_TERMS" :key="ms" :value="ms" /></datalist>
       </label>
     </div>
 
@@ -621,8 +630,8 @@ const summary = computed(() => {
   background: var(--line);
 }
 
-.dance .term {
-  width: auto;
+.dance .feel .term {
+  width: 64px;
 }
 
 .feel .input {

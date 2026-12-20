@@ -7,7 +7,7 @@ import MacroEditor from '../components/MacroEditor.vue'
 import { attempt } from '../lib/app'
 import { describeAction, describeBasic, HOLD_NAMES, legend, TAP_COUNTS } from '../lib/keycodes'
 import type { Action, Combo, HoldTapFlavor, HoldTapProfile, TapDance } from '../lib/protocol'
-import { LIMITS } from '../lib/protocol'
+import { DANCE_TERM, LIMITS, danceTerm } from '../lib/protocol'
 import { canTapDance, canTuneCombos, knobPositions, setCombos, setProfile, setTapDance, usedTapDances, type Session } from '../lib/session'
 
 const props = defineProps<{ session: Session }>()
@@ -104,6 +104,14 @@ const whereText = (index: number) => {
   return `On ${places.join(', ')}`
 }
 const updateDance = (index: number, change: Partial<TapDance>) => attempt(() => setTapDance(props.session, index, { ...props.session.tapDances[index], ...change }))
+/** Sets a typed or slid wait, or puts the field back when it holds no number. */
+function typeDanceTerm(index: number, event: Event) {
+  const field = event.target as HTMLInputElement
+  const now = props.session.tapDances[index].tapping_term_ms
+  const ms = danceTerm(field.value)
+  field.value = String(ms ?? now)
+  if (ms !== undefined && ms !== now) updateDance(index, { tapping_term_ms: ms })
+}
 
 // --- Macros ------------------------------------------------------------------
 const macroIndex = ref(0)
@@ -173,7 +181,10 @@ const macroIndex = ref(0)
                 </template>
               </dl>
               <label class="field">Waits {{ dance.tapping_term_ms }} ms for the next tap
-                <input type="range" min="100" max="500" step="10" :value="dance.tapping_term_ms" :data-test="'dance-term-' + index" @change="updateDance(index, { tapping_term_ms: Number(($event.target as HTMLInputElement).value) })" />
+                <span class="row term">
+                  <input type="range" min="50" max="600" step="5" :value="dance.tapping_term_ms" :data-test="'dance-term-' + index" @change="typeDanceTerm(index, $event)" />
+                  <input class="input" type="number" :min="DANCE_TERM.min" :max="DANCE_TERM.max" step="5" :value="dance.tapping_term_ms" :data-test="'dance-term-ms-' + index" @change="typeDanceTerm(index, $event)" />ms
+                </span>
               </label>
               <p class="muted small">One tap types only once this time has passed, unless the dance can do nothing more or another key follows.</p>
             </div>
@@ -337,6 +348,20 @@ input[type='range'] {
 
 .dance-board {
   max-width: min(100%, 560px);
+  flex: none;
+}
+
+.term {
+  gap: 8px;
+  align-items: center;
+}
+
+.term input[type='range'] {
+  flex: 1;
+}
+
+.term .input {
+  width: 72px;
   flex: none;
 }
 
