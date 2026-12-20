@@ -18,7 +18,7 @@ import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
 import { pictureOf, suggestions, type Suggestion, type SuggestOptions } from '../../lib/suggest'
 import { keyboardsOf } from '../../lib/catalogue'
-import { applyKnownMatch, knownPicture, matchKnown, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
+import { applyKnownMatch, knownPicture, matchKnown, MIN_KNOWN_KEYS, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
 import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
@@ -477,24 +477,37 @@ export function createWizard(props: { session: Session }) {
   })
 
   // --- Which keyboard it is, by its wiring -------------------------------------
-  /**
-   * Known keyboards wired like the keys pressed so far, the likeliest first.
-   * Not before the third key: one or two can be on the same pins as a known
-   * keyboard's by chance.
-   */
-  const knownMatches = computed(() => (keyTotal.value >= 3 ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), info.mcu) : []))
+  /** How many candidate keyboards to show at once while narrowing down. */
+  const MAX_KNOWN_GUESSES = 5
+  /** Known keyboards wired like the keys pressed so far, the likeliest first. */
+  const knownMatches = computed(() => (keyTotal.value >= MIN_KNOWN_KEYS ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), info.mcu) : []))
   /** The suggestion a known keyboard is drawn as, the one the setup ends with when it is confirmed. */
   const knownSuggestion = (keyboard: KnownKeyboard): Suggestion | undefined =>
     keyboard.shape ? suggestions(keyboard.halves.map((half) => half.rows.flat().length)).find((each) => each.id === keyboard.shape) : undefined
-  /** The likeliest keyboard, drawn whole with the keys pressed so far lit, and the names of others just as likely. */
-  const knownGuess = computed(() => {
-    const [best, ...rest] = knownMatches.value
-    if (!best) return undefined
+  /**
+   * Up to `MAX_KNOWN_GUESSES` likeliest matching keyboards, each drawn whole
+   * with the keys pressed so far lit, narrowing down with each press.
+   */
+  const knownGuesses = computed(() => {
+    const shown = knownMatches.value.slice(0, MAX_KNOWN_GUESSES)
+    if (!shown.length) return []
     const pressed = ordered.value.map((half) => setupOf(half).collector.keys)
-    const alike = [...new Set(rest.filter((each) => each.inOrder === best.inOrder).map((each) => each.keyboard.name))].filter((name) => name !== best.keyboard.name)
-    const shape = knownSuggestion(best.keyboard)
-    return { name: best.keyboard.name, picture: shape && knownPicture(best, pressed, pictureOf(shape)), alike, match: best, shape }
+    const countOf = (keyboard: KnownKeyboard) => keyboard.halves.reduce((sum, half) => sum + half.rows.flat().length, 0)
+    const sameNameAndCount = (keyboard: KnownKeyboard) =>
+      shown.filter((other) => other.keyboard.name === keyboard.name && countOf(other.keyboard) === countOf(keyboard)).length > 1
+    return shown.map((match) => {
+      const shape = knownSuggestion(match.keyboard)
+      const picture = shape && knownPicture(match, pressed, pictureOf(shape))
+      const unpressed = picture ? [...picture.layout.keys()].filter((pos) => !picture.lit.includes(pos)) : []
+      const keys = countOf(match.keyboard)
+      const detail = sameNameAndCount(match.keyboard) ? match.keyboard.id : `${keys} keys`
+      const needsOtherHalf = ordered.value.length < match.keyboard.halves.length || lonelyHalf.value
+      const canSkip = match.settled && !needsOtherHalf
+      return { id: match.keyboard.id, name: match.keyboard.name, detail, picture, unpressed, match, shape, canSkip, needsOtherHalf }
+    })
   })
+  /** How many more matching keyboards are hidden beyond `MAX_KNOWN_GUESSES`. */
+  const knownMore = computed(() => Math.max(0, knownMatches.value.length - MAX_KNOWN_GUESSES))
   /** The known keyboard the user said this is: its rows are the rows. */
   const confirmedKnown = ref<Match>()
   /** The keys as pressed before the keyboard was confirmed, by half: undo goes back to them. */
@@ -506,11 +519,10 @@ export function createWizard(props: { session: Session }) {
    * rows are known. One that can have knobs stays to have them turned;
    * any other goes on at once (`afterKeys`).
    */
-  function confirmKnown() {
-    const guess = knownGuess.value
-    if (!guess || lonelyHalf.value) return
+  function confirmKnown(chosen: Match | undefined = knownGuesses.value[0]?.match) {
+    if (!chosen || lonelyHalf.value) return
     const halvesNow = ordered.value
-    const applied = applyKnownMatch(guess.match, halvesNow.map((half) => ({ id: half.id, keys: setupOf(half).collector.keys })))
+    const applied = applyKnownMatch(chosen, halvesNow.map((half) => ({ id: half.id, keys: setupOf(half).collector.keys })))
     if (!applied) return
     pressedBefore = new Map(halvesNow.map((half) => [half.id, [...setupOf(half).collector.keys]]))
     firstBefore = firstId.value
@@ -1449,7 +1461,8 @@ export function createWizard(props: { session: Session }) {
     sideName,
     awayKeys,
     unequal,
-    knownGuess,
+    knownGuesses,
+    knownMore,
     confirmKnown,
     confirmedKnown,
     mayHaveKnobs,
