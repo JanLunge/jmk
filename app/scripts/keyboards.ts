@@ -473,6 +473,8 @@ async function main() {
   const keyboards = withNew(kept, more)
   const controllers = there.controllers ?? controllersOf(converters)
   writeFileSync(out, `${write({ controllers, keyboards })}\n`)
+  const { writeReport } = (await import(new URL('./keyboard-report.ts', import.meta.url).href)) as typeof import('./keyboard-report')
+  await writeReport()
   const added = keyboards.slice(kept.length).map((entry) => entry.id)
   console.log(added.length ? `Added ${added.join(', ')}: give them a shape where one fits, and check their rows.` : 'Nothing to add.')
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { formatMarkdown, generateReport, type ReportCatalog } from '../../scripts/keyboard-report'
 import { boardPlaces, controllersOf, converterPads, entriesOf, matrixSize, merge, withNew, write, zmkEntry, type Entry, type Qmk } from '../../scripts/keyboards'
 import { BOARDS } from '../../src/lib/boards'
+import { matchKnown } from '../../src/lib/known'
 import data from '../../src/lib/keyboards.json'
 
 /** A split keyboard of two rows and three columns a half, its right half wired the other way round. */
@@ -234,5 +236,23 @@ describe('keyboards.json', () => {
         else expect(half.diodes, keyboard.id).toBeUndefined()
       }
     }
+  })
+})
+
+describe('keyboard-report', () => {
+  it('computes left, right, total, keys, and percentage for every keyboard and formats an aligned Markdown table', () => {
+    const catalog = data as unknown as ReportCatalog
+    const rows = generateReport(catalog, BOARDS, matchKnown)
+    expect(rows).toHaveLength(catalog.keyboards.length)
+    const silakka = rows.find((row) => row.id === 'silakka54')!
+    expect(silakka).toMatchObject({ left: 1, right: 1, total: 1, keys: 54 })
+    expect(silakka.percent).toBeCloseTo((1 / 54) * 100, 5)
+    const cheapino = rows.find((row) => row.id === 'cheapino2')!
+    expect(cheapino).toMatchObject({ left: 1, right: undefined, total: 1, keys: 36 })
+    const markdown = formatMarkdown(rows)
+    const tableLines = markdown.split('\n').filter((line) => line.startsWith('|'))
+    expect(tableLines).toHaveLength(rows.length + 2)
+    // Every table line has the same aligned width.
+    expect(new Set(tableLines.map((line) => line.length)).size).toBe(1)
   })
 })
