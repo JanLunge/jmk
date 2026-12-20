@@ -75,6 +75,7 @@ export const KEYBOARDS: { folder: string; socket?: Socket }[] = [
 ]
 
 export type Socket = 'promicro' | 'elite_c' | 'zero' | 'pico' | 'xiao'
+export type Diodes = 'Col2Row' | 'Row2Col' | 'Both'
 
 type Pins = { rows: string[]; cols: string[]; direct?: undefined } | { direct: (string | null)[][]; rows?: undefined; cols?: undefined }
 interface Rotary {
@@ -86,12 +87,15 @@ export interface Qmk {
   keyboard_name: string
   development_board?: string
   processor?: string
+  diode_direction?: 'COL2ROW' | 'ROW2COL'
   matrix_pins: Pins
   encoder?: { rotary?: Rotary[] }
   split?: { enabled?: boolean; matrix_pins?: { right?: Pins }; encoder?: { right?: { rotary?: Rotary[] } } }
   layouts: Record<string, { layout: { matrix: [number, number]; x: number }[] }>
 }
 export interface Half {
+  /** Which way the matrix diodes conduct: omitted for keys with a pin of their own. */
+  diodes?: Diodes
   rows: string[][][]
   knobs?: string[][]
 }
@@ -189,6 +193,12 @@ export function entriesOf(folder: string, keyboard: Qmk, socket: Socket | undefi
         ;(rows[row] ??= []).push((key as string[]).map(place))
       }
       const half: Half = { rows: rows.filter(Boolean) }
+      if (!own.direct) {
+        if (keyboard.diode_direction !== 'COL2ROW' && keyboard.diode_direction !== 'ROW2COL') {
+          throw new Error(`${folder}: missing or unsupported diode_direction`)
+        }
+        half.diodes = keyboard.diode_direction === 'ROW2COL' ? 'Row2Col' : 'Col2Row'
+      }
       const halfKnobs = (knobs[side] ?? []).map((knob) => [place(knob.pin_a), place(knob.pin_b)])
       if (halfKnobs.length) half.knobs = halfKnobs
       return half
@@ -386,6 +396,13 @@ export function zmkTurns(dts: string): number[] {
   return [...dts.matchAll(/&key_physical_attrs([^>]*)>/g)].map(([, values]) => Number(values.trim().split(/\s+/)[4].replace(/[()]/g, '')))
 }
 
+/** The kscan's diode direction, from the half's .dts or the shared .dtsi. */
+export function zmkDiodes(dts: string, shared = ''): Diodes {
+  const found = /diode-direction\s*=\s*"(col2row|row2col)"/.exec(dts) ?? /diode-direction\s*=\s*"(col2row|row2col)"/.exec(shared)
+  if (!found) throw new Error('no diode-direction')
+  return found[1] === 'row2col' ? 'Row2Col' : 'Col2Row'
+}
+
 /**
  * A ZMK keyboard: each half's keys in the order of the transform's lines,
  * left to right. Turned keys (a thumb cluster) come after the rest, a row
@@ -406,7 +423,7 @@ export function zmkEntry(folder: string, name: string, shared: string, halves: s
       const offset = Number(/col-offset = <(\d+)>/.exec(dts)?.[1] ?? 0)
       const mine = keys.map((line) => line.filter(({ col }) => col >= offset && col < offset + cols.length))
       const ordered = [...mine.map((line) => line.filter((key) => !key.turned)), ...mine.map((line) => line.filter((key) => key.turned))].filter((line) => line.length)
-      return { rows: ordered.map((line) => line.map(({ row, col }) => [rows[row], cols[col - offset]])) }
+      return { diodes: zmkDiodes(dts, shared), rows: ordered.map((line) => line.map(({ row, col }) => [rows[row], cols[col - offset]])) }
     }),
   }
   return entry

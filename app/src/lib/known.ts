@@ -19,6 +19,11 @@ export interface KnownKeyboard {
    */
   socket?: string
   halves: {
+    /**
+     * Which way the matrix diodes conduct: omitted for keys with a pin of their own.
+     * For "Both" (a duplex matrix), each key is listed in [driven, sensed] order.
+     */
+    diodes?: 'Col2Row' | 'Row2Col' | 'Both'
     /** Each key's pins, row by row. */
     rows: string[][][]
     /** The two pins of each rotary knob the keyboard can have. */
@@ -79,13 +84,23 @@ function namings(mcu: Mcu): Naming[] {
   return all
 }
 
-/** A key as a string of its pins, the same whichever way round they were found. */
-const keyId = (pins: string[]) => [...pins].sort().join('+')
+/**
+ * A key as a string of its pins in driven→sensed order (or the single pin
+ * for a direct key): Col2Row drives the row (`pins[0]`), Row2Col drives the
+ * column (`pins[1]`), and Both (duplex) stores `[driven, sensed]` directly.
+ */
+const keyId = (pins: string[], diodes?: 'Col2Row' | 'Row2Col' | 'Both') => {
+  if (pins.length === 1) return pins[0]
+  const [a, b] = pins
+  return diodes === 'Row2Col' ? `${b}>${a}` : `${a}>${b}`
+}
 
 function idOf(key: KeySignature, names: Map<Pin, string>): string | undefined {
-  const pins = key.kind === 'link' ? [key.driven, key.sensed] : [key.pin]
-  const named = pins.map((pin) => names.get(pin))
-  return named.every((name) => name !== undefined) ? keyId(named as string[]) : undefined
+  if (key.kind !== 'link') return names.get(key.pin)
+  if (!key.diode) return undefined
+  const driven = names.get(key.driven)
+  const sensed = names.get(key.sensed)
+  return driven !== undefined && sensed !== undefined ? `${driven}>${sensed}` : undefined
 }
 
 export interface Match {
@@ -124,7 +139,7 @@ export function matchKnown(pressed: KeySignature[][], mcu: Mcu): Match[] {
   const matches: Match[] = []
   for (const keyboard of KNOWN) {
     if (keyboard.halves.length < pressed.length) continue
-    const halfIds = keyboard.halves.map((half) => half.rows.flat().map(keyId))
+    const halfIds = keyboard.halves.map((half) => half.rows.flat().map((pins) => keyId(pins, half.diodes)))
     const total = halfIds.reduce((sum, keys) => sum + keys.length, 0)
     let best: Match | undefined
     /** For each controller the keys fit, the chip pins of all the keyboard's keys. */
@@ -166,7 +181,8 @@ export function knownPicture(match: Match, pressed: KeySignature[][], shape: Key
   for (const [side, presses] of pressed.entries()) {
     const index = match.halves[side]
     const start = counts.slice(0, index).reduce((sum, count) => sum + count, 0)
-    const order = keyboard.halves[index].rows.flat().map(keyId)
+    const half = keyboard.halves[index]
+    const order = half.rows.flat().map((pins) => keyId(pins, half.diodes))
     for (const key of presses) lit.push(start + order.indexOf(idOf(key, own) ?? ''))
   }
   return { layout: shape, lit }
@@ -175,27 +191,27 @@ export function knownPicture(match: Match, pressed: KeySignature[][], shape: Key
 /**
  * Every key of the keyboard, for each half pressed, in the keyboard's order,
  * as if each had been pressed: for a keyboard the user said is theirs, so
- * the rest need not be. The keys pressed so far show which way round a
- * key's pins are and whether it has a diode. Undefined if a pin has no
- * name on the controller found, or nothing was pressed at all.
+ * the rest need not be. Matrix diode direction comes from the keyboard's
+ * data (`diodes`); direct keys keep whether the pressed ones tie to ground
+ * or supply. Undefined if a pin has no name on the controller found, or
+ * nothing was pressed at all.
  */
 export function knownKeys(match: Match, pressed: KeySignature[][]): KeySignature[][] | undefined {
+  const flat = pressed.flat()
+  if (!flat.length) return undefined
   const pinOf = new Map([...match.pins].map(([pin, name]) => [name, pin]))
+  const directSample = flat.find((key) => key.kind !== 'link')
+  const directKind = directSample?.kind === 'supply' ? 'supply' : 'ground'
   const result: KeySignature[][] = []
   for (const at of pressed.keys()) {
-    // A half's own keys say best how it is wired; a half not pressed yet is taken to be wired like the other.
-    const sample = pressed[at][0] ?? pressed.flat()[0]
-    if (!sample) return undefined
     const half = match.keyboard.halves[match.halves[at]]
-    const keys = half.rows.flat()
-    // The first pin of a key is its row: is that the pin that was driven?
-    const rowsDriven = sample.kind === 'link' && keys.some((pins) => pinOf.get(pins[0]) === sample.driven)
+    const rowsDriven = half.diodes !== 'Row2Col'
     const signatures: KeySignature[] = []
-    for (const pins of keys) {
+    for (const pins of half.rows.flat()) {
       const [a, b] = pins.map((name) => pinOf.get(name))
       if (a === undefined || (pins.length === 2 && b === undefined)) return undefined
-      if (b === undefined) signatures.push({ kind: sample.kind === 'supply' ? 'supply' : 'ground', pin: a })
-      else signatures.push({ kind: 'link', driven: rowsDriven ? a : b, sensed: rowsDriven ? b : a, diode: sample.kind === 'link' ? sample.diode : true })
+      if (b === undefined) signatures.push({ kind: directKind, pin: a })
+      else signatures.push({ kind: 'link', driven: rowsDriven ? a : b, sensed: rowsDriven ? b : a, diode: true })
     }
     result.push(signatures)
   }

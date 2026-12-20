@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { KeySignature } from '../../src/lib/infer'
+import { inferWiring, type KeySignature } from '../../src/lib/infer'
 import data from '../../src/lib/keyboards.json'
 import { suggestions } from '../../src/lib/suggest'
 import { BOARDS } from '../../src/lib/boards'
@@ -31,19 +31,26 @@ function chipPin(keyboard: KnownKeyboard, name: string): number {
 }
 /** A keyboard's keys with another controller in its socket: `pins` is the chip pin at each place. */
 const pressedOn = (keyboard: KnownKeyboard, pins: Record<string, number>) =>
-  keyboard.halves.map((half) => half.rows.flat().map((names): KeySignature => ({ kind: 'link', driven: pins[names[0]], sensed: pins[names[1]], diode: true })))
+  keyboard.halves.map((half) => {
+    const rowsDriven = half.diodes !== 'Row2Col'
+    return half.rows.flat().map((names): KeySignature => {
+      const [a, b] = names.map((name) => pins[name])
+      return { kind: 'link', driven: rowsDriven ? a : b, sensed: rowsDriven ? b : a, diode: true }
+    })
+  })
 
 const byId = (id: string) => KNOWN.find((keyboard) => keyboard.id === id)!
 
 /** The keys of a known keyboard as the wizard finds them, half by half, row by row: on an RP2040, or on its own chip. */
 function pressed(keyboard: KnownKeyboard, leave: (pins: string[]) => boolean = () => false): KeySignature[][] {
-  return keyboard.halves.map((half) =>
-    half.rows.flat().flatMap((pins): KeySignature[] => {
+  return keyboard.halves.map((half) => {
+    const rowsDriven = half.diodes !== 'Row2Col'
+    return half.rows.flat().flatMap((pins): KeySignature[] => {
       if (leave(pins)) return []
       const [a, b] = pins.map((name) => chipPin(keyboard, name))
-      return [b === undefined ? { kind: 'ground', pin: a } : { kind: 'link', driven: a, sensed: b, diode: true }]
-    }),
-  )
+      return [b === undefined ? { kind: 'ground', pin: a } : { kind: 'link', driven: rowsDriven ? a : b, sensed: rowsDriven ? b : a, diode: true }]
+    })
+  })
 }
 const names = (keys: KeySignature[][], mcu: 'Rp2040' | 'Nrf52840' = 'Rp2040') => matchKnown(keys, mcu).map((match) => [match.keyboard.id, match.missing])
 
@@ -62,8 +69,21 @@ describe('matchKnown', () => {
   })
 
   it('finds each keyboard from its own keys', () => {
-    for (const id of ['lily58/rev1', 'sofle/rev1', 'silakka54', 'ferris/sweep', 'crkbd/rev1:split_3x6_3', 'crkbd/rev4_1/standard:split_3x6_3_ex2']) {
+    for (const id of ['lily58/rev1', 'sofle/rev1', 'silakka54', 'cheapino', 'cheapino2', 'ferris/sweep', 'crkbd/rev1:split_3x6_3', 'crkbd/rev4_1/standard:split_3x6_3_ex2']) {
       expect(names(pressed(byId(id)))[0], id).toEqual([id, 0])
+    }
+  })
+
+  it('finds a duplex keyboard (Cheapino v1 and v2) and infers valid wiring from knownKeys', () => {
+    for (const id of ['cheapino', 'cheapino2']) {
+      const all = pressed(byId(id))
+      const some = [all[0].slice(0, 3)]
+      const [match] = matchKnown(some, 'Rp2040')
+      expect(match).toMatchObject({ keyboard: { id }, settled: true, inOrder: 3, missing: 33 })
+      const keys = knownKeys(match, some)
+      expect(keys).toEqual(all)
+      const inferred = inferWiring(keys![0], 4)
+      expect(inferred.ok, id).toBe(true)
     }
   })
 
@@ -84,10 +104,13 @@ describe('matchKnown', () => {
     ])
   })
 
-  it('does not care which way round a key was found', () => {
+  it('does not match when the diodes point the other way round', () => {
+    const flip = (key: KeySignature): KeySignature => (key.kind === 'link' ? { ...key, driven: key.sensed, sensed: key.driven } : key)
     const [left, right] = pressed(byId('lily58/rev1'))
-    const flipped = right.map((key) => (key.kind === 'link' ? { ...key, driven: key.sensed, sensed: key.driven } : key))
-    expect(names([left, flipped])[0]).toEqual(['lily58/rev1', 0])
+    expect(names([left, right.map(flip)])).toEqual([])
+    const [sweepLeft, sweepRight] = pressed(byId('splitkb/aurora/sweep/rev1'))
+    expect(names([sweepLeft, sweepRight])[0]).toEqual(['splitkb/aurora/sweep/rev1', 0])
+    expect(names([sweepLeft.map(flip), sweepRight.map(flip)])).toEqual([])
   })
 
   it('tells which half is which where they are wired differently', () => {
@@ -210,12 +233,14 @@ describe('knownKeys', () => {
     expect(knownKeys(match, some)).toEqual(all)
   })
 
-  it('turns the keys round as the ones pressed are', () => {
-    const all = pressed(byId('silakka54'))
-    const flip = (key: KeySignature): KeySignature => (key.kind === 'link' ? { ...key, driven: key.sensed, sensed: key.driven } : key)
-    const some = [all[0].slice(0, 3).map(flip), []]
-    const [match] = matchKnown(some, 'Rp2040')
-    expect(knownKeys(match, some)).toEqual(all.map((half) => half.map(flip)))
+  it('uses each keyboard’s configured diode direction, including Row2Col and differently-wired halves', () => {
+    for (const id of ['keebio/iris/rev8', 'splitkb/aurora/corne/rev1', 'splitkb/aurora/lily58/rev1', 'splitkb/aurora/sweep/rev1', 'splitkb/kyria/rev3']) {
+      const all = pressed(byId(id))
+      const some = [all[0].slice(0, 5), []]
+      const [match] = matchKnown(some, 'Rp2040')
+      expect(match.keyboard.id, id).toBe(id)
+      expect(knownKeys(match, some), id).toEqual(all)
+    }
   })
 
   it('gives each half its own pins where the halves are wired differently', () => {

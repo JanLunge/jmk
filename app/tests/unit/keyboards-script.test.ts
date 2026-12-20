@@ -7,6 +7,7 @@ import data from '../../src/lib/keyboards.json'
 const split: Qmk = {
   keyboard_name: 'Tiny',
   development_board: 'promicro',
+  diode_direction: 'COL2ROW',
   matrix_pins: { rows: ['D4', 'C6'], cols: ['F4', 'F5', 'F6'] },
   encoder: { rotary: [{ pin_a: 'B4', pin_b: 'B5' }] },
   split: { enabled: true, matrix_pins: { right: { rows: ['D4', 'C6'], cols: ['F6', 'F5', 'F4'] } } },
@@ -43,6 +44,7 @@ describe('entriesOf', () => {
   it('gives each half its keys row by row, left to right, with their pins', () => {
     const [entry] = entriesOf('tiny', split, 'promicro', same)
     expect(entry).toMatchObject({ id: 'tiny', name: 'Tiny', socket: 'promicro' })
+    expect(entry.halves.map((half) => half.diodes)).toEqual(['Col2Row', 'Col2Row'])
     expect(entry.halves[0].rows).toEqual([
       [['D4', 'F4'], ['D4', 'F5'], ['D4', 'F6']],
       [['C6', 'F5']],
@@ -52,6 +54,12 @@ describe('entriesOf', () => {
       [['D4', 'F4'], ['D4', 'F5'], ['D4', 'F6']],
       [['C6', 'F5']],
     ])
+  })
+
+  it('records ROW2COL diode direction and refuses matrix keyboards without diode_direction', () => {
+    const [entry] = entriesOf('tiny', { ...split, diode_direction: 'ROW2COL' }, 'promicro', same)
+    expect(entry.halves.map((half) => half.diodes)).toEqual(['Row2Col', 'Row2Col'])
+    expect(() => entriesOf('tiny', { ...split, diode_direction: undefined }, 'promicro', same)).toThrow(/diode_direction/)
   })
 
   it('gives the right half the left half’s knobs when it has none of its own', () => {
@@ -181,8 +189,9 @@ describe('zmkEntry', () => {
         , <&key_physical_attrs 100 100  200  100    3000   250   150>
         , <&key_physical_attrs 100 100  300  100 (-3000)   250   150>
         ;`
-  const half = (cols: string, offset = '') => `${offset}
+  const half = (cols: string, offset = '', diodes = 'col2row') => `${offset}
     &kscan0 {
+        diode-direction = "${diodes}";
         row-gpios
             = <&gpio0 26 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)> // ROW1
             , <&gpio1 9 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)> // ROW2
@@ -190,12 +199,13 @@ describe('zmkEntry', () => {
         col-gpios = ${cols};
     };`
   const left = half('<&gpio1 8 GPIO_ACTIVE_HIGH>, <&gpio1 4 GPIO_ACTIVE_HIGH>, <&gpio0 2 GPIO_ACTIVE_HIGH>')
-  const right = half('<&gpio0 2 GPIO_ACTIVE_HIGH>, <&gpio1 4 GPIO_ACTIVE_HIGH>, <&gpio1 8 GPIO_ACTIVE_HIGH>', '&matrix_transform0 { col-offset = <3>; };')
+  const right = half('<&gpio0 2 GPIO_ACTIVE_HIGH>, <&gpio1 4 GPIO_ACTIVE_HIGH>, <&gpio1 8 GPIO_ACTIVE_HIGH>', '&matrix_transform0 { col-offset = <3>; };', 'row2col')
 
-  it('gives each half its keys with nRF52840 pin names, the turned ones in a row after the rest', () => {
+  it('gives each half its keys with nRF52840 pin names, diode direction, and the turned ones in a row after the rest', () => {
     const entry = zmkEntry('tiny/split', 'Tiny', shared, [left, right])
     expect(entry).toMatchObject({ id: 'split', name: 'Tiny' })
     expect(entry.socket).toBeUndefined()
+    expect(entry.halves.map((h) => h.diodes)).toEqual(['Col2Row', 'Row2Col'])
     expect(entry.halves[0].rows).toEqual([[['P0.26', 'P1.08'], ['P0.26', 'P1.04']], [['P1.09', 'P0.02']]])
     // The right half's columns start at its col-offset.
     expect(entry.halves[1].rows).toEqual([[['P0.26', 'P0.02'], ['P0.26', 'P1.04']], [['P1.09', 'P1.08']]])
@@ -213,12 +223,15 @@ describe('keyboards.json', () => {
     }
   })
 
-  it('has each key once a half, with one pin or two', () => {
+  it('has each key once a half, with one pin or two, and diodes on every matrix half', () => {
     for (const keyboard of keyboards) {
       for (const half of keyboard.halves) {
         const keys = half.rows.flat()
         expect(keys.every((pins) => pins.length === 1 || pins.length === 2), keyboard.id).toBe(true)
         expect(new Set(keys.map((pins) => pins.join())).size, keyboard.id).toBe(keys.length)
+        const hasMatrix = keys.some((pins) => pins.length === 2)
+        if (hasMatrix) expect(['Col2Row', 'Row2Col', 'Both'], keyboard.id).toContain(half.diodes)
+        else expect(half.diodes, keyboard.id).toBeUndefined()
       }
     }
   })
