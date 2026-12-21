@@ -1,0 +1,82 @@
+{
+  "shapes": [
+    {
+      "id": "kyria",
+      "name": "Kyria",
+      "about": "Letters under the fingers, Space and Enter under the thumbs. Digits, symbols and arrows come up while a thumb key is held. The two keys beside the bottom row start empty.",
+      "keymap": "ergo",
+      "layers": ["Numbers and symbols", "Arrows and media"],
+      "hand": {"rows": 3, "columns": 6, "thumbs": 5},
+      "halves": [
+        {
+          "rows": [
+            [{"cell": [0, -1], "x": 0, "y": 75}, {"cell": [0, 0], "x": 100, "y": 75}, {"cell": [0, 1], "x": 200, "y": 25}, {"cell": [0, 2], "x": 300, "y": 0}, {"cell": [0, 3], "x": 400, "y": 25}, {"cell": [0, 4], "x": 500, "y": 38}],
+            [{"cell": [1, -1], "x": 0, "y": 175}, {"cell": [1, 0], "x": 100, "y": 175}, {"cell": [1, 1], "x": 200, "y": 125}, {"cell": [1, 2], "x": 300, "y": 100}, {"cell": [1, 3], "x": 400, "y": 125}, {"cell": [1, 4], "x": 500, "y": 138}],
+            [{"cell": [2, -1], "x": 0, "y": 275}, {"cell": [2, 0], "x": 100, "y": 275}, {"cell": [2, 1], "x": 200, "y": 225}, {"cell": [2, 2], "x": 300, "y": 200}, {"cell": [2, 3], "x": 400, "y": 225}, {"cell": [2, 4], "x": 500, "y": 238}, {"x": 609, "y": 294, "r": 300}, {"x": 716, "y": 377, "r": 450}],
+            [{"thumb": 4, "x": 250, "y": 325}, {"thumb": 3, "x": 350, "y": 325}, {"thumb": 2, "x": 458, "y": 339, "r": 150}, {"thumb": 1, "x": 559, "y": 381, "r": 300}, {"thumb": 0, "x": 645, "y": 447, "r": 450}]
+          ]
+        },
+        {
+          "rows": [
+            [{"cell": [0, 5], "x": 216, "y": 38}, {"cell": [0, 6], "x": 316, "y": 25}, {"cell": [0, 7], "x": 416, "y": 0}, {"cell": [0, 8], "x": 516, "y": 25}, {"cell": [0, 9], "x": 616, "y": 75}, {"cell": [0, 10], "x": 716, "y": 75}],
+            [{"cell": [1, 5], "x": 216, "y": 138}, {"cell": [1, 6], "x": 316, "y": 125}, {"cell": [1, 7], "x": 416, "y": 100}, {"cell": [1, 8], "x": 516, "y": 125}, {"cell": [1, 9], "x": 616, "y": 175}, {"cell": [1, 10], "x": 716, "y": 175}],
+            [{"x": 0, "y": 377, "r": -450}, {"x": 107, "y": 294, "r": -300}, {"cell": [2, 5], "x": 216, "y": 238}, {"cell": [2, 6], "x": 316, "y": 225}, {"cell": [2, 7], "x": 416, "y": 200}, {"cell": [2, 8], "x": 516, "y": 225}, {"cell": [2, 9], "x": 616, "y": 275}, {"cell": [2, 10], "x": 716, "y": 275}],
+            [{"thumb": 0, "x": 71, "y": 447, "r": -450}, {"thumb": 1, "x": 157, "y": 381, "r": -300}, {"thumb": 2, "x": 258, "y": 339, "r": -150}, {"thumb": 3, "x": 366, "y": 325}, {"thumb": 4, "x": 466, "y": 325}]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "corne-v4-3x5-ex2",
+      "name": "Corne v4 with five columns and the two extra keys",
+      "about": "Letters under the fingers, Space and Enter under the thumbs. Digits, symbols and arrows come up while a thumb key is held. The key at the inner end of the top two rows starts empty.",
+      "keymap": "ergo",
+      "layers": ["Numbers and symbols", "Arrows and media"],
+      "hand": {"rows": 3, "columns": 5, "thumbs": 3},
+      "halves": [
+        {
+          "rows": [
+            [{"cell": [0, 0], "x": 0, "y": 30}, {"cell": [0, 1], "x": 100, "y": 10}, {"cell": [0, 2], "x": 200, "y": 0}, {"cell": [0, 3], "x": 300, "y": 10}, {"cell": [0, 4], "x": 400, "y": 20}, {"x": 500, "y": 70}],
+            [{"cell": [1, 0], "x": 0, "y": 130}, {"cell": [1, 1], "x": 100, "y": 110}, {"cell": [1, 2], "x": 200, "y": 100}, {"cell": [1, 3], "x": 300, "y": 110}, {"cell": [1, 4], "x": 400, "y": 120}, {"x": 500, "y": 170}],
+            [{"cell": [2, 0], "x": 0, "y": 230}, {"cell": [2, 1], "x": 100, "y": 210}, {"cell": [2, 2], "x": 200, "y": 200}, {"cell": [2, 3], "x": 300, "y": 210}, {"cell": [2, 4], "x": 400, "y": 220}],
+            [{"thumb": 2, "x": 400, "y": 370}, {"thumb": 1, "x": 500, "y": 370}, {"thumb": 0, "x": 600, "y": 320}]
+          ]
+        },
+        {
+          "rows": [
+            [{"x": 0, "y": 70}, {"cell": [0, 5], "x": 100, "y": 20}, {"cell": [0, 6], "x": 200, "y": 10}, {"cell": [0, 7], "x": 300, "y": 0}, {"cell": [0, 8], "x": 400, "y": 10}, {"cell": [0, 9], "x": 500, "y": 30}],
+            [{"x": 0, "y": 170}, {"cell": [1, 5], "x": 100, "y": 120}, {"cell": [1, 6], "x": 200, "y": 110}, {"cell": [1, 7], "x": 300, "y": 100}, {"cell": [1, 8], "x": 400, "y": 110}, {"cell": [1, 9], "x": 500, "y": 130}],
+            [{"cell": [2, 5], "x": 100, "y": 220}, {"cell": [2, 6], "x": 200, "y": 210}, {"cell": [2, 7], "x": 300, "y": 200}, {"cell": [2, 8], "x": 400, "y": 210}, {"cell": [2, 9], "x": 500, "y": 230}],
+            [{"thumb": 0, "x": 0, "y": 320}, {"thumb": 1, "x": 100, "y": 370}, {"thumb": 2, "x": 200, "y": 370}]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "corne-v4-3x6-ex2",
+      "name": "Corne v4 with six columns and the two extra keys",
+      "about": "Letters under the fingers, Space and Enter under the thumbs. Digits, symbols and arrows come up while a thumb key is held. The key at the inner end of the top two rows starts empty.",
+      "keymap": "ergo",
+      "layers": ["Numbers and symbols", "Arrows and media"],
+      "hand": {"rows": 3, "columns": 6, "thumbs": 3},
+      "halves": [
+        {
+          "rows": [
+            [{"cell": [0, -1], "x": 0, "y": 30}, {"cell": [0, 0], "x": 100, "y": 30}, {"cell": [0, 1], "x": 200, "y": 10}, {"cell": [0, 2], "x": 300, "y": 0}, {"cell": [0, 3], "x": 400, "y": 10}, {"cell": [0, 4], "x": 500, "y": 20}, {"x": 600, "y": 70}],
+            [{"cell": [1, -1], "x": 0, "y": 130}, {"cell": [1, 0], "x": 100, "y": 130}, {"cell": [1, 1], "x": 200, "y": 110}, {"cell": [1, 2], "x": 300, "y": 100}, {"cell": [1, 3], "x": 400, "y": 110}, {"cell": [1, 4], "x": 500, "y": 120}, {"x": 600, "y": 170}],
+            [{"cell": [2, -1], "x": 0, "y": 230}, {"cell": [2, 0], "x": 100, "y": 230}, {"cell": [2, 1], "x": 200, "y": 210}, {"cell": [2, 2], "x": 300, "y": 200}, {"cell": [2, 3], "x": 400, "y": 210}, {"cell": [2, 4], "x": 500, "y": 220}],
+            [{"thumb": 2, "x": 400, "y": 370}, {"thumb": 1, "x": 500, "y": 370}, {"thumb": 0, "x": 600, "y": 320}]
+          ]
+        },
+        {
+          "rows": [
+            [{"x": 0, "y": 70}, {"cell": [0, 5], "x": 100, "y": 20}, {"cell": [0, 6], "x": 200, "y": 10}, {"cell": [0, 7], "x": 300, "y": 0}, {"cell": [0, 8], "x": 400, "y": 10}, {"cell": [0, 9], "x": 500, "y": 30}, {"cell": [0, 10], "x": 600, "y": 30}],
+            [{"x": 0, "y": 170}, {"cell": [1, 5], "x": 100, "y": 120}, {"cell": [1, 6], "x": 200, "y": 110}, {"cell": [1, 7], "x": 300, "y": 100}, {"cell": [1, 8], "x": 400, "y": 110}, {"cell": [1, 9], "x": 500, "y": 130}, {"cell": [1, 10], "x": 600, "y": 130}],
+            [{"cell": [2, 5], "x": 100, "y": 220}, {"cell": [2, 6], "x": 200, "y": 210}, {"cell": [2, 7], "x": 300, "y": 200}, {"cell": [2, 8], "x": 400, "y": 210}, {"cell": [2, 9], "x": 500, "y": 230}, {"cell": [2, 10], "x": 600, "y": 230}],
+            [{"thumb": 0, "x": 0, "y": 320}, {"thumb": 1, "x": 100, "y": 370}, {"thumb": 2, "x": 200, "y": 370}]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -12,12 +12,13 @@ import { arrivals as allArrivals, installArrival, installOnBoard, updateDue, upd
 import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
 import { KeyCollector, KnobFinder } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
-import { inferWiring } from '../../lib/infer'
+import { inferWiring, type KeySignature } from '../../lib/infer'
 import { moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
-import { pictureOf, suggestions, type SuggestOptions } from '../../lib/suggest'
+import { pictureOf, shapeOf, suggestions, type Suggestion, type SuggestOptions } from '../../lib/suggest'
 import { keyboardsOf } from '../../lib/catalogue'
+import { applyKnownMatch, knownKeys, knownPicture, matchKnown, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
 import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
@@ -53,6 +54,14 @@ interface Kept {
   mainId?: string
   /** The half of each key found, oldest first, for taking the last one back. */
   history: string[]
+  /** The known keyboard the user said this is, kept like the keys, so that a board unplugged after it comes back to it. */
+  known?: {
+    match: Match
+    /** The keys as pressed before it was confirmed, by half: undo goes back to them. */
+    pressed: Map<string, KeySignature[]>
+    /** Which half was first before it was confirmed, so undo puts it back too. */
+    first?: string
+  }
 }
 const kept = new Map<string, Kept>()
 /** The least time two halves with a radio are shown reaching for each other. */
@@ -475,12 +484,139 @@ export function createWizard(props: { session: Session }) {
     return left !== right && Math.max(left, right) >= 4 ? { left, right, more: Math.abs(left - right), on: left > right ? 'right' : 'left' } : undefined
   })
 
-  function swapSides() {
-    if (ordered.value.length === 2) firstId.value = ordered.value[1].id
+  // --- Which keyboard it is, by its wiring -------------------------------------
+  /** How many candidate keyboards to show at once while narrowing down. */
+  const MAX_KNOWN_GUESSES = 5
+  /** Known keyboards wired like the keys pressed so far, the likeliest first. */
+  const knownMatches = computed(() => (keyTotal.value ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), ordered.value.map((half) => half.info.mcu)) : []))
+  /** The suggestion a known keyboard is drawn as, the one the setup ends with when it is confirmed. */
+  const knownSuggestion = (keyboard: KnownKeyboard): Suggestion | undefined => shapeOf(keyboard)
+  /**
+   * Up to `MAX_KNOWN_GUESSES` likeliest matching keyboards, each drawn whole
+   * with the keys pressed so far lit, narrowing down with each press.
+   */
+  const knownGuesses = computed(() => {
+    const shown = knownMatches.value.slice(0, MAX_KNOWN_GUESSES)
+    if (!shown.length) return []
+    const pressed = ordered.value.map((half) => setupOf(half).collector.keys)
+    const countOf = (keyboard: KnownKeyboard) => keyboard.halves.reduce((sum, half) => sum + half.rows.flat().length, 0)
+    const sameNameAndCount = (keyboard: KnownKeyboard) =>
+      shown.filter((other) => other.keyboard.name === keyboard.name && countOf(other.keyboard) === countOf(keyboard)).length > 1
+    return shown.map((match) => {
+      const shape = knownSuggestion(match.keyboard)
+      const picture = shape && knownPicture(match, pressed, pictureOf(shape))
+      const unpressed = picture ? [...picture.layout.keys()].filter((pos) => !picture.lit.includes(pos)) : []
+      const keys = countOf(match.keyboard)
+      const detail = sameNameAndCount(match.keyboard) ? match.keyboard.id : `${keys} keys`
+      const needsOtherHalf = ordered.value.length < match.keyboard.halves.length || lonelyHalf.value
+      // Each half's own keys show its wiring and controller: one not pressed on yet is not known.
+      const needsKeyOnEach = !needsOtherHalf && pressed.some((keys) => !keys.length)
+      const canSkip = match.settled && !needsOtherHalf && !needsKeyOnEach && onUsablePins(match, pressed)
+      return { id: match.keyboard.id, name: match.keyboard.name, detail, picture, unpressed, match, canSkip, needsOtherHalf, needsKeyOnEach }
+    })
+  })
+  /**
+   * Every key the match fills in is on a pin this half's keys may be on:
+   * not one kept for the board, the cable or the lights. One that is would be
+   * wiring the firmware does not take; the keys are then pressed as usual.
+   */
+  function onUsablePins(match: Match, pressed: KeySignature[][]): boolean {
+    const keys = knownKeys(match, pressed)
+    return (
+      !!keys &&
+      keys.every((half, at) => {
+        const usable = new Set(candidatesOf(ordered.value[at]))
+        return half.every((key) => (key.kind === 'link' ? usable.has(key.driven) && usable.has(key.sensed) : usable.has(key.pin)))
+      })
+    )
+  }
+  /** How many more matching keyboards are hidden beyond `MAX_KNOWN_GUESSES`. */
+  const knownMore = computed(() => Math.max(0, knownMatches.value.length - MAX_KNOWN_GUESSES))
+  /** The known keyboard the user said this is: its rows are the rows. */
+  const confirmedKnown = ref<Match | undefined>(mine.known?.match)
+  watch(confirmedKnown, (match) => {
+    if (match && mine.known) mine.known.match = match
+  })
+  /**
+   * It is the keyboard guessed: every key it has counts as pressed, and its
+   * rows are known. One that can have knobs stays to have them turned;
+   * any other goes on at once (`afterKeys`).
+   */
+  function confirmKnown(chosen: Match) {
+    if (lonelyHalf.value) return
+    const halvesNow = ordered.value
+    const pressed = halvesNow.map((half) => setupOf(half).collector.keys)
+    if (!onUsablePins(chosen, pressed)) return
+    const applied = applyKnownMatch(chosen, halvesNow.map((half, at) => ({ id: half.id, keys: pressed[at] })))
+    if (!applied) return
+    // A keyboard picked from the catalogue before is not this one.
+    modelId.value = undefined
+    mine.known = { match: applied.match, pressed: new Map(halvesNow.map((half, at) => [half.id, [...pressed[at]]])), first: firstId.value }
+    for (const half of halvesNow) {
+      ensure(half)
+      const collector = setupOf(half).collector
+      collector.keys = applied.keysByHalf.get(half.id)!
+      collector.last = undefined
+    }
+    if (halvesNow.length === 2 && applied.order[0] !== halvesNow[0].id) firstId.value = applied.order[0]
+    confirmedKnown.value = applied.match
+    rowEnds.value = {}
+    bump.value++
+    if (!mayHaveKnobs.value) afterKeys()
+  }
+  /** The confirmed keyboard can have rotary knobs: the keys step asks for them to be turned. */
+  const mayHaveKnobs = computed(() => !!confirmedKnown.value?.keyboard.halves.some((half) => half.knobs?.length))
+  /**
+   * On from the keys: for a confirmed keyboard whose keys are still its own,
+   * to the finished keyboard, as its rows are known; else to the rows.
+   */
+  function afterKeys() {
+    const match = confirmedKnown.value
+    const shape = match && knownSuggestion(match.keyboard)
+    if (
+      problem.value ||
+      !match ||
+      !shape ||
+      ordered.value.length !== match.keyboard.halves.length ||
+      !ordered.value.every((half) => knownRowsOf(half))
+    ) {
+      return allPressed()
+    }
+    suggestionId.value = shape.id
+    byHand.value = false
+    suggestLayer.value = 0
+    go('suggest')
+  }
+  /** Back to the keys as they were pressed before the keyboard was confirmed. */
+  function unconfirmKnown() {
+    for (const [id, keys] of mine.known?.pressed ?? []) {
+      const collector = setups.get(id)?.collector
+      if (collector) collector.keys = keys
+    }
+    firstId.value = mine.known?.first
+    mine.known = undefined
+    confirmedKnown.value = undefined
+    bump.value++
+  }
+  /** The confirmed keyboard's row lengths for a half, while its keys are still the keyboard's. */
+  function knownRowsOf(half: Session): number[] | undefined {
+    const match = confirmedKnown.value
+    const at = ordered.value.indexOf(half)
+    const own = match && at >= 0 && at < match.halves.length ? match.keyboard.halves[match.halves[at]] : undefined
+    if (!own || own.rows.flat().length !== setupOf(half).collector.keys.length) return undefined
+    return own.rows.map((row) => row.length)
   }
 
-  /** Take back the key found last. */
+  function swapSides() {
+    if (ordered.value.length === 2) {
+      firstId.value = ordered.value[1].id
+      if (confirmedKnown.value) confirmedKnown.value = swapConfirmedMatch(confirmedKnown.value)
+    }
+  }
+
+  /** Take back the key found last; right after a keyboard was confirmed, take back that. */
   function undoLast() {
+    if (mine.known) return unconfirmKnown()
     for (let id = mine.history.pop(); id; id = mine.history.pop()) {
       const collector = setups.get(id)?.collector
       if (!collector?.keys.length) continue
@@ -569,8 +705,9 @@ export function createWizard(props: { session: Session }) {
     // Each half on its own: the other one's keys may not be pressed yet, and the halves of a split are usually alike.
     const index = Math.max(0, results.value.findIndex((each) => each.half === half))
     const likely = suggestions(isSplit.value ? [count, count] : [count])
-    // The shape picked on the rows screen, where several keyboards have this many keys; the likeliest until then.
-    const rows = (likely.find((each) => each.id === guessId.value) ?? likely[0])?.halves[isSplit.value ? index : 0]?.rows
+    // The confirmed keyboard's own rows; else the shape picked on the rows screen, where several keyboards
+    // have this many keys; the likeliest until then.
+    const rows = knownRowsOf(half) ?? (likely.find((each) => each.id === guessId.value) ?? likely[0])?.halves[isSplit.value ? index : 0]?.rows
     if (!rows) return []
     let at = 0
     // The last row ends where the keys do, which needs no mark.
@@ -889,7 +1026,13 @@ export function createWizard(props: { session: Session }) {
    */
   const pickedCard = computed(() => {
     const alike = catalogue.value.filter((card) => card.shape.id === suggestion.value?.id)
-    return alike.find((card) => card.key === modelId.value) ?? (alike.length === 1 ? alike[0] : undefined)
+    const picked = alike.find((card) => card.key === modelId.value)
+    if (picked) return picked
+    // A keyboard found by its wiring is that keyboard, not another of its shape: the catalogue's card
+    // of its name, or none where the catalogue does not have it.
+    const known = confirmedKnown.value?.keyboard
+    if (known) return alike.find((card) => card.keyboard?.name === known.name)
+    return alike.length === 1 ? alike[0] : undefined
   })
   function pickKeyboard(key: string) {
     const card = catalogue.value.find((each) => each.key === key)
@@ -1265,7 +1408,7 @@ export function createWizard(props: { session: Session }) {
   const explaining = ref(false)
 
   function next() {
-    if (step.value === 'keys') allPressed()
+    if (step.value === 'keys') afterKeys()
     else if (step.value === 'rows') {
       byHand.value = false
       suggestLayer.value = 0
@@ -1277,7 +1420,8 @@ export function createWizard(props: { session: Session }) {
     else if (step.value === 'letters') apply()
     else go('keys')
   }
-  const back = () => go(step.value === 'letters' || step.value === 'suggest' ? 'rows' : 'keys')
+  // A keyboard confirmed by its wiring skipped the rows: back from its suggestion is back to the keys.
+  const back = () => go((step.value === 'letters' || step.value === 'suggest') && !(confirmedKnown.value && step.value === 'suggest') ? 'rows' : 'keys')
   const nextLabel = computed(() => {
     if (applying.value) return 'Saving…'
     if (view.value === 'keys' || view.value === 'cable') return "That's all of them"
@@ -1348,6 +1492,11 @@ export function createWizard(props: { session: Session }) {
     sideName,
     awayKeys,
     unequal,
+    knownGuesses,
+    knownMore,
+    confirmKnown,
+    confirmedKnown,
+    mayHaveKnobs,
     swapSides,
     undoLast,
     endsOf,
