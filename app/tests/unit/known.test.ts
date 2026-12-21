@@ -204,6 +204,15 @@ describe('matchKnown on other controllers of a Pro Micro’s shape', () => {
     expect(knownKeys(match, some)).toEqual([left, right])
   })
 
+  it('finds a keyboard with another chip in each half', () => {
+    const corne = byId('crkbd/rev1:split_3x6_3')
+    const [left] = pressedOn(corne, ELITE_PI)
+    const [, right] = pressedOn(corne, boardPins('nice-nano'))
+    expect(matchKnown([left, right], ['Rp2040', 'Nrf52840']).map((match) => match.keyboard.id)).toContain('crkbd/rev1:split_3x6_3')
+    // One chip for both, as the halves are not: the nRF52840's pins are other pads on an RP2040.
+    expect(names([left, right]).map(([id]) => id)).not.toContain('crkbd/rev1:split_3x6_3')
+  })
+
   it('gives the keys not pressed on the pins of the controller found', () => {
     const all = onKb2040(byId('crkbd/rev1:split_3x6_3'))
     const some = [all[0].slice(0, 5), []]

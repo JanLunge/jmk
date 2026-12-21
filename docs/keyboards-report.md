@@ -2,7 +2,7 @@
 
 Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboards/report.ts`.
 
-- **Left / Right / Total**: minimum keys pressed in row-by-row, left-to-right order until `matchKnown` narrows to a single settled keyboard (`Total` is keys on the left half until it is settled, then keys on the right half until that is too, as the setup asks for them before it offers to skip the rest; `-` = one-piece keyboard; `never` = does not uniquely settle on that side alone).
+- **Left / Right / Total**: minimum keys pressed in row-by-row, left-to-right order until `matchKnown` narrows to a single settled keyboard (`Total` follows one way of pressing them, not the fewest there can be: keys on the left half until it is settled, then keys on the right half until that is too, after which the setup offers to skip the rest; `-` = one-piece keyboard; `never` = does not uniquely settle on that side alone).
 - **Reference controllers**: `rp2040_ce` (Elite-Pi / Helios) for `promicro`/`elite_c`, `rp2040-zero` for `zero`, `pico` for `pico`, `xiao-rp2040` for `xiao`, and native chip pins for on-board MCUs.
 
 | Keyboard                              | Name                 | Socket   |  Left | Right | Total | Keys | % of Keys | Notes                                 |

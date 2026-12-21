@@ -197,19 +197,24 @@ function pressedPrefix(keys: KeySignature[], names: Map<Pin, string>): string | 
  */
 export function matchKnown(
   pressed: KeySignature[][],
-  mcu: Mcu,
+  /** The chip of each half pressed, or one for all of them. */
+  mcu: Mcu | Mcu[],
   catalog: { keyboards: KnownKeyboard[]; controllers: Controller[] } = { keyboards: KNOWN, controllers: CONTROLLERS },
 ): Match[] {
   const pressedCount = pressed.reduce((sum, keys) => sum + keys.length, 0)
   if (pressedCount === 0) return []
-  const ways = namings(mcu, catalog.controllers)
+  // One list of namings for each chip, so that halves with the same chip share its namings.
+  const byChip = new Map<Mcu, Naming[]>()
+  const waysOf = (chip: Mcu) => byChip.get(chip) ?? byChip.set(chip, namings(chip, catalog.controllers)).get(chip)!
+  const chips = pressed.map((_, at) => (Array.isArray(mcu) ? mcu[at] : mcu))
   const matches: Match[] = []
   for (const keyboard of catalog.keyboards) {
     if (keyboard.halves.length < pressed.length) continue
     const { prefixes, total } = compiledOf(keyboard)
-    const fitting = ways.filter((way) => fits(way, keyboard))
+    /** For each pressed half, the controllers of its chip that fit the keyboard's socket. */
+    const fitting = chips.map((chip) => waysOf(chip).filter((way) => fits(way, keyboard)))
     /** Each pressed half's keys as named by each controller that fits. */
-    const queries = pressed.map((keys) => fitting.map((way) => pressedPrefix(keys, way.pins)))
+    const queries = pressed.map((keys, at) => fitting[at].map((way) => pressedPrefix(keys, way.pins)))
     /** Where every key of a keyboard's half is, on the chip, with a controller: so that two controllers that agree on them are one. */
     const placeOf = (index: number, way: Naming) => {
       const pinOf = new Map([...way.pins].map(([pin, name]) => [name, pin]))
@@ -224,15 +229,15 @@ export function matchKnown(
     if (!found.length) continue
     const [first] = found
     // The same controller in both halves where that fits, as is usual; the first that fits each half where not.
-    const shared = first.ways[0].find((way) => first.ways.every((each) => each.includes(way)))
+    const shared = first.ways[0].map((way) => fitting[0][way]).find((way) => first.ways.every((ways, at) => ways.some((each) => fitting[at][each] === way)))
     const settled =
       found.length === 1 &&
-      first.ways.every((ways, at) => !pressed[at].length || new Set(ways.map((way) => placeOf(first.order[at], fitting[way]))).size === 1)
+      first.ways.every((ways, at) => !pressed[at].length || new Set(ways.map((way) => placeOf(first.order[at], fitting[at][way]))).size === 1)
     matches.push({
       keyboard,
       halves: first.order,
       missing: total - pressedCount,
-      pins: first.ways.map((ways) => fitting[shared ?? ways[0]].pins),
+      pins: first.ways.map((ways, at) => (shared && ways.some((each) => fitting[at][each] === shared) ? shared : fitting[at][ways[0]]).pins),
       settled,
     })
   }

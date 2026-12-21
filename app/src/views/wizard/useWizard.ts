@@ -488,7 +488,7 @@ export function createWizard(props: { session: Session }) {
   /** How many candidate keyboards to show at once while narrowing down. */
   const MAX_KNOWN_GUESSES = 5
   /** Known keyboards wired like the keys pressed so far, the likeliest first. */
-  const knownMatches = computed(() => (keyTotal.value ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), info.mcu) : []))
+  const knownMatches = computed(() => (keyTotal.value ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), ordered.value.map((half) => half.info.mcu)) : []))
   /** The suggestion a known keyboard is drawn as, the one the setup ends with when it is confirmed. */
   const knownSuggestion = (keyboard: KnownKeyboard): Suggestion | undefined => shapeOf(keyboard)
   /**
@@ -549,6 +549,8 @@ export function createWizard(props: { session: Session }) {
     if (!onUsablePins(chosen, pressed)) return
     const applied = applyKnownMatch(chosen, halvesNow.map((half, at) => ({ id: half.id, keys: pressed[at] })))
     if (!applied) return
+    // A keyboard picked from the catalogue before is not this one.
+    modelId.value = undefined
     mine.known = { match: applied.match, pressed: new Map(halvesNow.map((half, at) => [half.id, [...pressed[at]]])), first: firstId.value }
     for (const half of halvesNow) {
       ensure(half)
