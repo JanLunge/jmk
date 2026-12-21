@@ -38,8 +38,6 @@ Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboards/report.ts`
 | keebio/nyquist/rev5:ortho_4x12        | Nyquist Rev. 5       | rp2040   | never | never | never |   48 |     never | ties keebio/nyquist/rev5:ortho_5x12   |
 | moergo/glove80                        | Glove80              | nrf52840 |     1 |     1 |     1 |   80 |      1.3% |                                       |
 | a_dux                                 | Architeuthis dux     | promicro |     7 |     9 |     7 |   34 |     20.6% |                                       |
-| boardsource/3x4                       | 3x4                  | promicro |     1 |     - |     1 |   12 |      8.3% |                                       |
-| rarepotato8de/3x3macropad             | 3x3macropad          | promicro |     3 |     - |     3 |    9 |     33.3% |                                       |
 | piantoruv44                           | PIANTORUV44          | pico     |    22 |     3 |    22 |   44 |     50.0% |                                       |
 | sofle_pico                            | Sofle Pico           | pico     |     1 |     1 |     1 |   60 |      1.7% |                                       |
 | 1upkeyboards/pi60:60_ansi             | pi60                 | rp2040   |    28 |     - |    28 |   61 |     45.9% |                                       |
@@ -58,7 +56,6 @@ Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboards/report.ts`
 | kiserdesigns/madeline                 | Madeline             | rp2040   |     1 |     - |     1 |   36 |      2.8% |                                       |
 | sawnsprojects/re65                    | RE65                 | rp2040   |     1 |     - |     1 |   67 |      1.5% |                                       |
 | takayoshiotake/harmony_42             | Harmony 42           | rp2040   |     1 |     - |     1 |   42 |      2.4% |                                       |
-| waveshare/rp2040_keyboard_3           | RP2040-Keyboard-3    | rp2040   |     1 |     - |     1 |    3 |     33.3% |                                       |
 | cannonkeys/bastion60:60_ansi          | Bastion60            | rp2040   |    28 |     - |    28 |   61 |     45.9% |                                       |
 | cannonkeys/bastion60:60_hhkb          | Bastion60            | rp2040   |    15 |     - |    15 |   60 |     25.0% |                                       |
 | cannonkeys/bastion60:60_iso           | Bastion60            | rp2040   |    28 |     - |    28 |   62 |     45.2% |                                       |
@@ -66,4 +63,4 @@ Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboards/report.ts`
 | dztech/tofu60:60_hhkb                 | TOFU60               | rp2040   |    15 |     - |    15 |   60 |     25.0% |                                       |
 | dztech/tofu60:60_iso                  | TOFU60               | rp2040   |    28 |     - |    28 |   62 |     45.2% |                                       |
 
-Summary: 57/58 keyboards uniquely identified in wizard order (avg 20.2% of keys, max 47 keys).
+Summary: 54/55 keyboards uniquely identified in wizard order (avg 20.0% of keys, max 47 keys).

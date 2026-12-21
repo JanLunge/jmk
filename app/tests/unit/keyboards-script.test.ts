@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { formatReportMarkdown, buildReportRows, type ReportCatalog } from '../../scripts/keyboards/report'
-import { wiringToEntries, formatKeyboardsJson, parseCliArgs, sortedKeys, type Entry } from '../../scripts/keyboards/import'
-import { socketPlaceByChipPin, assertQmkKeyboardJson, assertListedSocket, controllersFromConverters, parseConverterPads, matrixSize, deepMerge, wiringFromQmk, type QmkKeyboardJson } from '../../scripts/keyboards/sources/qmk'
+import { buildReportRows, formatReportMarkdown, type ReportCatalog } from '../../scripts/keyboards/report'
+import { formatKeyboardsJson, parseCliArgs, sortedKeys, wiringToEntries, type Entry } from '../../scripts/keyboards/import'
+import {
+  assertListedSocket,
+  assertQmkKeyboardJson,
+  controllersFromConverters,
+  deepMerge,
+  matrixSize,
+  parseConverterPads,
+  socketPlaceByChipPin,
+  wiringFromQmk,
+  type QmkKeyboardJson,
+} from '../../scripts/keyboards/sources/qmk'
 import type { Keyboard } from '../../scripts/keyboards/sources/keyboard'
 import { renamePins } from '../../scripts/keyboards/sources/wiring'
-import { ZmkSource, halfBoardNames, wiringFromZmk } from '../../scripts/keyboards/sources/zmk'
+import { halfBoardNames, wiringFromZmk, ZmkSource } from '../../scripts/keyboards/sources/zmk'
 import { BOARDS } from '../../src/lib/boards'
 import { matchKnown } from '../../src/lib/known'
 import data from '../../src/lib/keyboards.json'
@@ -50,7 +60,8 @@ const same = (pin: string) => pin
 const tiny: Keyboard = { source: 'qmk', folder: 'tiny', socket: 'promicro' }
 
 /** The entries of a keyboard listed to be read from QMK, its data as given. */
-const qmkEntries = (keyboard: Keyboard, qmk: QmkKeyboardJson, rename: (pin: string) => string) => wiringToEntries(keyboard, renamePins(wiringFromQmk(keyboard.folder, qmk), rename))
+const qmkEntries = (keyboard: Keyboard, qmk: QmkKeyboardJson, rename: (pin: string) => string) =>
+  wiringToEntries(keyboard, renamePins(wiringFromQmk(keyboard.folder, qmk), rename))
 
 describe('wiringToEntries, from QMK', () => {
   it('gives each half its keys row by row, left to right, with their pins', () => {

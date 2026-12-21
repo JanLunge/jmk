@@ -57,7 +57,6 @@ export const KEYBOARDS_TO_IMPORT: Keyboard[] = [
 
   // A Pro Micro's socket.
   { source: 'qmk', folder: 'a_dux', socket: 'promicro' },
-  { source: 'qmk', folder: 'boardsource/3x4', socket: 'promicro' },
   { source: 'qmk', folder: 'crkbd/rev1', socket: 'promicro' },
   { source: 'qmk', folder: 'ferris/sweep', socket: 'promicro' },
   { source: 'qmk', folder: 'keebio/iris/rev2', socket: 'promicro' },
@@ -65,7 +64,6 @@ export const KEYBOARDS_TO_IMPORT: Keyboard[] = [
   { source: 'qmk', folder: 'keebio/nyquist/rev2', socket: 'promicro' },
   { source: 'qmk', folder: 'lets_split/rev2', socket: 'promicro' },
   { source: 'qmk', folder: 'lily58/rev1', socket: 'promicro' },
-  { source: 'qmk', folder: 'rarepotato8de/3x3macropad', socket: 'promicro' },
   { source: 'qmk', folder: 'sofle/rev1', socket: 'promicro' },
 
   // An Elite-C's socket.
@@ -104,7 +102,6 @@ export const KEYBOARDS_TO_IMPORT: Keyboard[] = [
   { source: 'qmk', folder: 'keycapsss/3w6_2040', socket: 'onboard' },
   { source: 'qmk', folder: 'kiserdesigns/madeline', socket: 'onboard' },
   { source: 'qmk', folder: 'sawnsprojects/re65', socket: 'onboard' },
-  { source: 'qmk', folder: 'waveshare/rp2040_keyboard_3', socket: 'onboard' },
 
   // An RP2040 on the keyboard's own board, in Vial's fork of QMK only.
   { source: 'vial', folder: 'alko/cantordeon', socket: 'onboard' },
