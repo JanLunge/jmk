@@ -8,9 +8,7 @@ import { BOARDS, boardPads, type Board } from '../lib/boards'
 import { KEYBOARDS as CATALOGUE } from '../lib/catalogue'
 import type { Legend } from '../lib/keycodes'
 import { KNOWN } from '../lib/known'
-import { pictureOf, suggestions, type Suggestion } from '../lib/suggest'
-
-const counts = (halves: { rows: string[][][] }[]) => halves.map((half) => half.rows.flat().length)
+import { pictureOf, shapeOf, suggestions, type Suggestion } from '../lib/suggest'
 
 /** The shapes known keyboards are drawn as, with those keyboards; then the other shapes the catalogue names a keyboard for. */
 function shapes(): { suggestion: Suggestion; keyboards: string[] }[] {
@@ -22,11 +20,7 @@ function shapes(): { suggestion: Suggestion; keyboards: string[] }[] {
     found.set(suggestion.id, entry)
   }
   for (const keyboard of KNOWN) {
-    if (keyboard.shape)
-      add(
-        suggestions(counts(keyboard.halves)).find((each) => each.id === keyboard.shape),
-        `${keyboard.name} (${keyboard.id})`,
-      )
+    if (keyboard.shape) add(shapeOf(keyboard), `${keyboard.name} (${keyboard.id})`)
   }
   const named = new Set(CATALOGUE.map((each) => each.shape))
   for (let count = 1; count <= 120; count++) {

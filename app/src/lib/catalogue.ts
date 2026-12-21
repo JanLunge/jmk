@@ -55,7 +55,7 @@ export const KEYBOARDS: Keyboard[] = [
   ...socketed(['Iris'], 'ergo-4x6-4'),
   ...socketed(['Lily58', 'Sofle'], 'ergo-4x6-5'),
   ...socketed(["Let's Split", 'Levinson'], 'ortho-4x6'),
-  { id: 'glove80', name: 'Glove80', shape: 'glove80', controller: { chip: 'Nrf52840' }, wiring: true, lights: true },
+  { id: 'glove80', name: 'Glove80', shape: 'moergo/glove80', controller: { chip: 'Nrf52840' }, wiring: true, lights: true },
   ...socketed(['Nyquist'], 'ortho-5x6'),
   ...socketed(['Bad Wings'], 'unibody-3x5-3', 'xiao'),
 ]

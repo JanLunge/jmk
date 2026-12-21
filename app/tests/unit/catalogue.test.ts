@@ -51,7 +51,7 @@ const CATALOGUE: [name: string, counts: number[], id: string, first?: boolean][]
   ['Iris', [28, 28], 'ergo-4x6-4', true],
   ['Lily58, Sofle', [29, 29], 'ergo-4x6-5', true],
   ['Nyquist', [30, 30], 'ortho-5x6', true],
-  ['Glove80', [40, 40], 'glove80', true],
+  ['Glove80', [40, 40], 'moergo/glove80', true],
 ]
 
 const basics = (action: Action): Basic[] => (typeof action !== 'object' ? [] : 'HoldTap' in action ? [action.HoldTap.tap, action.HoldTap.hold] : 'Basic' in action ? [action.Basic] : [])

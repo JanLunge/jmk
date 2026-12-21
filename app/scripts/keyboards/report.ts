@@ -7,18 +7,18 @@
 //   - total keys and percentage of total keys needed
 //
 // Run directly:
-//   node scripts/keyboard-report.ts [out.md]
+//   node scripts/keyboards/report.ts [out.md]
 //
-// Also called automatically by scripts/keyboards.ts after updating keyboards.json.
+// Also called automatically by scripts/keyboards/import.ts after updating keyboards.json.
 /// <reference types="node" />
 import { readFileSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import type { Board } from '../src/lib/boards'
-import type { KeySignature } from '../src/lib/infer'
-import type { Controller, KnownKeyboard, Match } from '../src/lib/known'
-import type { Mcu } from '../src/lib/protocol'
+import type { Board } from '../../src/lib/boards'
+import type { KeySignature } from '../../src/lib/infer'
+import type { Controller, KnownKeyboard, Match } from '../../src/lib/known'
+import type { Mcu } from '../../src/lib/protocol'
 
 export interface ReportRow {
   id: string
@@ -46,10 +46,10 @@ export interface ReportCatalog {
 type MatchFn = (pressed: KeySignature[][], mcu: Mcu, catalog?: ReportCatalog) => Match[]
 
 /** Default location of the generated report in the repository. */
-export const DEFAULT_REPORT_PATH = fileURLToPath(new URL('../../docs/keyboards-report.md', import.meta.url))
-const KEYBOARDS_JSON_PATH = fileURLToPath(new URL('../src/lib/keyboards.json', import.meta.url))
+export const DEFAULT_REPORT_PATH = fileURLToPath(new URL('../../../docs/keyboards-report.md', import.meta.url))
+const KEYBOARDS_JSON_PATH = fileURLToPath(new URL('../../src/lib/keyboards.json', import.meta.url))
 
-function boardPins(boards: Board[], id: string): Record<string, number> {
+function chipPinByPlace(boards: Board[], id: string): Record<string, number> {
   const board = boards.find((each) => each.id === id)
   if (!board) throw new Error(`missing board ${id}`)
   const pins: Record<string, number> = {}
@@ -65,7 +65,7 @@ function boardPins(boards: Board[], id: string): Record<string, number> {
   return pins
 }
 
-function mcuOf(keyboard: KnownKeyboard): 'Rp2040' | 'Nrf52840' {
+function mcuFromPinNames(keyboard: KnownKeyboard): 'Rp2040' | 'Nrf52840' {
   return keyboard.halves[0].rows[0][0][0].startsWith('P') ? 'Nrf52840' : 'Rp2040'
 }
 
@@ -74,16 +74,16 @@ function mcuOf(keyboard: KnownKeyboard): 'Rp2040' | 'Nrf52840' {
  * controller for its socket (Elite-Pi / rp2040_ce for Pro Micro & Elite-C,
  * RP2040-Zero, Pico, XIAO RP2040, or native chip pins).
  */
-function pressedOf(keyboard: KnownKeyboard, controllers: Controller[], boards: Board[]): KeySignature[][] {
+function simulatePressingEveryKey(keyboard: KnownKeyboard, controllers: Controller[], boards: Board[]): KeySignature[][] {
   const socketPins: Record<string, Record<string, number>> = {
     promicro: controllers.find((c) => c.socket === 'promicro' && c.names.includes('rp2040_ce'))?.pins ?? {},
     elite_c: controllers.find((c) => c.socket === 'elite_c' && c.names.includes('rp2040_ce'))?.pins ?? {},
-    zero: boardPins(boards, 'rp2040-zero'),
-    pico: boardPins(boards, 'pico'),
-    xiao: boardPins(boards, 'xiao-rp2040'),
+    zero: chipPinByPlace(boards, 'rp2040-zero'),
+    pico: chipPinByPlace(boards, 'pico'),
+    xiao: chipPinByPlace(boards, 'xiao-rp2040'),
   }
   const chipPin = (name: string): number => {
-    if (keyboard.socket) {
+    if (keyboard.socket !== 'onboard') {
       const pin = socketPins[keyboard.socket]?.[name]
       if (pin === undefined) throw new Error(`${keyboard.id}: no pin for ${name} on ${keyboard.socket}`)
       return pin
@@ -101,11 +101,11 @@ function pressedOf(keyboard: KnownKeyboard, controllers: Controller[], boards: B
 }
 
 /** Uniquely identified as the sole matching keyboard with controller and half order settled. */
-function isUnique(matches: Match[], id: string): boolean {
+function isOnlyMatch(matches: Match[], id: string): boolean {
   return matches.length === 1 && matches[0].keyboard.id === id && matches[0].settled
 }
 
-function diagnose(matches: Match[], id: string): string {
+function explainNoUniqueMatch(matches: Match[], id: string): string {
   const own = matches.find((each) => each.keyboard.id === id)
   if (!own) return 'no match'
   const notes: string[] = []
@@ -116,16 +116,16 @@ function diagnose(matches: Match[], id: string): string {
 }
 
 /** Computes identification counts for every keyboard in `catalog`, respecting `minKeys` (default 1, matching the wizard). */
-export function generateReport(catalog: ReportCatalog, boards: Board[], match: MatchFn, minKeys = 1): ReportRow[] {
+export function buildReportRows(catalog: ReportCatalog, boards: Board[], match: MatchFn, minKeys = 1): ReportRow[] {
   return catalog.keyboards.map((keyboard) => {
-    const mcu = mcuOf(keyboard)
-    const all = pressedOf(keyboard, catalog.controllers, boards)
+    const mcu = mcuFromPinNames(keyboard)
+    const all = simulatePressingEveryKey(keyboard, catalog.controllers, boards)
     const split = all.length === 2
     const keys = all.reduce((sum, half) => sum + half.length, 0)
 
     const firstUnique = (max: number, slice: (n: number) => KeySignature[][]): number | null => {
       for (let n = minKeys; n <= max; n++) {
-        if (isUnique(match(slice(n), mcu, catalog), keyboard.id)) return n
+        if (isOnlyMatch(match(slice(n), mcu, catalog), keyboard.id)) return n
       }
       return null
     }
@@ -139,16 +139,16 @@ export function generateReport(catalog: ReportCatalog, boards: Board[], match: M
 
     const notes: string[] = []
     if (total === null) {
-      notes.push(diagnose(match(all, mcu, catalog), keyboard.id))
+      notes.push(explainNoUniqueMatch(match(all, mcu, catalog), keyboard.id))
     } else {
-      if (left === null) notes.push(`left: ${diagnose(match(split ? [all[0], []] : [all[0]], mcu, catalog), keyboard.id)}`)
-      if (split && right === null) notes.push(`right: ${diagnose(match([all[1], []], mcu, catalog), keyboard.id)}`)
+      if (left === null) notes.push(`left: ${explainNoUniqueMatch(match(split ? [all[0], []] : [all[0]], mcu, catalog), keyboard.id)}`)
+      if (split && right === null) notes.push(`right: ${explainNoUniqueMatch(match([all[1], []], mcu, catalog), keyboard.id)}`)
     }
 
     return {
       id: keyboard.id,
       name: keyboard.name,
-      socket: keyboard.socket ?? mcu.toLowerCase(),
+      socket: keyboard.socket === 'onboard' ? mcu.toLowerCase() : keyboard.socket,
       left,
       right,
       total,
@@ -160,7 +160,7 @@ export function generateReport(catalog: ReportCatalog, boards: Board[], match: M
 }
 
 /** Formats the report as a Markdown document with whitespace-aligned table cells. */
-export function formatMarkdown(rows: ReportRow[]): string {
+export function formatReportMarkdown(rows: ReportRow[]): string {
   const num = (value: number | null | undefined) => (value === undefined ? '-' : value === null ? 'never' : String(value))
   const pct = (value: number | null) => (value === null ? 'never' : `${value.toFixed(1)}%`)
 
@@ -179,7 +179,7 @@ export function formatMarkdown(rows: ReportRow[]): string {
   return [
     '# Keyboard Identification Report',
     '',
-    'Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboard-report.ts`.',
+    'Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboards/report.ts`.',
     '',
     '- **Left / Right / Total**: minimum keys pressed in row-by-row, left-to-right order until `matchKnown` narrows to a single settled keyboard (`Total` presses left half then right half; `-` = one-piece keyboard; `never` = does not uniquely settle on that side alone).',
     '- **Reference controllers**: `rp2040_ce` (Elite-Pi / Helios) for `promicro`/`elite_c`, `rp2040-zero` for `zero`, `pico` for `pico`, `xiao-rp2040` for `xiao`, and native chip pins for on-board MCUs.',
@@ -220,17 +220,17 @@ function ensureNodeHooks() {
 export async function writeReport(outPath = DEFAULT_REPORT_PATH): Promise<ReportRow[]> {
   ensureNodeHooks()
   const [{ BOARDS }, { matchKnown, MIN_KNOWN_KEYS }] = await Promise.all([
-    import(new URL('../src/lib/boards.ts', import.meta.url).href) as Promise<typeof import('../src/lib/boards')>,
-    import(new URL('../src/lib/known.ts', import.meta.url).href) as Promise<typeof import('../src/lib/known')>,
+    import(new URL('../../src/lib/boards.ts', import.meta.url).href) as Promise<typeof import('../../src/lib/boards')>,
+    import(new URL('../../src/lib/known.ts', import.meta.url).href) as Promise<typeof import('../../src/lib/known')>,
   ])
   const catalog = JSON.parse(readFileSync(KEYBOARDS_JSON_PATH, 'utf8')) as ReportCatalog
-  const rows = generateReport(catalog, BOARDS, matchKnown, MIN_KNOWN_KEYS)
-  writeFileSync(outPath, formatMarkdown(rows))
+  const rows = buildReportRows(catalog, BOARDS, matchKnown, MIN_KNOWN_KEYS)
+  writeFileSync(outPath, formatReportMarkdown(rows))
   return rows
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const out = process.argv[2] ? resolve(process.argv[2]) : DEFAULT_REPORT_PATH
-  const rows = await writeReport(out)
-  console.log(`Wrote report for ${rows.length} keyboards to ${out}`)
+  const reportFile = process.argv[2] ? resolve(process.argv[2]) : DEFAULT_REPORT_PATH
+  const rows = await writeReport(reportFile)
+  console.log(`Wrote report for ${rows.length} keyboards to ${reportFile}`)
 }

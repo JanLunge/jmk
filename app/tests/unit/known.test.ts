@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { inferWiring, type KeySignature } from '../../src/lib/infer'
 import data from '../../src/lib/keyboards.json'
-import { suggestions } from '../../src/lib/suggest'
+import { shapeOf } from '../../src/lib/suggest'
 import { BOARDS } from '../../src/lib/boards'
 import { applyKnownMatch, KNOWN, knownKeys, knownPicture, matchKnown, swapConfirmedMatch, type KnownKeyboard } from '../../src/lib/known'
 
@@ -155,22 +155,22 @@ describe('matchKnown', () => {
 })
 
 describe('matchKnown on a Glove80', () => {
-  const glove80 = byId('glove80')
+  const glove80 = byId('moergo/glove80')
 
   it('finds it from its keys on its own nRF52840', () => {
-    expect(names(pressed(glove80), 'Nrf52840')).toEqual([['glove80', 0]])
+    expect(names(pressed(glove80), 'Nrf52840')).toEqual([['moergo/glove80', 0]])
     // The same chip pin numbers mean other pins on an RP2040.
     expect(names(pressed(glove80))).toEqual([])
   })
 
   it('finds it from the first key pressed', () => {
     const [left] = pressed(glove80)
-    expect(names([[left[0]], []], 'Nrf52840')).toEqual([['glove80', 79]])
+    expect(names([[left[0]], []], 'Nrf52840')).toEqual([['moergo/glove80', 79]])
   })
 
   it('tells which half is which', () => {
     const [left, right] = pressed(glove80)
-    expect(matchKnown([right, left], 'Nrf52840')[0]).toMatchObject({ keyboard: { id: 'glove80' }, halves: [1, 0], missing: 0 })
+    expect(matchKnown([right, left], 'Nrf52840')[0]).toMatchObject({ keyboard: { id: 'moergo/glove80' }, halves: [1, 0], missing: 0 })
   })
 })
 
@@ -252,14 +252,14 @@ describe('knownKeys', () => {
   })
 
   it('gives each half its own pins where the halves are wired differently', () => {
-    const all = pressed(byId('glove80'))
+    const all = pressed(byId('moergo/glove80'))
     const some = [all[0].slice(0, 1), all[1].slice(0, 1)]
     const [match] = matchKnown(some, 'Nrf52840')
     expect(knownKeys(match, some)).toEqual(all)
   })
 
   it('gives only the halves there are', () => {
-    const all = pressed(byId('glove80'))
+    const all = pressed(byId('moergo/glove80'))
     const [match] = matchKnown([all[0].slice(0, 2)], 'Nrf52840')
     expect(knownKeys(match, [all[0].slice(0, 2)])).toEqual([all[0]])
   })
@@ -268,9 +268,10 @@ describe('knownKeys', () => {
 describe('the usual shapes', () => {
   it('has the rows of the keyboard drawn as it', () => {
     for (const keyboard of KNOWN.filter((each) => each.shape)) {
-      const shape = suggestions(keyboard.halves.map((half) => half.rows.flat().length)).find((each) => each.id === keyboard.shape)
+      const shape = shapeOf(keyboard)
       expect(shape?.halves.map((half) => half.rows.join()), keyboard.id).toEqual(keyboard.halves.map((half) => half.rows.map((row) => row.length).join()))
     }
+    expect(typeof byId('moergo/glove80').shape).toBe('object')
   })
 })
 
@@ -283,7 +284,7 @@ describe('knownPicture', () => {
   })
 
   it('lights the keys of a half in the place of that half', () => {
-    const keys = pressed(byId('glove80'))
+    const keys = pressed(byId('moergo/glove80'))
     const [left, right] = keys
     const [match] = matchKnown([right.slice(0, 2), left.slice(0, 1)], 'Nrf52840')
     const shape = Array.from({ length: 80 }, (_, n) => ({ x: n, y: 0, w: 1, h: 1, r: 0 }))

@@ -7,6 +7,7 @@
 // row from the top, each row from left to right.
 import { keyboardsOf } from './catalogue'
 import { key, NONE } from './keycodes'
+import { KNOWN, type InlineShape, type KnownKeyboard, type ShapeKey } from './known'
 import { bounds, hasKey, UNIT } from './layout'
 import type { Action, Basic, KeyGeometry } from './protocol'
 import shapesData from './shapes.json'
@@ -443,48 +444,25 @@ const ERGO_LAYERS = ['Numbers and symbols', 'Arrows and media']
 const ergoAbout = (hand: Hand) =>
   `Letters under the fingers, Space and Enter ${hand.flat ? 'in the bottom row' : 'under the thumbs'}. ${hand.rows === 4 ? 'Digits on top; symbols' : 'Digits, symbols'} and arrows come up while a thumb key is held.`
 
-// --- Shapes drawn by hand, from shapes.json -------------------------------------------
-// Keyboards the shapes made by code do not fit: the Glove80, with rows of uneven
-// length and a thumb cluster of two rows; the Kyria and the Corne v4, with keys
-// beyond the inner column. Their pictures and what their keys are for are data.
+// --- Shapes drawn by hand, from shapes.json or inline in keyboards.json ---------------
+// Keyboards the shapes made by code do not fit: the Glove80 (inline in
+// keyboards.json), with rows of uneven length and a thumb cluster of two rows;
+// the Kyria and the Corne v4 (in shapes.json), with keys beyond the inner
+// column. Their pictures and what their keys are for are data.
 
-/**
- * A key of a shape drawn by hand: where it is (hundredths of a key; turned
- * in tenths of a degree, about its middle) and what it is for. With
- * `keymap: "named"`, `key` names it as on a usual board; with
- * `keymap: "ergo"`, `cell` is its letter row and column, or `thumb` its
- * thumb key from the middle out, as on the ergonomic shapes. A key with
- * neither is left empty.
- */
-interface ShapeKey {
-  x: number
-  y: number
-  r?: number
-  key?: string
-  cell?: [row: number, column: number]
-  thumb?: number
-}
-
-/** A shape of shapes.json: a keyboard drawn by hand, and what its keys do. */
-interface DrawnShape {
+/** A shape drawn by hand, from shapes.json or inline on a keyboard in keyboards.json. */
+interface DrawnShape extends InlineShape {
   id: string
   name: string
-  about: string
-  /** How its keys get what they do: by the names of keys, or as an ergonomic hand's letters and thumb keys. */
-  keymap: 'named' | 'ergo'
-  /** The names of the layers above the first. */
-  layers: string[]
-  /** keymap "named": what each key does on the layer Fn brings up, by key name. */
-  fn?: Record<string, string>
-  /** keymap "named": keys that are other keys on a Mac. */
-  mac?: Record<string, string>
-  /** keymap "ergo": the hand its letters and thumb keys are those of. */
   hand?: Hand
-  /** Each half's keys row by row, as they are pressed; and where they sit when nothing is lower or turned, if not like that already. */
-  halves: { rows: ShapeKey[][]; straight?: [x: number, y: number][][] }[]
 }
 
-const DRAWN = shapesData.shapes as unknown as DrawnShape[]
+const DRAWN: DrawnShape[] = [
+  ...(shapesData.shapes as unknown as DrawnShape[]),
+  ...KNOWN.flatMap((keyboard): DrawnShape[] =>
+    typeof keyboard.shape === 'object' ? [{ id: keyboard.id, name: keyboard.name, ...keyboard.shape }] : [],
+  ),
+]
 
 /** Media keys by name, for shapes.json. */
 const MEDIA: Record<string, number> = { Prev: 0xb6, Next: 0xb5, Play: 0xcd, Mute: 0xe2, VolUp: 0xe9, VolDown: 0xea }
@@ -543,6 +521,13 @@ function drawnSuggestion(shape: DrawnShape): Suggestion {
 /** The shapes drawn by hand with this many keys in each half. */
 const drawnFor = (counts: number[]) =>
   DRAWN.filter((shape) => shape.halves.length === counts.length && shape.halves.every((half, at) => half.rows.flat().length === counts[at])).map(drawnSuggestion)
+
+/** The suggestion a known keyboard is drawn as, from a named shape or its own inline shape. */
+export function shapeOf(keyboard: KnownKeyboard): Suggestion | undefined {
+  if (!keyboard.shape) return undefined
+  const id = typeof keyboard.shape === 'string' ? keyboard.shape : keyboard.id
+  return suggestions(keyboard.halves.map((half) => half.rows.flat().length)).find((each) => each.id === id)
+}
 
 /** Two halves, each one hand. */
 function splitSuggestions(left: number, right: number): Suggestion[] {

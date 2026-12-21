@@ -16,7 +16,7 @@ import { inferWiring, type KeySignature } from '../../lib/infer'
 import { moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
-import { pictureOf, suggestions, type Suggestion, type SuggestOptions } from '../../lib/suggest'
+import { pictureOf, shapeOf, suggestions, type Suggestion, type SuggestOptions } from '../../lib/suggest'
 import { keyboardsOf } from '../../lib/catalogue'
 import { applyKnownMatch, knownPicture, matchKnown, MIN_KNOWN_KEYS, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
 import { setModel } from '../../lib/model'
@@ -482,8 +482,7 @@ export function createWizard(props: { session: Session }) {
   /** Known keyboards wired like the keys pressed so far, the likeliest first. */
   const knownMatches = computed(() => (keyTotal.value >= MIN_KNOWN_KEYS ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), info.mcu) : []))
   /** The suggestion a known keyboard is drawn as, the one the setup ends with when it is confirmed. */
-  const knownSuggestion = (keyboard: KnownKeyboard): Suggestion | undefined =>
-    keyboard.shape ? suggestions(keyboard.halves.map((half) => half.rows.flat().length)).find((each) => each.id === keyboard.shape) : undefined
+  const knownSuggestion = (keyboard: KnownKeyboard): Suggestion | undefined => shapeOf(keyboard)
   /**
    * Up to `MAX_KNOWN_GUESSES` likeliest matching keyboards, each drawn whole
    * with the keys pressed so far lit, narrowing down with each press.

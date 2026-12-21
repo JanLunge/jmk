@@ -1,7 +1,7 @@
 // Keyboards the app knows by their wiring: when the keys the user pressed
 // join the same pins as a known keyboard's, the app can say which keyboard
 // it is. The list is src/lib/keyboards.json: each keyboard first taken by
-// scripts/keyboards.ts from QMK (github.com/qmk/qmk_firmware) or ZMK
+// scripts/keyboards/import.ts from QMK (github.com/qmk/qmk_firmware) or ZMK
 // (github.com/zmkfirmware/zmk), as its `source` says, then corrected by hand.
 
 import { boardsFor } from './boards'
@@ -9,15 +9,44 @@ import type { KeySignature } from './infer'
 import type { KeyGeometry, Mcu, Pin } from './protocol'
 import data from './keyboards.json'
 
+export interface ShapeKey {
+  x: number
+  y: number
+  r?: number
+  key?: string
+  cell?: [row: number, column: number]
+  thumb?: number
+}
+
+/** A hand-drawn shape embedded directly on a keyboard entry in keyboards.json. */
+export interface InlineShape {
+  about: string
+  /** How its keys get what they do: by the names of keys, or as an ergonomic hand's letters and thumb keys. */
+  keymap: 'named' | 'ergo'
+  /** The names of the layers above the first. */
+  layers: string[]
+  /** keymap "named": what each key does on the layer Fn brings up, by key name. */
+  fn?: Record<string, string>
+  /** keymap "named": keys that are other keys on a Mac. */
+  mac?: Record<string, string>
+  /** keymap "ergo": the hand its letters and thumb keys are those of. */
+  hand?: { rows: number; columns: number; thumbs: number; flat?: boolean }
+  /** Each half's keys row by row, as they are pressed; and where they sit when nothing is lower or turned, if not like that already. */
+  halves: { rows: ShapeKey[][]; straight?: [x: number, y: number][][] }[]
+}
+
+/** A shared shape id (from lib/suggest.ts or lib/shapes.json) or an inline hand-drawn shape. */
+export type Shape = string | InlineShape
+
 export interface KnownKeyboard {
   id: string
   name: string
   /**
    * The socket for its controller, its pins named by their place in it
-   * ("promicro", "elite_c", "zero", "pico"). None where the chip is on the
-   * keyboard's own board: its pins are named as the chip names them.
+   * ("promicro", "elite_c", "zero", "pico", "xiao"); or "onboard", the chip
+   * on the keyboard's own board, its pins named as the chip names them.
    */
-  socket?: string
+  socket: string
   halves: {
     /**
      * Which way the matrix diodes conduct: omitted for keys with a pin of their own.
@@ -29,8 +58,10 @@ export interface KnownKeyboard {
     /** The two pins of each rotary knob the keyboard can have. */
     knobs?: string[][]
   }[]
-  /** The usual shape it is drawn as: the id of a suggestion of lib/suggest.ts with its rows. */
-  shape?: string
+  /** The usual shape it is drawn as: the id of a suggestion of lib/suggest.ts, or an inline shape with its rows. */
+  shape?: Shape
+  /** Whether a person has checked its rows and shape. */
+  reviewed: boolean
 }
 
 /** A controller of a Pro Micro's or Elite-C's shape with an RP2040, as QMK's converters have it. */
@@ -49,14 +80,14 @@ export const MIN_KNOWN_KEYS = 1
 
 /** One way to name a chip's pins as a keyboard's data does. */
 export interface Naming {
-  /** The keyboards it is for: those with this socket; none for those with the chip on their own board. */
-  socket?: string
+  /** The keyboards it is for: those with this socket, or "onboard" for those with the chip on their own board. */
+  socket: string
   pins: Map<Pin, string>
 }
 
 /** A Pro Micro fits an Elite-C's socket, and the other way round: the Elite-C only has pads along the bottom too. */
 const SAME_SOCKET: Record<string, string> = { elite_c: 'promicro' }
-const socketOf = (socket?: string) => (socket && SAME_SOCKET[socket]) ?? socket
+const socketOf = (socket: string) => SAME_SOCKET[socket] ?? socket
 const fits = (naming: Naming, keyboard: KnownKeyboard) => socketOf(naming.socket) === socketOf(keyboard.socket)
 
 /**
@@ -66,7 +97,7 @@ const fits = (naming: Naming, keyboard: KnownKeyboard) => socketOf(naming.socket
  */
 function namings(mcu: Mcu, controllers = CONTROLLERS): Naming[] {
   const all: Naming[] = []
-  const add = (socket: string | undefined, pins: Map<Pin, string>) => {
+  const add = (socket: string, pins: Map<Pin, string>) => {
     const same = (each: Naming) => each.socket === socket && each.pins.size === pins.size && [...pins].every(([pin, name]) => each.pins.get(pin) === name)
     if (pins.size && !all.some(same)) all.push({ socket, pins })
   }
@@ -80,9 +111,9 @@ function namings(mcu: Mcu, controllers = CONTROLLERS): Naming[] {
     }
     add(board.socket!, pins)
   }
-  if (mcu === 'Rp2040' || mcu === 'Simulated') add(undefined, new Map([...Array(30).keys()].map((pin) => [pin, `GP${pin}`])))
+  if (mcu === 'Rp2040' || mcu === 'Simulated') add('onboard', new Map([...Array(30).keys()].map((pin) => [pin, `GP${pin}`])))
   // P0.n is pin n, P1.n is pin 32 + n.
-  if (mcu === 'Nrf52840' || mcu === 'Simulated') add(undefined, new Map([...Array(48).keys()].map((pin) => [pin, `P${pin >> 5}.${String(pin & 0b11111).padStart(2, '0')}`])))
+  if (mcu === 'Nrf52840' || mcu === 'Simulated') add('onboard', new Map([...Array(48).keys()].map((pin) => [pin, `P${pin >> 5}.${String(pin & 0b11111).padStart(2, '0')}`])))
   return all
 }
 
