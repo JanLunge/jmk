@@ -75,8 +75,6 @@ export interface Controller {
 
 export const KNOWN = (data as unknown as { keyboards: KnownKeyboard[] }).keyboards
 const CONTROLLERS = (data as unknown as { controllers: Controller[] }).controllers
-/** Minimum keys pressed before the wizard offers known-keyboard matches. */
-export const MIN_KNOWN_KEYS = 1
 
 /** One way to name a chip's pins as a keyboard's data does. */
 export interface Naming {
@@ -142,14 +140,17 @@ export interface Match {
   halves: number[]
   /** Keys the keyboard has that were not pressed. */
   missing: number
-  /** Pressed keys that are where they come in the keyboard's order: its rows from the top, each from the left. */
-  inOrder: number
-  /** How the chip's pins are named on it: which controller is in its socket, as far as the keys show. */
-  pins: Map<Pin, string>
   /**
-   * The keys pressed leave one place for every key of the keyboard: each
-   * controller they fit puts its keys on the same chip pins. Until then the
-   * keys not pressed cannot be filled in.
+   * For each half pressed, how the chip's pins are named on it: which
+   * controller is in its socket, as far as its keys show. Each half has its
+   * own, as the two can have different controllers.
+   */
+  pins: Map<Pin, string>[]
+  /**
+   * The keys pressed leave one place for every key of each half that has
+   * keys pressed, and one side for each half: every controller they fit
+   * puts its keys on the same chip pins. Until then the keys not pressed
+   * cannot be filled in. A half with no keys pressed says nothing yet.
    */
   settled: boolean
 }
@@ -206,24 +207,34 @@ export function matchKnown(
   for (const keyboard of catalog.keyboards) {
     if (keyboard.halves.length < pressed.length) continue
     const { prefixes, total } = compiledOf(keyboard)
-    let best: Match | undefined
-    /** For each controller the keys fit, the chip pins of all the keyboard's keys. */
-    const placed = new Set<string>()
-    /** Which half-orderings fit: both halves matching identically means side is not settled yet. */
-    const orders = new Set<string>()
-    for (const { pins } of ways.filter((way) => fits(way, keyboard))) {
-      const queries = pressed.map((keys) => pressedPrefix(keys, pins))
-      if (queries.some((q) => q === undefined)) continue
-      for (const order of ordersOf(pressed.length, keyboard.halves.length)) {
-        if (!queries.every((query, at) => prefixes[order[at]].startsWith(query!))) continue
-        const pinOf = new Map([...pins].map(([pin, name]) => [name, pin]))
-        placed.add(JSON.stringify(keyboard.halves.map((half) => half.rows.flat().map((names) => names.map((name) => pinOf.get(name))))))
-        orders.add(order.join(','))
-        const missing = total - pressedCount
-        if (!best || missing < best.missing) best = { keyboard, halves: order, missing, inOrder: pressedCount, pins, settled: true }
-      }
+    const fitting = ways.filter((way) => fits(way, keyboard))
+    /** Each pressed half's keys as named by each controller that fits. */
+    const queries = pressed.map((keys) => fitting.map((way) => pressedPrefix(keys, way.pins)))
+    /** Where every key of a keyboard's half is, on the chip, with a controller: so that two controllers that agree on them are one. */
+    const placeOf = (index: number, way: Naming) => {
+      const pinOf = new Map([...way.pins].map(([pin, name]) => [name, pin]))
+      return JSON.stringify(keyboard.halves[index].rows.flat().map((names) => names.map((name) => pinOf.get(name))))
     }
-    if (best) matches.push({ ...best, settled: placed.size === 1 && orders.size === 1 })
+    /** Each way the keys fit: an order of the halves, with the controllers each half's keys fit, by index in `fitting`. */
+    const found: { order: number[]; ways: number[][] }[] = []
+    for (const order of ordersOf(pressed.length, keyboard.halves.length)) {
+      const ways = queries.map((byWay, at) => [...byWay.keys()].filter((way) => byWay[way] !== undefined && prefixes[order[at]].startsWith(byWay[way]!)))
+      if (ways.every((each) => each.length)) found.push({ order, ways })
+    }
+    if (!found.length) continue
+    const [first] = found
+    // The same controller in both halves where that fits, as is usual; the first that fits each half where not.
+    const shared = first.ways[0].find((way) => first.ways.every((each) => each.includes(way)))
+    const settled =
+      found.length === 1 &&
+      first.ways.every((ways, at) => !pressed[at].length || new Set(ways.map((way) => placeOf(first.order[at], fitting[way]))).size === 1)
+    matches.push({
+      keyboard,
+      halves: first.order,
+      missing: total - pressedCount,
+      pins: first.ways.map((ways) => fitting[shared ?? ways[0]].pins),
+      settled,
+    })
   }
   return matches.sort((a, b) => a.missing - b.missing)
 }
@@ -241,7 +252,7 @@ export interface KnownPicture {
  * when the shape has another number of keys.
  */
 export function knownPicture(match: Match, pressed: KeySignature[][], shape: KeyGeometry[]): KnownPicture | undefined {
-  const { keyboard, pins: own } = match
+  const { keyboard } = match
   const counts = keyboard.halves.map((half) => half.rows.flat().length)
   if (shape.length !== counts.reduce((sum, count) => sum + count, 0)) return undefined
   const lit: number[] = []
@@ -250,7 +261,7 @@ export function knownPicture(match: Match, pressed: KeySignature[][], shape: Key
     const start = counts.slice(0, index).reduce((sum, count) => sum + count, 0)
     const half = keyboard.halves[index]
     const order = half.rows.flat().map((pins) => keyId(pins, half.diodes))
-    for (const key of presses) lit.push(start + order.indexOf(idOf(key, own) ?? ''))
+    for (const key of presses) lit.push(start + order.indexOf(idOf(key, match.pins[side]) ?? ''))
   }
   return { layout: shape, lit }
 }
@@ -266,12 +277,12 @@ export function knownPicture(match: Match, pressed: KeySignature[][], shape: Key
 export function knownKeys(match: Match, pressed: KeySignature[][]): KeySignature[][] | undefined {
   const flat = pressed.flat()
   if (!flat.length) return undefined
-  const pinOf = new Map([...match.pins].map(([pin, name]) => [name, pin]))
   const directSample = flat.find((key) => key.kind !== 'link')
   const directKind = directSample?.kind === 'supply' ? 'supply' : 'ground'
   const result: KeySignature[][] = []
   for (const at of pressed.keys()) {
     const half = match.keyboard.halves[match.halves[at]]
+    const pinOf = new Map([...match.pins[at]].map(([pin, name]) => [name, pin]))
     const rowsDriven = half.diodes !== 'Row2Col'
     const signatures: KeySignature[] = []
     for (const pins of half.rows.flat()) {
@@ -301,16 +312,17 @@ export interface ConfirmedMatch {
  * (`match.halves` is `[1, 0]`), `order` puts the left half first and
  * `match.halves` is normalized to `[0, 1]` so layout and keymap match the
  * physical sides. Returns undefined if the match is not settled, does not
- * match the number of connected halves, or cannot be mapped to chip pins.
+ * match the number of connected halves, a half has no key pressed (its
+ * wiring and controller are not seen yet), or it cannot be mapped to chip pins.
  */
 export function applyKnownMatch(match: Match, halves: { id: string; keys: KeySignature[] }[]): ConfirmedMatch | undefined {
-  if (!match.settled || halves.length !== match.keyboard.halves.length) return undefined
+  if (!match.settled || halves.length !== match.keyboard.halves.length || halves.some((half) => !half.keys.length)) return undefined
   const keys = knownKeys(match, halves.map((half) => half.keys))
   if (!keys) return undefined
   const keysByHalf = new Map(halves.map((half, at) => [half.id, keys[at]]))
   if (halves.length === 2 && match.halves[1] === 0) {
     return {
-      match: { ...match, halves: [0, 1] },
+      match: { ...match, halves: [0, 1], pins: [match.pins[1], match.pins[0]] },
       order: [halves[1].id, halves[0].id],
       keysByHalf,
     }
@@ -324,5 +336,5 @@ export function applyKnownMatch(match: Match, halves: { id: string; keys: KeySig
 
 /** Flips a confirmed split match's half order when the user swaps sides. */
 export function swapConfirmedMatch(match: Match): Match {
-  return match.halves.length === 2 ? { ...match, halves: [match.halves[1], match.halves[0]] } : match
+  return match.halves.length === 2 ? { ...match, halves: [match.halves[1], match.halves[0]], pins: [match.pins[1], match.pins[0]] } : match
 }

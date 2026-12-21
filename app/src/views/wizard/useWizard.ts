@@ -18,7 +18,7 @@ import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
 import { pictureOf, shapeOf, suggestions, type Suggestion, type SuggestOptions } from '../../lib/suggest'
 import { keyboardsOf } from '../../lib/catalogue'
-import { applyKnownMatch, knownPicture, matchKnown, MIN_KNOWN_KEYS, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
+import { applyKnownMatch, knownKeys, knownPicture, matchKnown, swapConfirmedMatch, type KnownKeyboard, type Match } from '../../lib/known'
 import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, EncoderConfig, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
@@ -54,6 +54,14 @@ interface Kept {
   mainId?: string
   /** The half of each key found, oldest first, for taking the last one back. */
   history: string[]
+  /** The known keyboard the user said this is, kept like the keys, so that a board unplugged after it comes back to it. */
+  known?: {
+    match: Match
+    /** The keys as pressed before it was confirmed, by half: undo goes back to them. */
+    pressed: Map<string, KeySignature[]>
+    /** Which half was first before it was confirmed, so undo puts it back too. */
+    first?: string
+  }
 }
 const kept = new Map<string, Kept>()
 /** The least time two halves with a radio are shown reaching for each other. */
@@ -480,7 +488,7 @@ export function createWizard(props: { session: Session }) {
   /** How many candidate keyboards to show at once while narrowing down. */
   const MAX_KNOWN_GUESSES = 5
   /** Known keyboards wired like the keys pressed so far, the likeliest first. */
-  const knownMatches = computed(() => (keyTotal.value >= MIN_KNOWN_KEYS ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), info.mcu) : []))
+  const knownMatches = computed(() => (keyTotal.value ? matchKnown(ordered.value.map((half) => setupOf(half).collector.keys), info.mcu) : []))
   /** The suggestion a known keyboard is drawn as, the one the setup ends with when it is confirmed. */
   const knownSuggestion = (keyboard: KnownKeyboard): Suggestion | undefined => shapeOf(keyboard)
   /**
@@ -501,30 +509,47 @@ export function createWizard(props: { session: Session }) {
       const keys = countOf(match.keyboard)
       const detail = sameNameAndCount(match.keyboard) ? match.keyboard.id : `${keys} keys`
       const needsOtherHalf = ordered.value.length < match.keyboard.halves.length || lonelyHalf.value
-      const canSkip = match.settled && !needsOtherHalf
-      return { id: match.keyboard.id, name: match.keyboard.name, detail, picture, unpressed, match, shape, canSkip, needsOtherHalf }
+      // Each half's own keys show its wiring and controller: one not pressed on yet is not known.
+      const needsKeyOnEach = !needsOtherHalf && pressed.some((keys) => !keys.length)
+      const canSkip = match.settled && !needsOtherHalf && !needsKeyOnEach && onUsablePins(match, pressed)
+      return { id: match.keyboard.id, name: match.keyboard.name, detail, picture, unpressed, match, canSkip, needsOtherHalf, needsKeyOnEach }
     })
   })
+  /**
+   * Every key the match fills in is on a pin this half's keys may be on:
+   * not one kept for the board, the cable or the lights. One that is would be
+   * wiring the firmware does not take; the keys are then pressed as usual.
+   */
+  function onUsablePins(match: Match, pressed: KeySignature[][]): boolean {
+    const keys = knownKeys(match, pressed)
+    return (
+      !!keys &&
+      keys.every((half, at) => {
+        const usable = new Set(candidatesOf(ordered.value[at]))
+        return half.every((key) => (key.kind === 'link' ? usable.has(key.driven) && usable.has(key.sensed) : usable.has(key.pin)))
+      })
+    )
+  }
   /** How many more matching keyboards are hidden beyond `MAX_KNOWN_GUESSES`. */
   const knownMore = computed(() => Math.max(0, knownMatches.value.length - MAX_KNOWN_GUESSES))
   /** The known keyboard the user said this is: its rows are the rows. */
-  const confirmedKnown = ref<Match>()
-  /** The keys as pressed before the keyboard was confirmed, by half: undo goes back to them. */
-  let pressedBefore: Map<string, KeySignature[]> | undefined
-  /** Which half was first before the keyboard was confirmed, so undo puts it back too. */
-  let firstBefore: string | undefined
+  const confirmedKnown = ref<Match | undefined>(mine.known?.match)
+  watch(confirmedKnown, (match) => {
+    if (match && mine.known) mine.known.match = match
+  })
   /**
    * It is the keyboard guessed: every key it has counts as pressed, and its
    * rows are known. One that can have knobs stays to have them turned;
    * any other goes on at once (`afterKeys`).
    */
-  function confirmKnown(chosen: Match | undefined = knownGuesses.value[0]?.match) {
-    if (!chosen || lonelyHalf.value) return
+  function confirmKnown(chosen: Match) {
+    if (lonelyHalf.value) return
     const halvesNow = ordered.value
-    const applied = applyKnownMatch(chosen, halvesNow.map((half) => ({ id: half.id, keys: setupOf(half).collector.keys })))
+    const pressed = halvesNow.map((half) => setupOf(half).collector.keys)
+    if (!onUsablePins(chosen, pressed)) return
+    const applied = applyKnownMatch(chosen, halvesNow.map((half, at) => ({ id: half.id, keys: pressed[at] })))
     if (!applied) return
-    pressedBefore = new Map(halvesNow.map((half) => [half.id, [...setupOf(half).collector.keys]]))
-    firstBefore = firstId.value
+    mine.known = { match: applied.match, pressed: new Map(halvesNow.map((half, at) => [half.id, [...pressed[at]]])), first: firstId.value }
     for (const half of halvesNow) {
       ensure(half)
       const collector = setupOf(half).collector
@@ -562,13 +587,12 @@ export function createWizard(props: { session: Session }) {
   }
   /** Back to the keys as they were pressed before the keyboard was confirmed. */
   function unconfirmKnown() {
-    for (const [id, keys] of pressedBefore ?? []) {
+    for (const [id, keys] of mine.known?.pressed ?? []) {
       const collector = setups.get(id)?.collector
       if (collector) collector.keys = keys
     }
-    firstId.value = firstBefore
-    pressedBefore = undefined
-    firstBefore = undefined
+    firstId.value = mine.known?.first
+    mine.known = undefined
     confirmedKnown.value = undefined
     bump.value++
   }
@@ -590,7 +614,7 @@ export function createWizard(props: { session: Session }) {
 
   /** Take back the key found last; right after a keyboard was confirmed, take back that. */
   function undoLast() {
-    if (pressedBefore) return unconfirmKnown()
+    if (mine.known) return unconfirmKnown()
     for (let id = mine.history.pop(); id; id = mine.history.pop()) {
       const collector = setups.get(id)?.collector
       if (!collector?.keys.length) continue
@@ -1000,7 +1024,13 @@ export function createWizard(props: { session: Session }) {
    */
   const pickedCard = computed(() => {
     const alike = catalogue.value.filter((card) => card.shape.id === suggestion.value?.id)
-    return alike.find((card) => card.key === modelId.value) ?? (alike.length === 1 ? alike[0] : undefined)
+    const picked = alike.find((card) => card.key === modelId.value)
+    if (picked) return picked
+    // A keyboard found by its wiring is that keyboard, not another of its shape: the catalogue's card
+    // of its name, or none where the catalogue does not have it.
+    const known = confirmedKnown.value?.keyboard
+    if (known) return alike.find((card) => card.keyboard?.name === known.name)
+    return alike.length === 1 ? alike[0] : undefined
   })
   function pickKeyboard(key: string) {
     const card = catalogue.value.find((each) => each.key === key)

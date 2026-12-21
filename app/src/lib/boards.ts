@@ -93,6 +93,7 @@ export const BOARDS: Board[] = [
     socket: 'elite_c',
     mcu: 'Rp2040',
     width: 7,
+    unverified: true,
     left: [gp(0), gp(1), gnd, gnd, gp(2), gp(3), gp(4), gp(5), gp(6), gp(7), gp(8), gp(9)],
     right: [pwr('RAW'), gnd, other('RST'), pwr('3V3'), gp(29), gp(28), gp(27), gp(26), gp(22), gp(20), gp(23), gp(21)],
     bottom: [gp(12), gp(13), gp(14), gp(15), gp(16)],
@@ -111,6 +112,7 @@ export const BOARDS: Board[] = [
     socket: 'zero',
     mcu: 'Rp2040',
     width: 7,
+    unverified: true,
     left: [pwr('5V'), gnd, pwr('3V3'), gp(29), gp(28), gp(27), gp(26), gp(15), gp(14)],
     right: [gp(0), gp(1), gp(2), gp(3), gp(4), gp(5), gp(6), gp(7), gp(8)],
     bottom: [gp(13), gp(12), gp(11), gp(10), gp(9)],
@@ -141,6 +143,7 @@ export const BOARDS: Board[] = [
     socket: 'promicro',
     mcu: 'Nrf52840',
     width: 7,
+    unverified: true,
     left: [p(0, 6), p(0, 8), gnd, gnd, p(0, 17), p(0, 20), p(0, 22), p(0, 24), p(1, 0), p(0, 11), p(1, 4), p(1, 6)],
     right: [pwr('BAT+'), gnd, other('RST'), pwr('3V3'), p(0, 31), p(0, 29), p(0, 2), p(1, 15), p(1, 13), p(1, 11), p(0, 10), p(0, 9)],
     internal: [

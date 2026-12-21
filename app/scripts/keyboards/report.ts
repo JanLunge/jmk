@@ -1,9 +1,10 @@
 // Generates a Markdown report (docs/keyboards-report.md) showing how many keys
 // each keyboard in src/lib/keyboards.json needs before matchKnown uniquely
-// identifies it (sole top inOrder match, controller pins settled):
+// identifies it (the only match, controller pins and side settled):
 //   - pressing keys in order on the left half only
 //   - pressing keys in order on the right half only (split keyboards)
-//   - pressing keys in normal wizard order (left half, then right half)
+//   - as the wizard asks for them before it offers to skip the rest: keys on
+//     the left half until it is settled, then on the right half until that is
 //   - total keys and percentage of total keys needed
 //
 // Run directly:
@@ -132,10 +133,10 @@ export function buildReportRows(catalog: ReportCatalog, boards: Board[], match: 
 
     const left = firstUnique(all[0].length, (n) => (split ? [all[0].slice(0, n), []] : [all[0].slice(0, n)]))
     const right = split ? firstUnique(all[1].length, (n) => [all[1].slice(0, n), []]) : undefined
-    const total = firstUnique(keys, (n) => {
-      if (!split) return [all[0].slice(0, n)]
-      return n <= all[0].length ? [all[0].slice(0, n), []] : [all[0], all[1].slice(0, n - all[0].length)]
-    })
+    // As the setup has it: keys on the left half until it is settled, then
+    // keys on the right half until that is too; the rest can then be skipped.
+    const then = left !== null && split ? firstUnique(all[1].length, (n) => [all[0].slice(0, left), all[1].slice(0, n)]) : null
+    const total = !split ? left : left !== null && then !== null ? left + then : firstUnique(keys, (n) => (n <= all[0].length ? [all[0].slice(0, n), []] : [all[0], all[1].slice(0, n - all[0].length)]))
 
     const notes: string[] = []
     if (total === null) {
@@ -181,7 +182,7 @@ export function formatReportMarkdown(rows: ReportRow[]): string {
     '',
     'Generated from `app/src/lib/keyboards.json` by `app/scripts/keyboards/report.ts`.',
     '',
-    '- **Left / Right / Total**: minimum keys pressed in row-by-row, left-to-right order until `matchKnown` narrows to a single settled keyboard (`Total` presses left half then right half; `-` = one-piece keyboard; `never` = does not uniquely settle on that side alone).',
+    '- **Left / Right / Total**: minimum keys pressed in row-by-row, left-to-right order until `matchKnown` narrows to a single settled keyboard (`Total` is keys on the left half until it is settled, then keys on the right half until that is too, as the setup asks for them before it offers to skip the rest; `-` = one-piece keyboard; `never` = does not uniquely settle on that side alone).',
     '- **Reference controllers**: `rp2040_ce` (Elite-Pi / Helios) for `promicro`/`elite_c`, `rp2040-zero` for `zero`, `pico` for `pico`, `xiao-rp2040` for `xiao`, and native chip pins for on-board MCUs.',
     '',
     render(headers),
@@ -219,12 +220,12 @@ function ensureNodeHooks() {
 /** Reads `app/src/lib/keyboards.json` and writes the Markdown report, overwriting any existing file. */
 export async function writeReport(outPath = DEFAULT_REPORT_PATH): Promise<ReportRow[]> {
   ensureNodeHooks()
-  const [{ BOARDS }, { matchKnown, MIN_KNOWN_KEYS }] = await Promise.all([
+  const [{ BOARDS }, { matchKnown }] = await Promise.all([
     import(new URL('../../src/lib/boards.ts', import.meta.url).href) as Promise<typeof import('../../src/lib/boards')>,
     import(new URL('../../src/lib/known.ts', import.meta.url).href) as Promise<typeof import('../../src/lib/known')>,
   ])
   const catalog = JSON.parse(readFileSync(KEYBOARDS_JSON_PATH, 'utf8')) as ReportCatalog
-  const rows = buildReportRows(catalog, BOARDS, matchKnown, MIN_KNOWN_KEYS)
+  const rows = buildReportRows(catalog, BOARDS, matchKnown)
   writeFileSync(outPath, formatReportMarkdown(rows))
   return rows
 }

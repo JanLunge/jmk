@@ -67,6 +67,7 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
             <span class="muted known-detail">{{ guess.detail }}</span>
             <span v-if="guess.canSkip" class="known-action" data-test="known-guess-yes">Skip remaining keys</span>
             <span v-else-if="guess.needsOtherHalf" class="muted known-hint">Plug in other half to skip</span>
+            <span v-else-if="guess.needsKeyOnEach" class="muted known-hint" data-test="known-guess-other-half">Press a key on the other half to skip</span>
             <span v-else class="muted known-hint" data-test="known-guess-unsettled">Press a few more keys…</span>
           </button>
         </TransitionGroup>

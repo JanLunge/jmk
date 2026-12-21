@@ -63,7 +63,7 @@ describe('matchKnown', () => {
       const keys = pressed(keyboard)
       const mcu = keyboard.halves[0].rows[0][0][0].startsWith('P') ? 'Nrf52840' : 'Rp2040'
       const [best, ...rest] = matchKnown(keys, mcu)
-      const tied = [best, ...rest.filter((each) => each.inOrder === best.inOrder && each.missing === best.missing)].map((each) => each.keyboard.id)
+      const tied = [best, ...rest.filter((each) => each.missing === best.missing)].map((each) => each.keyboard.id)
       expect(tied, keyboard.id).toContain(keyboard.id)
     }
   })
@@ -79,7 +79,7 @@ describe('matchKnown', () => {
       const all = pressed(byId(id))
       const some = [all[0].slice(0, 3)]
       const [match] = matchKnown(some, 'Rp2040')
-      expect(match).toMatchObject({ keyboard: { id }, settled: true, inOrder: 3, missing: 33 })
+      expect(match).toMatchObject({ keyboard: { id }, settled: true, missing: 33 })
       const keys = knownKeys(match, some)
       expect(keys).toEqual(all)
       const inferred = inferWiring(keys![0], 4)
@@ -192,6 +192,18 @@ describe('matchKnown on other controllers of a Pro Micro’s shape', () => {
     expect(matchKnown([all[0].slice(0, 5), []], 'Rp2040')[0]).toMatchObject({ keyboard: { id: 'crkbd/rev1:split_3x6_3' }, settled: true })
   })
 
+  it('finds a keyboard with another controller in each half, and fills in each half on its own pins', () => {
+    const corne = byId('crkbd/rev1:split_3x6_3')
+    const [left] = pressedOn(corne, ELITE_PI)
+    const [, right] = onKb2040(corne)
+    expect(names([left, right])[0]).toEqual(['crkbd/rev1:split_3x6_3', 0])
+    // Five keys settle the left half's controller, as with a KB2040 on both; the right half is pressed whole.
+    const some = [left.slice(0, 5), right]
+    const match = matchKnown(some, 'Rp2040').find((each) => each.keyboard.id === 'crkbd/rev1:split_3x6_3')!
+    expect(match.settled).toBe(true)
+    expect(knownKeys(match, some)).toEqual([left, right])
+  })
+
   it('gives the keys not pressed on the pins of the controller found', () => {
     const all = onKb2040(byId('crkbd/rev1:split_3x6_3'))
     const some = [all[0].slice(0, 5), []]
@@ -301,12 +313,12 @@ describe('knownPicture', () => {
 describe('applyKnownMatch and swapConfirmedMatch', () => {
   it('puts the left half first when the right half of a split is pressed first', () => {
     const [left, right] = pressed(byId('silakka54'))
-    const [match] = matchKnown([right.slice(0, 3), []], 'Rp2040')
+    const [match] = matchKnown([right.slice(0, 3), left.slice(0, 1)], 'Rp2040')
     expect(match.halves).toEqual([1, 0])
 
     const applied = applyKnownMatch(match, [
       { id: 'half-right', keys: right.slice(0, 3) },
-      { id: 'half-left', keys: [] },
+      { id: 'half-left', keys: left.slice(0, 1) },
     ])
     expect(applied?.order).toEqual(['half-left', 'half-right'])
     expect(applied?.match.halves).toEqual([0, 1])
@@ -316,11 +328,11 @@ describe('applyKnownMatch and swapConfirmedMatch', () => {
 
   it('keeps half order when the left half is pressed first', () => {
     const [left, right] = pressed(byId('silakka54'))
-    const [match] = matchKnown([left.slice(0, 3), []], 'Rp2040')
+    const [match] = matchKnown([left.slice(0, 3), right.slice(0, 1)], 'Rp2040')
 
     const applied = applyKnownMatch(match, [
       { id: 'half-left', keys: left.slice(0, 3) },
-      { id: 'half-right', keys: [] },
+      { id: 'half-right', keys: right.slice(0, 1) },
     ])
     expect(applied?.order).toEqual(['half-left', 'half-right'])
     expect(applied?.match.halves).toEqual([0, 1])
@@ -342,9 +354,12 @@ describe('applyKnownMatch and swapConfirmedMatch', () => {
 
     const sofle = matches.find((m) => m.keyboard.id === 'sofle/rev1')!
     expect(applyKnownMatch(sofle, [{ id: 'only', keys: sofleRight.slice(0, 5) }])).toBeUndefined()
-    const applied = applyKnownMatch(sofle, [
-      { id: 'a', keys: sofleRight.slice(0, 5) },
-      { id: 'b', keys: [] },
+    // Both halves there, but nothing pressed on the second: its wiring is not seen yet.
+    expect(applyKnownMatch(sofle, [{ id: 'a', keys: sofleRight.slice(0, 5) }, { id: 'b', keys: [] }])).toBeUndefined()
+    const both = [sofleRight.slice(0, 5), sofleLeft]
+    const applied = applyKnownMatch(matchKnown(both, 'Rp2040').find((m) => m.keyboard.id === 'sofle/rev1')!, [
+      { id: 'a', keys: both[0] },
+      { id: 'b', keys: both[1] },
     ])
     expect(applied?.order).toEqual(['b', 'a'])
     expect(applied?.keysByHalf.get('b')).toEqual(sofleLeft)

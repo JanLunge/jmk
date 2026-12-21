@@ -316,8 +316,9 @@ describe('keyboard-report', () => {
     const rows = buildReportRows(catalog, BOARDS, matchKnown)
     expect(rows).toHaveLength(catalog.keyboards.length)
     const silakka = rows.find((row) => row.id === 'silakka54')!
-    expect(silakka).toMatchObject({ left: 1, right: 1, total: 1, keys: 54 })
-    expect(silakka.percent).toBeCloseTo((1 / 54) * 100, 5)
+    // One key on each half: the setup asks for one on the second half before it skips the rest.
+    expect(silakka).toMatchObject({ left: 1, right: 1, total: 2, keys: 54 })
+    expect(silakka.percent).toBeCloseTo((2 / 54) * 100, 5)
     const cheapino = rows.find((row) => row.id === 'cheapino2')!
     expect(cheapino).toMatchObject({ left: 1, right: undefined, total: 1, keys: 36 })
     const markdown = formatReportMarkdown(rows)
