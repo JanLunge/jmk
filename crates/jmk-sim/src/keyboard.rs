@@ -9,6 +9,7 @@ use jmk_device::display::{
     Frame,
     Screen,
 };
+use jmk_device::gesture::Movement;
 use jmk_device::{
     Board,
     Config,
@@ -274,7 +275,13 @@ impl VirtualKeyboard {
     /// Move the pointing device at `index` of its list by this many counts,
     /// in its own axes. It counts on the next millisecond.
     pub fn move_pointer(&mut self, index: usize, x: i32, y: i32) {
-        self.device.add_motion(index, x, y);
+        self.device.add_motion(index, Movement { x, y, scroll: false });
+    }
+
+    /// Two fingers on the trackpad at `index` scroll by this many counts, in
+    /// its own axes. It counts on the next millisecond.
+    pub fn scroll_pointer(&mut self, index: usize, x: i32, y: i32) {
+        self.device.add_motion(index, Movement { x, y, scroll: true });
     }
 
     /// A finger touches the pointing device at `index` (`Some(true)`), lifts

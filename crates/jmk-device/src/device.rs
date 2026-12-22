@@ -43,6 +43,7 @@ use crate::display::{
     Half,
     Screen,
 };
+use crate::gesture::Movement;
 use crate::glide::{
     Glide,
     GlideConfig,
@@ -172,7 +173,7 @@ pub struct Device<'a, P, F> {
     peer_lost: Option<Millis>,
     /// Movement the port reported since the last pass, as each pointing
     /// device counts it, by its place in `config.pointers`.
-    motion: [(i32, i32); MAX_POINTERS],
+    motion: [Movement; MAX_POINTERS],
     /// Which pointing devices answer, by their place in `config.pointers`.
     found: [bool; MAX_POINTERS],
     /// The display answers; the port says so.
@@ -277,7 +278,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer: Peer::new(),
             peer_watch: false,
             peer_lost: None,
-            motion: [(0, 0); MAX_POINTERS],
+            motion: [Movement::default(); MAX_POINTERS],
             found: [false; MAX_POINTERS],
             display_found: false,
             shown: (1, 0),
@@ -353,10 +354,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     }
 
     /// Movement the pointing device at `index` of [`Device::pointers`]
-    /// reported, in its own counts and axes.
-    pub fn add_motion(&mut self, index: usize, x: i32, y: i32) {
+    /// reported.
+    pub fn add_motion(&mut self, index: usize, movement: Movement) {
         if let Some(sum) = self.motion.get_mut(index) {
-            *sum = (sum.0.saturating_add(x), sum.1.saturating_add(y));
+            sum.add(movement);
         }
     }
 
@@ -493,26 +494,25 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         // This board's pointing devices, with their axes as the user sees them.
         let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = Vec::new();
         for (index, (pointer, motion)) in config.pointers.iter().zip(core::mem::take(&mut self.motion)).enumerate() {
-            let (x, y) = if pointer.swap_xy { (motion.1, motion.0) } else { motion };
+            let (x, y) = if pointer.swap_xy { (motion.y, motion.x) } else { (motion.x, motion.y) };
             let x = if pointer.invert_x { -x } else { x };
             let y = if pointer.invert_y { -y } else { y };
+            let finger = &mut self.fingers[index];
+            if !motion.is_none() && finger.scrolls != motion.scroll {
+                finger.scrolls = motion.scroll;
+                self.glides[index].forget();
+            }
             // Inertia, before the movement goes to the pointer or the wheel,
             // so a pointer that scrolls glides as scrolling.
-            let (glide_x, glide_y) = glide_on(
-                &mut self.glides[index],
-                &mut self.fingers[index],
-                self.touching[index],
-                self.sensor_buttons != 0,
-                (x, y),
-                now,
-            );
+            let (glide_x, glide_y) =
+                glide_on(&mut self.glides[index], finger, self.touching[index], self.sensor_buttons != 0, (x, y), now);
             let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
             if (x, y) != (0, 0) {
                 let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                 let _ = motions.push(Motion {
                     x: clamp(x),
                     y: clamp(y),
-                    scroll: pointer.scroll,
+                    scroll: pointer.scroll || finger.scrolls,
                     counts: pointer.scroll_counts,
                 });
             }
@@ -917,6 +917,8 @@ pub(crate) struct Finger {
     /// A sensor button was held while it was: it dragged (tap, then touch and
     /// move), so its lift does not glide on after the button let go.
     dragged: bool,
+    /// The last movement scrolled by itself (two fingers), so its glide does.
+    scrolls: bool,
 }
 
 /// Tell a pointing device's [`Glide`] what the finger did this pass, and

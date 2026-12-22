@@ -12,6 +12,7 @@ mod config;
 mod cursor;
 mod device;
 pub mod display;
+pub mod gesture;
 pub mod glide;
 mod i2c;
 mod lights;

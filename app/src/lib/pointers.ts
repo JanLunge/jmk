@@ -45,6 +45,9 @@ export const sensorOf = (pointer: Pointer): SpiPins | null => (isTrackball(point
 export const isTrackball = (pointer: Pointer) => pointer.wiring.chip === 'Pmw33xx'
 export const isTrackpad = (pointer: Pointer) => pointer.wiring.chip === 'Cirque' || pointer.wiring.chip === 'Iqs5xx'
 
+/** Whether its chip sees more than one finger: two scroll, and taps with two or three are the other buttons. */
+export const seesSeveralFingers = (pointer: Pointer) => pointer.wiring.chip === 'Iqs5xx'
+
 /** What each chip is called on screen. */
 export const CHIP_NAMES: Record<Chip, string> = {
   Pmw33xx: 'PixArt',

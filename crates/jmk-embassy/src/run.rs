@@ -128,8 +128,7 @@ pub async fn run<P: Pins, F: NorFlash>(
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
                 for index in 0..MAX_POINTERS {
-                    let (x, y) = wiring.take_motion(index);
-                    device.add_motion(index, x, y);
+                    device.add_motion(index, wiring.take_motion(index));
                 }
                 device.set_touching(wiring.touching());
                 device.set_sensor_buttons(wiring.buttons());

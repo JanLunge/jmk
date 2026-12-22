@@ -3,6 +3,8 @@
 // pointer or scrolls, how fast it scrolls, and which way round it sits. Each
 // kind's card (TrackballCard, TouchpadCard) shows these under what is its own,
 // so a new kind gets them as they are.
+import { computed } from 'vue'
+import { seesSeveralFingers } from '../lib/pointers'
 import type { Pointer } from '../lib/protocol'
 
 const props = defineProps<{
@@ -13,6 +15,8 @@ const props = defineProps<{
   moveUp: string
 }>()
 const emit = defineEmits<{ change: [patch: Partial<Pointer>] }>()
+
+const scrolls = computed(() => props.pointer.scroll || seesSeveralFingers(props.pointer))
 
 const checked = (event: Event) => (event.target as HTMLInputElement).checked
 const value = (event: Event) => Number((event.target as HTMLInputElement).value)
@@ -36,11 +40,12 @@ const value = (event: Event) => Number((event.target as HTMLInputElement).value)
 
   <slot />
 
-  <label v-if="pointer.scroll" class="field">
+  <p v-if="seesSeveralFingers(pointer)" class="muted small">Two fingers always scroll.</p>
+  <label v-if="scrolls" class="field">
     Scrolling: one wheel notch for every {{ pointer.scroll_counts }} counts
     <input type="range" min="10" max="255" step="5" :value="pointer.scroll_counts" :data-test="id + '-scroll-counts'" @change="emit('change', { scroll_counts: value($event) })" />
   </label>
-  <p v-if="pointer.scroll" class="muted small">Higher scrolls slower. Scrolling keeps to one axis at a time until the trackball key for it switches to free scrolling.</p>
+  <p v-if="scrolls" class="muted small">Higher scrolls slower. Scrolling keeps to one axis at a time until the trackball key for it switches to free scrolling.</p>
 
   <div class="row wrap">
     <label class="row check"><input type="checkbox" :checked="pointer.swap_xy" :data-test="id + '-swap'" @change="emit('change', { swap_xy: checked($event) })" />Swap up/down and left/right</label>
