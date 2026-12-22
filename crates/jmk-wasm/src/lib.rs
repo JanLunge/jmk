@@ -17,6 +17,7 @@ use jmk_proto::frame::{
     Assembler,
 };
 use jmk_proto::{
+    Chip,
     DeviceMessage,
     DisplayConfig,
     DisplayPicture,
@@ -109,6 +110,8 @@ enum Command {
     },
     /// The firmware version this app was built with, and so carries.
     Version,
+    /// What that firmware knows of each pointing device's chip, by its name.
+    Chips,
     /// Draw a display as the firmware does, showing `screen`: its rows of
     /// eight pixels (pages), each 128 bytes of one column of pixels with the
     /// top one in bit 0.
@@ -236,6 +239,11 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
         Command::Version => {
             let (major, minor, patch) = jmk_proto::FIRMWARE_VERSION;
             Ok(json!({ "firmware": [major, minor, patch] }))
+        }
+        Command::Chips => {
+            let about =
+                |chip: Chip| json!({ "address": chip.address(), "sees_several_fingers": chip.sees_several_fingers() });
+            Ok(Chip::ALL.iter().map(|chip| (format!("{chip:?}"), about(*chip))).collect())
         }
         Command::Flash { id } => {
             keyboard(state, id)?.reboot();
