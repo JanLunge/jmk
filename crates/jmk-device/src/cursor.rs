@@ -1,10 +1,10 @@
 //! The mouse: turns held mouse buttons, mouse keys and trackball movement
 //! into mouse reports.
 //!
-//! The engine only says what is held ([`jmk_core::Engine::mouse_keys`]);
-//! how far and how often the cursor moves is decided here, once every
-//! millisecond. Trackballs add their movement through [`Cursor::point`] and
-//! [`Cursor::scroll`] in between.
+//! The engine only says which mouse keys are held, as that changes
+//! ([`Cursor::set_mouse_keys`]); how far and how often the cursor moves is
+//! decided here, once every millisecond. Trackballs add their movement
+//! through [`Cursor::point`] and [`Cursor::scroll`] in between.
 
 use jmk_core::{
     Direction,
@@ -52,16 +52,24 @@ const FINE: i32 = 120;
 struct Repeat {
     /// Since when its keys have been held, and when it next takes a step.
     held: Option<(Millis, Millis)>,
+    /// A key was pressed since the last tick. The press makes its own step,
+    /// so the next one waits.
+    pressed: bool,
 }
 
 impl Repeat {
     /// Whether a step is due now, and since when the keys are held.
     fn due(&mut self, active: bool, now: Millis, next: impl FnOnce(Millis) -> Millis) -> Option<Millis> {
+        let pressed = core::mem::take(&mut self.pressed);
         if !active {
             self.held = None;
             return None;
         }
         let (since, at) = *self.held.get_or_insert((now, now));
+        if pressed {
+            self.held = Some((since, next(now - since) + now));
+            return None;
+        }
         if now < at {
             return None;
         }
@@ -76,6 +84,16 @@ pub(crate) struct Cursor {
     buttons: u8,
     moving: Repeat,
     wheel: Repeat,
+    /// The mouse keys the engine holds.
+    keys: MouseKeys,
+    /// Steps of the moving keys pressed but not reported yet, as (x, y).
+    steps: (i32, i32),
+    /// Wheel notches pressed but not reported yet, as (pan, up): a report
+    /// holds only one fine notch.
+    notches: (i32, i32),
+    /// Presses of each [`jmk_core::PointingKey`] not taken yet, by its bit in
+    /// [`jmk_core::MouseKeys::pointing`].
+    pointing_presses: [u8; u8::BITS as usize],
     /// Trackball movement not reported yet: for the pointer in 1/400 counts
     /// (see `POINTER_UNIT`), for the wheel in 1/120 counts (see `FINE`).
     pointer: (i32, i32),
@@ -125,6 +143,37 @@ impl Cursor {
             out.mouse(&MouseReport { buttons, ..MouseReport::default() });
             self.buttons = buttons;
         }
+    }
+
+    /// The engine's mouse keys changed. Each press takes a step, even if
+    /// let go before the next tick; holding repeats.
+    pub fn set_mouse_keys(&mut self, keys: MouseKeys) {
+        let pressed = |held: u8, before: u8| held & !before;
+        let moving = pressed(keys.moving, self.keys.moving);
+        self.steps.0 += axis(moving, RIGHT, LEFT);
+        self.steps.1 += axis(moving, DOWN, UP);
+        self.moving.pressed |= moving != 0;
+        let wheel = pressed(keys.wheel, self.keys.wheel);
+        self.notches.0 += axis(wheel, RIGHT, LEFT);
+        self.notches.1 += axis(wheel, UP, DOWN);
+        self.wheel.pressed |= wheel != 0;
+        let pointing = pressed(keys.pointing, self.keys.pointing);
+        for (key, presses) in self.pointing_presses.iter_mut().enumerate() {
+            if pointing & 1 << key != 0 {
+                *presses = presses.saturating_add(1);
+            }
+        }
+        self.keys = keys;
+    }
+
+    /// The mouse keys the engine holds now.
+    pub fn keys(&self) -> MouseKeys {
+        self.keys
+    }
+
+    /// Presses of each [`jmk_core::PointingKey`] since the last call.
+    pub fn take_pointing_presses(&mut self) -> [u8; u8::BITS as usize] {
+        core::mem::take(&mut self.pointing_presses)
     }
 
     /// Keep scrolling to one axis at a time, or let it go both ways.
@@ -179,8 +228,9 @@ impl Cursor {
         }
     }
 
-    /// Call every millisecond with what the engine holds.
-    pub fn tick(&mut self, keys: MouseKeys, now: Millis, out: &mut impl Output) {
+    /// Call every millisecond.
+    pub fn tick(&mut self, now: Millis, out: &mut impl Output) {
+        let keys = self.keys;
         let mut report = MouseReport { buttons: self.key_buttons | self.sensor_buttons, ..MouseReport::default() };
         if core::mem::take(&mut self.scrolled) {
             self.scrolled_at = now;
@@ -211,13 +261,23 @@ impl Cursor {
             report.x = report.x.saturating_add((axis(keys.moving, RIGHT, LEFT) * speed) as i16);
             report.y = report.y.saturating_add((axis(keys.moving, DOWN, UP) * speed) as i16);
         }
+        // A wheel key turns a whole notch either way.
+        let notch = |fine: bool| if fine { FINE } else { 1 };
         let wheel_wait = |held| if held == 0 { WHEEL_DELAY_MS } else { WHEEL_INTERVAL_MS };
         if self.wheel.due(keys.wheel != 0, now, wheel_wait).is_some() {
-            // A wheel key turns a whole notch either way.
-            let notch = |fine: bool| if fine { FINE } else { 1 };
             report.wheel = report.wheel.saturating_add((axis(keys.wheel, UP, DOWN) * notch(self.fine.0)) as i8);
             report.pan = report.pan.saturating_add((axis(keys.wheel, RIGHT, LEFT) * notch(self.fine.1)) as i8);
         }
+        // Each press steps once, held or not.
+        let steps = core::mem::take(&mut self.steps);
+        report.x = report.x.saturating_add((steps.0 * MOVE_START) as i16);
+        report.y = report.y.saturating_add((steps.1 * MOVE_START) as i16);
+        let (pan_notch, up_notch) = (notch(self.fine.1), notch(self.fine.0));
+        let pan = self.notches.0.clamp(-127 / pan_notch, 127 / pan_notch);
+        let up = self.notches.1.clamp(-127 / up_notch, 127 / up_notch);
+        self.notches = (self.notches.0 - pan, self.notches.1 - up);
+        report.pan = report.pan.saturating_add((pan * pan_notch) as i8);
+        report.wheel = report.wheel.saturating_add((up * up_notch) as i8);
         let moved = report.x != 0 || report.y != 0 || report.wheel != 0 || report.pan != 0;
         if moved || report.buttons != self.buttons {
             out.mouse(&report);
@@ -253,8 +313,9 @@ mod tests {
 
     fn run(cursor: &mut Cursor, keys: MouseKeys, from: Millis, to: Millis) -> std::vec::Vec<MouseReport> {
         let mut log = Log::default();
+        cursor.set_mouse_keys(keys);
         for now in from..to {
-            cursor.tick(keys, now, &mut log);
+            cursor.tick(now, &mut log);
         }
         log.0
     }
@@ -319,6 +380,41 @@ mod tests {
         let keys = MouseKeys { moving: UP, wheel: UP, ..Default::default() };
         let reports = run(&mut cursor, keys, 0, 1);
         assert_eq!(reports, [MouseReport { y: -MOVE_START as i16, wheel: 1, ..Default::default() }]);
+    }
+
+    /// Press and let go of `keys` `times` times.
+    fn tap(cursor: &mut Cursor, keys: MouseKeys, times: usize) {
+        for _ in 0..times {
+            cursor.set_mouse_keys(keys);
+            cursor.set_mouse_keys(MouseKeys::default());
+        }
+    }
+
+    #[test]
+    fn each_wheel_press_turns_a_notch_even_if_let_go() {
+        let mut cursor = Cursor::new();
+        let up = MouseKeys { wheel: UP, ..Default::default() };
+        let down = MouseKeys { wheel: DOWN, ..Default::default() };
+        tap(&mut cursor, up, 3);
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 0, 1), [MouseReport { wheel: 3, ..Default::default() }]);
+        // Up and down between two ticks turn both ways.
+        tap(&mut cursor, up, 1);
+        tap(&mut cursor, down, 1);
+        assert!(run(&mut cursor, MouseKeys::default(), 1, 2).is_empty());
+        // In fine steps a report holds one notch: the rest follow.
+        cursor.set_fine((true, true));
+        tap(&mut cursor, up, 2);
+        let notch = MouseReport { wheel: 120, ..Default::default() };
+        assert_eq!(run(&mut cursor, MouseKeys::default(), 2, 5), [notch, notch]);
+    }
+
+    #[test]
+    fn each_pointing_key_press_counts_even_if_let_go() {
+        let mut cursor = Cursor::new();
+        let faster = MouseKeys { pointing: jmk_core::PointingKey::Faster.bit(), ..Default::default() };
+        tap(&mut cursor, faster, 2);
+        assert_eq!(cursor.take_pointing_presses(), [0, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(cursor.take_pointing_presses(), [0; 8]);
     }
 
     #[test]
