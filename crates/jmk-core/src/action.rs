@@ -102,8 +102,6 @@ impl Direction {
 /// The mouse keys held right now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MouseKeys {
-    /// As in [`Basic::MouseButtons`].
-    pub buttons: u8,
     /// One bit per [`Direction`] held by a [`Basic::MouseMove`] key.
     pub moving: u8,
     /// One bit per [`Direction`] held by a [`Basic::MouseWheel`] key.

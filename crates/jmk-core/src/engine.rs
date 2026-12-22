@@ -74,6 +74,8 @@ pub trait Output {
     fn custom(&mut self, _id: u16, _pressed: bool) {}
     /// A [`Basic::Wireless`] action was pressed.
     fn wireless(&mut self, _command: Wireless) {}
+    /// The mouse buttons held after a change.
+    fn mouse_buttons(&mut self, _buttons: u8) {}
     /// Mouse buttons changed or the cursor moved.
     fn mouse(&mut self, _report: &MouseReport) {}
 }
@@ -212,9 +214,13 @@ impl Engine {
     /// Used when the wiring changes underneath the engine.
     pub fn reset(&mut self, out: &mut impl Output) {
         let had_consumer = self.held.iter().any(|h| matches!(h.action, Basic::Consumer(_)));
+        let had_buttons = self.mouse_buttons() != 0;
         *self = Self { last_report: core::mem::take(&mut self.last_report), ..Self::default() };
         if had_consumer {
             out.consumer(0);
+        }
+        if had_buttons {
+            out.mouse_buttons(0);
         }
         self.report(out);
     }
@@ -251,7 +257,6 @@ impl Engine {
         let mut keys = MouseKeys::default();
         for held in &self.held {
             match held.action {
-                Basic::MouseButtons(buttons) => keys.buttons |= buttons,
                 Basic::MouseMove(direction) => keys.moving |= direction.bit(),
                 Basic::MouseWheel(direction) => keys.wheel |= direction.bit(),
                 Basic::Pointing(key) => keys.pointing |= key.bit(),
@@ -259,6 +264,12 @@ impl Engine {
             }
         }
         keys
+    }
+
+    /// The mouse buttons being held.
+    fn mouse_buttons(&self) -> u8 {
+        let buttons = |held: &Held| if let Basic::MouseButtons(buttons) = held.action { buttons } else { 0 };
+        self.held.iter().fold(0, |all, held| all | buttons(held))
     }
 
     /// The key presses acted on since the last call, oldest first, each with
@@ -482,8 +493,9 @@ impl Engine {
                 }
             }
             Basic::Mods(_) => self.report(out),
+            Basic::MouseButtons(_) => out.mouse_buttons(self.mouse_buttons()),
             // Read through `mouse_keys`.
-            Basic::MouseButtons(_) | Basic::MouseMove(_) | Basic::MouseWheel(_) | Basic::Pointing(_) => {}
+            Basic::MouseMove(_) | Basic::MouseWheel(_) | Basic::Pointing(_) => {}
             Basic::MomentaryLayer(_) | Basic::None => {}
         }
     }
@@ -495,6 +507,7 @@ impl Engine {
             Basic::Consumer(_) => out.consumer(0),
             Basic::Custom(id) => out.custom(id, false),
             Basic::Wireless(_) => {}
+            Basic::MouseButtons(_) => out.mouse_buttons(self.mouse_buttons()),
             _ => self.report(out),
         }
     }
