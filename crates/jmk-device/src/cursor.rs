@@ -97,6 +97,8 @@ pub(crate) struct Cursor {
     /// Mouse buttons a sensor holds, such as a trackpad's tap; added to
     /// those of the mouse keys.
     sensor_buttons: u8,
+    /// Mouse buttons the engine holds.
+    key_buttons: u8,
 }
 
 impl Cursor {
@@ -113,6 +115,16 @@ impl Cursor {
     /// report.
     pub fn set_sensor_buttons(&mut self, buttons: u8) {
         self.sensor_buttons = buttons;
+    }
+
+    /// Send a change of the engine's mouse buttons at once.
+    pub fn set_key_buttons(&mut self, buttons: u8, out: &mut impl Output) {
+        self.key_buttons = buttons;
+        let buttons = buttons | self.sensor_buttons;
+        if buttons != self.buttons {
+            out.mouse(&MouseReport { buttons, ..MouseReport::default() });
+            self.buttons = buttons;
+        }
     }
 
     /// Keep scrolling to one axis at a time, or let it go both ways.
@@ -169,7 +181,7 @@ impl Cursor {
 
     /// Call every millisecond with what the engine holds.
     pub fn tick(&mut self, keys: MouseKeys, now: Millis, out: &mut impl Output) {
-        let mut report = MouseReport { buttons: keys.buttons | self.sensor_buttons, ..MouseReport::default() };
+        let mut report = MouseReport { buttons: self.key_buttons | self.sensor_buttons, ..MouseReport::default() };
         if core::mem::take(&mut self.scrolled) {
             self.scrolled_at = now;
         } else if now.saturating_sub(self.scrolled_at) >= UNLOCK_MS && (self.axis.is_some() || self.undecided != (0, 0))
@@ -248,12 +260,24 @@ mod tests {
     }
 
     #[test]
-    fn buttons_are_sent_once_per_change() {
+    fn key_buttons_are_sent_at_once_with_a_sensor_s() {
         let mut cursor = Cursor::new();
-        let left = MouseKeys { buttons: 1, ..Default::default() };
-        assert_eq!(run(&mut cursor, left, 0, 5), [MouseReport { buttons: 1, ..Default::default() }]);
-        assert_eq!(run(&mut cursor, MouseKeys::default(), 5, 10), [MouseReport::default()]);
-        assert!(run(&mut cursor, MouseKeys::default(), 10, 20).is_empty());
+        let mut log = Log::default();
+        // A tap goes out pressed and let go, before any tick.
+        cursor.set_key_buttons(1, &mut log);
+        cursor.set_key_buttons(0, &mut log);
+        cursor.set_key_buttons(0, &mut log);
+        assert_eq!(log.0, [MouseReport { buttons: 1, ..Default::default() }, MouseReport::default()]);
+        assert!(run(&mut cursor, MouseKeys::default(), 0, 10).is_empty());
+        // A sensor's buttons stay held alongside.
+        cursor.set_sensor_buttons(2);
+        let mut log = Log::default();
+        cursor.set_key_buttons(1, &mut log);
+        cursor.set_key_buttons(0, &mut log);
+        assert_eq!(
+            log.0,
+            [MouseReport { buttons: 3, ..Default::default() }, MouseReport { buttons: 2, ..Default::default() }]
+        );
     }
 
     #[test]
@@ -298,9 +322,10 @@ mod tests {
     }
 
     #[test]
-    fn a_button_change_rides_along_with_movement() {
+    fn a_held_button_rides_along_with_movement() {
         let mut cursor = Cursor::new();
-        let reports = run(&mut cursor, MouseKeys { buttons: 1, moving: DOWN, ..Default::default() }, 0, 1);
+        cursor.set_key_buttons(1, &mut Log::default());
+        let reports = run(&mut cursor, MouseKeys { moving: DOWN, ..Default::default() }, 0, 1);
         assert_eq!(reports, [MouseReport { buttons: 1, y: MOVE_START as i16, ..Default::default() }]);
     }
 

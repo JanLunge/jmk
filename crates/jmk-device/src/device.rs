@@ -2,10 +2,13 @@ use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use jmk_core::{
     Engine,
+    KeyboardReport,
     Millis,
     MouseKeys,
+    MouseReport,
     Output,
     PointingKey,
+    Wireless,
 };
 use jmk_proto::{
     Contact,
@@ -563,7 +566,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                         lights.key_pressed(&config.lighting, &config.layout, &config.key_parts, pos, now);
                     }
                     if leads {
-                        engine.key_event(config, out, pos, pressed, now);
+                        engine.key_event(config, &mut EngineOut { out, cursor }, pos, pressed, now);
                     }
                     if *watch_keys && (own || leads) {
                         event(Event::Key { pos, pressed });
@@ -623,7 +626,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                         // Hand over cleanly: nothing stays held on the half
                         // that stops, and the one that starts hears afresh
                         // what the other holds.
-                        engine.reset(out);
+                        engine.reset(&mut EngineOut { out, cursor });
                         split.forget_remote();
                         *leading = now_leads;
                     }
@@ -631,7 +634,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     *leading = true;
                 }
                 if engine.next_deadline(config).is_some_and(|deadline| now >= deadline) {
-                    engine.tick(config, out, now);
+                    engine.tick(config, &mut EngineOut { out, cursor }, now);
                 }
                 let keys = engine.mouse_keys();
                 // The trackball keys that act once per press.
@@ -783,7 +786,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             if self.host == HostState::Listening { (live, saved) } else { (self.stored_digest, true) };
         if let Some((wanted, offset)) = post.fetch {
             if !saved && clean && wanted == digest {
-                self.engine.reset(out);
+                self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
                 self.storage.load(self.config);
                 self.picture_revision = self.picture_revision.wrapping_add(1);
                 self.digest = None;
@@ -870,7 +873,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             return;
         }
         let Some(Fetch { digest, got, .. }) = self.fetch.take() else { return };
-        self.engine.reset(out);
+        self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
         let taken = self.config.set_shared(&self.storage.scratch()[..got]).is_some();
         if taken && self.config.shared_digest() == digest {
             self.config.revision = peer.revision;
@@ -955,6 +958,38 @@ fn glide_on(
         (0, 0)
     } else {
         glide.step(now)
+    }
+}
+
+/// What the engine sends, with its mouse buttons going through the cursor.
+struct EngineOut<'a, O> {
+    out: &'a mut O,
+    cursor: &'a mut Cursor,
+}
+
+impl<O: Output> Output for EngineOut<'_, O> {
+    fn keyboard(&mut self, report: &KeyboardReport) {
+        self.out.keyboard(report);
+    }
+
+    fn consumer(&mut self, usage: u16) {
+        self.out.consumer(usage);
+    }
+
+    fn custom(&mut self, id: u16, pressed: bool) {
+        self.out.custom(id, pressed);
+    }
+
+    fn wireless(&mut self, command: Wireless) {
+        self.out.wireless(command);
+    }
+
+    fn mouse_buttons(&mut self, buttons: u8) {
+        self.cursor.set_key_buttons(buttons, self.out);
+    }
+
+    fn mouse(&mut self, report: &MouseReport) {
+        self.out.mouse(report);
     }
 }
 

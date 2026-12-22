@@ -71,6 +71,9 @@ impl Output for Log {
     fn wireless(&mut self, command: Wireless) {
         self.0.push(format!("wireless {command:?}"));
     }
+    fn mouse_buttons(&mut self, buttons: u8) {
+        self.0.push(format!("buttons {buttons}"));
+    }
 }
 
 struct Rig {
@@ -720,7 +723,7 @@ fn mouse_report_layout() {
 }
 
 #[test]
-fn mouse_keys_are_held_state_not_reports() {
+fn mouse_buttons_go_out_as_keys_and_mouse_keys_are_held_state() {
     let mut rig = Rig::new(vec![vec![
         basic(Basic::MouseButtons(1)),
         basic(Basic::MouseButtons(2)),
@@ -732,12 +735,13 @@ fn mouse_keys_are_held_state_not_reports() {
     rig.press(2, 2);
     rig.press(3, 3);
     let (moving, wheel) = (Direction::Up.bit(), Direction::Down.bit());
-    assert_eq!(rig.engine.mouse_keys(), MouseKeys { buttons: 3, moving, wheel, pointing: 0 });
+    assert_eq!(rig.engine.mouse_keys(), MouseKeys { moving, wheel, pointing: 0 });
     rig.release(0, 4);
     rig.release(2, 5);
-    assert_eq!(rig.engine.mouse_keys(), MouseKeys { buttons: 2, moving: 0, wheel, pointing: 0 });
-    // The engine sends no keyboard report for them; the cursor stage reads them.
-    assert!(rig.out().is_empty());
+    assert_eq!(rig.engine.mouse_keys(), MouseKeys { moving: 0, wheel, pointing: 0 });
+    // Each button change goes out, as a key's does; the cursor stage reads
+    // the rest.
+    assert_eq!(rig.out(), ["buttons 1", "buttons 3", "buttons 2"]);
 }
 
 #[test]
@@ -751,22 +755,37 @@ fn mouse_button_as_hold_and_on_a_layer() {
     ]);
     rig.press(0, 0);
     rig.tick(300);
-    assert_eq!(rig.engine.mouse_keys().buttons, 1);
+    assert_eq!(rig.out(), ["buttons 1"]);
     rig.release(0, 310);
-    assert_eq!(rig.engine.mouse_keys(), MouseKeys::default());
+    assert_eq!(rig.out(), ["buttons 0"]);
     // Released after the layer key, the button still lets go.
     rig.press(1, 400);
     rig.press(0, 401);
-    assert_eq!(rig.engine.mouse_keys().buttons, 4);
+    assert_eq!(rig.out(), ["buttons 4"]);
     rig.release(1, 402);
     rig.release(0, 403);
-    assert_eq!(rig.engine.mouse_keys(), MouseKeys::default());
+    assert_eq!(rig.out(), ["buttons 0"]);
+}
+
+#[test]
+fn a_tapped_mouse_button_goes_down_and_up() {
+    let mut rig = Rig::new(vec![vec![Action::HoldTap {
+        hold: Basic::Mods(mods::LSHIFT),
+        tap: Basic::MouseButtons(1),
+        profile: 0,
+    }]]);
+    // A hold-tap decided as a tap presses and lets go of its tap at once.
+    rig.press(0, 0);
+    rig.release(0, 50);
+    assert_eq!(rig.out(), ["buttons 1", "buttons 0"]);
 }
 
 #[test]
 fn reset_lets_go_of_mouse_keys() {
     let mut rig = Rig::new(vec![vec![basic(Basic::MouseButtons(1))]]);
     rig.press(0, 0);
+    rig.out();
     rig.engine.reset(&mut rig.log);
+    assert_eq!(rig.out(), ["buttons 0"]);
     assert_eq!(rig.engine.mouse_keys(), MouseKeys::default());
 }
