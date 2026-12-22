@@ -1,5 +1,4 @@
-//! Tap to click, for a trackpad that says when a finger touches and lifts
-//! but does not tap by itself (a Cirque in absolute mode).
+//! Tap to click with one finger, for [`crate::gesture`].
 //!
 //! A touch that lifts sooner than its [`TapConfig::tap_ms`] without moving
 //! more than [`TapConfig::tap_travel`] is a tap. QMK taps on time alone; the
@@ -24,7 +23,12 @@ use jmk_proto::{
 
 /// How long a tap holds the button, so the computer sees a press and a
 /// release in reports of their own.
-pub const CLICK_MS: Millis = 20;
+pub(crate) const CLICK_MS: Millis = 20;
+
+/// The mouse buttons of taps, as in a mouse report.
+pub(crate) const LEFT_BUTTON: u8 = 0b001;
+pub(crate) const RIGHT_BUTTON: u8 = 0b010;
+pub(crate) const MIDDLE_BUTTON: u8 = 0b100;
 
 /// What counts as a tap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,16 +85,17 @@ enum State {
 
 /// Taps of one trackpad.
 #[derive(Default)]
-pub struct Tap {
+pub(crate) struct Tap {
     config: TapConfig,
     state: State,
     /// Movement held back while the touch could still be a tap, and whether
     /// it no longer can.
     held: (i32, i32),
     moving: bool,
-    /// Clicks still to send, from when: each holds the button for
+    /// Clicks still to send, of which button, from when: each holds it for
     /// [`CLICK_MS`], then lets go as long.
     clicks: u8,
+    button: u8,
     clicks_from: Millis,
 }
 
@@ -144,7 +149,7 @@ impl Tap {
         self.state = State::Idle;
         match tap {
             // The second of two quick taps: a double click.
-            Some(true) => self.click(2, now),
+            Some(true) => self.send(2, LEFT_BUTTON, now),
             // It waits for what comes next; with no drag time, it clicks now.
             Some(false) => {
                 self.state = State::Tapped { at: now };
@@ -156,11 +161,29 @@ impl Tap {
         self.moving = false;
     }
 
+    /// This touch is no tap after all (a second finger came down). What it
+    /// moved is dropped; a tap just before it still clicks. Returns whether it
+    /// could still have been a tap.
+    pub fn cancel(&mut self, now: Millis) -> bool {
+        self.settle(now);
+        if let State::Tapped { .. } | State::Touch { after_tap: true, .. } = self.state {
+            self.click(LEFT_BUTTON, now);
+        }
+        self.state = State::Idle;
+        self.held = (0, 0);
+        !core::mem::take(&mut self.moving)
+    }
+
+    /// Whether the button is held for a drag.
+    pub fn is_dragging(&self) -> bool {
+        self.state == State::Dragging
+    }
+
     /// The buttons a tap holds now, one bit each as in a mouse report.
     pub fn buttons(&mut self, now: Millis) -> u8 {
         self.settle(now);
         if self.state == State::Dragging {
-            return 1;
+            return LEFT_BUTTON;
         }
         if self.clicks == 0 {
             return 0;
@@ -171,7 +194,11 @@ impl Tap {
             return 0;
         }
         // Pressed in the first half of each click, let go in the second.
-        (since % (2 * CLICK_MS) < CLICK_MS) as u8
+        if since % (2 * CLICK_MS) < CLICK_MS {
+            self.button
+        } else {
+            0
+        }
     }
 
     /// A tap that nothing followed within the drag time clicks once, when
@@ -179,14 +206,20 @@ impl Tap {
     fn settle(&mut self, now: Millis) {
         if let State::Tapped { at } = self.state {
             if now - at >= self.config.drag_ms {
-                self.click(1, at + self.config.drag_ms);
+                self.click(LEFT_BUTTON, at + self.config.drag_ms);
                 self.state = State::Idle;
             }
         }
     }
 
-    fn click(&mut self, count: u8, from: Millis) {
+    /// Click a button once.
+    pub fn click(&mut self, button: u8, from: Millis) {
+        self.send(1, button, from);
+    }
+
+    fn send(&mut self, count: u8, button: u8, from: Millis) {
         self.clicks = count;
+        self.button = button;
         self.clicks_from = from;
     }
 }

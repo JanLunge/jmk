@@ -2350,6 +2350,49 @@ fn a_trackpad_that_scrolls_glides_as_scrolling() {
 }
 
 #[test]
+fn two_fingers_scroll_and_glide_on_a_trackpad_that_points() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    rig.kb.touch_pointer(0, Some(true));
+    // One finger lands first and moves fast; that is no part of the scroll.
+    rig.kb.move_pointer(0, 30, 0);
+    rig.run(10);
+    assert_eq!(mouse_total(&mut rig), (30, 0, 0, 0));
+    for _ in 0..5 {
+        rig.kb.scroll_pointer(0, 0, -20);
+        rig.run(10);
+    }
+    assert_eq!(mouse_total(&mut rig), (0, 0, 10, 0));
+    rig.kb.touch_pointer(0, Some(false));
+    rig.run(1000);
+    let (x, y, glided, pan) = mouse_total(&mut rig);
+    assert_eq!((x, y, pan), (0, 0, 0));
+    assert!(glided >= 20, "glided {glided} notches");
+    // One finger points again, and glides as pointing.
+    flick(&mut rig, 0, (20, 0), 5);
+    rig.run(1000);
+    let (x, y, wheel, pan) = mouse_total(&mut rig);
+    assert!(x > 200, "moved {x}");
+    assert_eq!((y, wheel, pan), (0, 0, 0));
+}
+
+#[test]
+fn two_fingers_on_the_other_halfs_trackpad_scroll_on_the_typing_half() {
+    let (mut left, mut right) = split_pair();
+    right.ok(pointers(&[pad(false)]));
+    run_both(&mut left, &mut right, 400);
+    left.kb.take_host_events();
+    for _ in 0..10 {
+        right.kb.scroll_pointer(0, 0, -5);
+        run_both(&mut left, &mut right, 1);
+    }
+    run_both(&mut left, &mut right, 20);
+    assert_eq!(mouse_total(&mut left), (0, 0, 5, 0));
+}
+
+#[test]
 fn new_pointers_stop_a_glide() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));

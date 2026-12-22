@@ -1,9 +1,10 @@
 //! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules), in
 //! absolute mode. The chip reports where the finger is and how
-//! firmly it touches, and when it lifts; this module turns positions into
-//! movement for its [`Report`], like a trackball's, and taps into clicks
-//! ([`jmk_device::tap`]). Knowing when a finger lifts is what inertia
-//! needs; relative mode, where the chip taps by itself, does not say.
+//! firmly it touches, and when it lifts; [`jmk_device::gesture`] turns that
+//! into pointing and clicks for this module's [`Report`]. The chip sees one
+//! finger only, so it never scrolls or taps with two. Knowing when a finger
+//! lifts is what inertia needs; relative mode, where the chip taps by itself,
+//! does not say.
 //!
 //! The module talks I2C or SPI, as its R1 resistor sets it; the chip and its
 //! registers are the same either way. The driver reaches them through
@@ -26,10 +27,11 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
-use jmk_device::tap::{
-    Tap,
-    TapConfig,
+use jmk_device::gesture::{
+    Fingers,
+    Gestures,
 };
+use jmk_device::tap::TapConfig;
 
 use crate::pointers::{
     BusStuck,
@@ -336,10 +338,10 @@ async fn read<R: Registers>(
     // for a whole count yet.
     let mut finger: Option<(i32, i32)> = None;
     let mut rest = (0i32, 0i32);
-    let mut tap = Tap::new(tap);
+    let mut gestures = Gestures::new(tap);
     loop {
         ticker.next().await;
-        report.set_buttons(tap.buttons(Instant::now().as_millis()));
+        report.set_buttons(gestures.buttons(Instant::now().as_millis()));
         if second.elapsed() >= Duration::from_secs(1) {
             if packets > 0 {
                 log::debug!("{packets} packets a second, largest step {largest}");
@@ -361,33 +363,27 @@ async fn read<R: Registers>(
                 failed = 0;
                 packets += 1;
                 heard = Instant::now();
-                let now = heard.as_millis();
-                let Some(at) = position(&packet) else {
+                let was = core::mem::replace(&mut finger, position(&packet));
+                let fingers = match (was, finger) {
                     // A "no finger" packet: the finger lifted.
-                    report.set_touching(false);
-                    if finger.take().is_some() {
-                        tap.lifted(now);
+                    (_, None) => {
+                        rest = (0, 0);
+                        Fingers::None
                     }
-                    rest = (0, 0);
-                    continue;
+                    (None, Some(_)) => Fingers::One { x: 0, y: 0 },
+                    (Some(was), Some(at)) => {
+                        // Y grows downwards on the pad. Relative mode, which
+                        // this driver used before, counted it upwards: kept
+                        // so, for the invert settings people already have.
+                        let (units_x, units_y) = (at.0 - was.0 + rest.0, was.1 - at.1 + rest.1);
+                        let (x, y) = (units_x / UNITS_PER_COUNT, units_y / UNITS_PER_COUNT);
+                        rest = (units_x % UNITS_PER_COUNT, units_y % UNITS_PER_COUNT);
+                        largest = largest.max(x.abs()).max(y.abs());
+                        Fingers::One { x, y }
+                    }
                 };
-                report.set_touching(true);
-                let Some(was) = finger.replace(at) else {
-                    tap.touching(0, 0, now);
-                    continue;
-                };
-                // Y grows downwards on the pad. Relative mode, which this
-                // driver used before, counted it upwards: kept so, for the
-                // invert settings people already have.
-                let (units_x, units_y) = (at.0 - was.0 + rest.0, was.1 - at.1 + rest.1);
-                let (x, y) = (units_x / UNITS_PER_COUNT, units_y / UNITS_PER_COUNT);
-                rest = (units_x % UNITS_PER_COUNT, units_y % UNITS_PER_COUNT);
-                largest = largest.max(x.abs()).max(y.abs());
-                // Held back while it could be a tap, so a tap does not nudge.
-                let (x, y) = tap.touching(x, y, now);
-                if (x, y) != (0, 0) {
-                    report.moved(x, y);
-                }
+                report.add(gestures.update(fingers, heard.as_millis()));
+                report.set_touching(gestures.is_steering());
             }
             Err(problem) => {
                 failed += 1;

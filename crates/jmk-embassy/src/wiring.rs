@@ -18,6 +18,7 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use heapless::Vec;
 use jmk_device::display::Screen;
+use jmk_device::gesture::Movement;
 use jmk_proto::{
     Battery,
     DisplayConfig,
@@ -57,7 +58,7 @@ pub struct Wiring {
 /// What one pointing device's driver reported.
 struct Reported {
     /// Movement the main loop has not taken yet.
-    motion: Cell<(i32, i32)>,
+    motion: Cell<Movement>,
     /// Mouse buttons it holds, such as a trackpad's tap.
     buttons: Cell<u8>,
     found: Cell<bool>,
@@ -68,7 +69,12 @@ struct Reported {
 
 impl Reported {
     const fn new() -> Self {
-        Self { motion: Cell::new((0, 0)), buttons: Cell::new(0), found: Cell::new(false), touching: Cell::new(None) }
+        Self {
+            motion: Cell::new(Movement { x: 0, y: 0, scroll: false }),
+            buttons: Cell::new(0),
+            found: Cell::new(false),
+            touching: Cell::new(None),
+        }
     }
 }
 
@@ -83,8 +89,14 @@ pub struct Report<'a> {
 impl Report<'_> {
     /// It moved this far, in its own counts and axes.
     pub fn moved(&self, x: i32, y: i32) {
-        let (sum_x, sum_y) = self.reported.motion.get();
-        self.reported.motion.set((sum_x.saturating_add(x), sum_y.saturating_add(y)));
+        self.add(Movement { x, y, scroll: false });
+    }
+
+    /// Add movement that says itself whether it scrolls.
+    pub fn add(&self, movement: Movement) {
+        let mut sum = self.reported.motion.get();
+        sum.add(movement);
+        self.reported.motion.set(sum);
     }
 
     /// The mouse buttons it holds now, one bit each as in a mouse report.
@@ -196,7 +208,7 @@ impl Wiring {
         for reported in &self.reports {
             reported.buttons.set(0);
             reported.found.set(false);
-            reported.motion.set((0, 0));
+            reported.motion.set(Movement::default());
             reported.touching.set(None);
         }
     }
@@ -206,8 +218,8 @@ impl Wiring {
         self.reports.iter().fold(0, |buttons, reported| buttons | reported.buttons.get())
     }
 
-    pub(crate) fn take_motion(&self, index: usize) -> (i32, i32) {
-        self.reports[index].motion.replace((0, 0))
+    pub(crate) fn take_motion(&self, index: usize) -> Movement {
+        self.reports[index].motion.take()
     }
 
     /// Which pointing devices answer, by their place in the list.

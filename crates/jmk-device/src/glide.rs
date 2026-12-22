@@ -127,6 +127,13 @@ impl Glide {
         self.gliding = None;
     }
 
+    /// What moved so far no longer counts, and a glide stops: from now on the
+    /// movement means something else (scrolling instead of pointing).
+    pub fn forget(&mut self) {
+        self.gliding = None;
+        self.count = 0;
+    }
+
     /// The finger lifted. If it was moving fast enough, a glide starts.
     pub fn lifted(&mut self, now: Millis) {
         let recent = &self.samples[..self.count];

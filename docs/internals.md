@@ -171,6 +171,11 @@ bus (`PointerWiring`):
 
 Each may have a ready pin, which counts as used but which the drivers do
 not read yet.
+What fingers mean is worked out on the keyboard, not by the chips' own
+gestures. Every trackpad driver tells `jmk-device/src/gesture.rs` what fingers
+it sees, and gets back pointing, two-finger scrolling and clicks (one-finger
+taps are in `tap.rs`); a Cirque sees one finger only. Inertia, for both
+pointing and scrolling, is in `glide.rs`. None of them knows which chip it is.
 Tuning beyond the fields (glide, taps) is a list of `PointerSetting`s, only
 those changed from their defaults: a new setting is a new variant at the end
 of that enum, so it needs no new format.
