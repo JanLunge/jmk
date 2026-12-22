@@ -5,7 +5,7 @@
 // firmware turns glide, taps and drags off with special values; here they are
 // checkboxes.
 import { computed } from 'vue'
-import { FRICTIONS, frictionNotch, glideLength, NEVER, SETTING_DEFAULTS, settingOf, withSetting, type SettingName } from '../lib/pointerSettings'
+import { FRICTIONS, frictionNotch, frictionPercent, glideLength, NEVER, SETTING_DEFAULTS, settingOf, withSetting, type SettingName } from '../lib/pointerSettings'
 import { seesSeveralFingers } from '../lib/pointers'
 import type { Pointer } from '../lib/protocol'
 
@@ -44,7 +44,7 @@ const drags = computed(() => dragMs.value > 0)
   </label>
   <template v-if="glides">
     <label class="field">
-      A flick {{ glideLength(friction) }}
+      Friction {{ frictionPercent(friction).toFixed(1) }}%: a flick {{ glideLength(friction) }}
       <input
         type="range"
         min="0"

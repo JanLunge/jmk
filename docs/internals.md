@@ -176,6 +176,11 @@ gestures. Every trackpad driver tells `jmk-device/src/gesture.rs` what fingers
 it sees, and gets back pointing, two-finger scrolling and clicks (one-finger
 taps are in `tap.rs`); a Cirque sees one finger only. Inertia, for both
 pointing and scrolling, is in `glide.rs`. None of them knows which chip it is.
+A glide loses the same share of its speed every step, so it fades out. On a
+wheel that takes whole notches it stops once a notch would take over 100 ms, as
+the last ones would come as single jumps. The half of a split that does not
+type cannot tell which wheel the computer has, so its scroll glides stop there
+too.
 Tuning beyond the fields (glide, taps) is a list of `PointerSetting`s, only
 those changed from their defaults: a new setting is a new variant at the end
 of that enum, so it needs no new format.

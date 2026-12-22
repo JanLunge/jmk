@@ -39,12 +39,15 @@ export function withSetting(pointer: Pointer, name: SettingName, value: number):
   return at < 0 ? [...others, setting] : [...others.slice(0, at), setting, ...others.slice(at)]
 }
 
+/** Notches of the glide slider. */
+const STOPS = 64
 /**
- * Friction for each notch of the glide slider. How far a flick glides goes as
- * 1 ÷ friction, so the notches go up by about √2: each two notches halve the
- * glide, and every notch feels the same size. 0 cruises until a touch.
+ * Friction for each notch of the glide slider: 0, which cruises until a touch,
+ * then 0.5% to 100%. How far a flick glides goes as 1 ÷ friction, so each notch
+ * has the same share more than the one before, and every notch feels the same
+ * size.
  */
-export const FRICTIONS = [0, 6, 9, 13, 18, 25, 36, 51, 72, 102, 144, 204, 288, 408, 576, 816, 1152, 1632]
+export const FRICTIONS = [0, ...Array.from({ length: STOPS - 1 }, (_, notch) => Math.round(16 * 200 ** (notch / (STOPS - 2))))]
 
 /** The notch of the glide slider nearest to a friction. */
 export function frictionNotch(friction: number): number {
@@ -55,13 +58,16 @@ export function frictionNotch(friction: number): number {
   return best
 }
 
+/** The share of its speed a glide loses every 10 ms at this friction, in percent. */
+export const frictionPercent = (friction: number) => friction / 32
+
 /**
  * How long a typical flick (20 counts every 10 ms) glides at this friction,
- * in words. The glide loses friction ÷ 256 counts of speed every 10 ms.
+ * in words: until it moves only a tenth of a count every 10 ms.
  */
 export function glideLength(friction: number): string {
   if (friction === 0) return 'glides on until you touch the trackpad'
-  const seconds = (20 * 256) / friction / 100
+  const seconds = Math.log(20 / 0.1) / frictionPercent(friction)
   if (seconds >= 10) return `glides about ${Math.round(seconds)} s`
   if (seconds >= 1) return `glides about ${seconds.toFixed(1)} s`
   return `glides about ${Math.round(seconds * 1000)} ms`

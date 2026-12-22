@@ -45,6 +45,7 @@ use crate::display::{
 };
 use crate::gesture::Movement;
 use crate::glide::{
+    self,
     Glide,
     GlideConfig,
 };
@@ -102,6 +103,8 @@ const PEER_WATCH_MS: Millis = 1000;
 /// Time between two [`Event::Scroll`]s. Smooth enough for any screen, and
 /// leaves the settings channel room for replies.
 const SCROLL_EVENT_MS: Millis = 4;
+/// The longest a glide takes for a notch of a wheel that takes whole ones.
+const NOTCH_MS: Millis = 100;
 
 /// A keymap on its way from the other half.
 struct Fetch {
@@ -504,8 +507,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             }
             // Inertia, before the movement goes to the pointer or the wheel,
             // so a pointer that scrolls glides as scrolling.
+            let scrolls =
+                (pointer.scroll || finger.scrolls) != *swapped || *pointing_held & PointingKey::Scroll.bit() != 0;
+            // The half that does not type cannot tell how the wheel turns.
+            let smooth = *leading && (host_scrolls || cursor.is_fine());
+            let slowest = if scrolls && !smooth { slowest_in_notches(pointer.scroll_counts) } else { glide::SLOWEST };
+            let held = self.sensor_buttons != 0;
             let (glide_x, glide_y) =
-                glide_on(&mut self.glides[index], finger, self.touching[index], self.sensor_buttons != 0, (x, y), now);
+                glide_on(&mut self.glides[index], finger, self.touching[index], held, (x, y), slowest, now);
             let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
             if (x, y) != (0, 0) {
                 let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -909,6 +918,13 @@ pub(crate) fn glides_for(pointers: &[Pointer]) -> [Glide; MAX_POINTERS] {
     })
 }
 
+/// The slowest a glide may turn a wheel that takes whole notches, one per
+/// `counts` of movement: slower, its last notches would come as single jumps.
+/// In 1/256 counts per step, as [`Glide::step`] takes it.
+fn slowest_in_notches(counts: u8) -> u16 {
+    (counts.max(1) as Millis * 256 * glide::STEP_MS / NOTCH_MS) as u16
+}
+
 /// What a finger on a pointing device did up to the pass before.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Finger {
@@ -930,6 +946,7 @@ fn glide_on(
     touching: Option<bool>,
     button_held: bool,
     moved: (i32, i32),
+    slowest: u16,
     now: Millis,
 ) -> (i32, i32) {
     let Some(touching) = touching else { return (0, 0) };
@@ -956,7 +973,7 @@ fn glide_on(
     if touching {
         (0, 0)
     } else {
-        glide.step(now)
+        glide.step(slowest, now)
     }
 }
 

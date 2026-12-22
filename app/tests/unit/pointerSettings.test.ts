@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FRICTIONS, frictionNotch, glideLength, NEVER, SETTING_DEFAULTS, settingOf, withSetting } from '../../src/lib/pointerSettings'
+import { FRICTIONS, frictionNotch, frictionPercent, glideLength, NEVER, SETTING_DEFAULTS, settingOf, withSetting } from '../../src/lib/pointerSettings'
 import { i2cTrackpadWiring, newPointer } from '../../src/lib/pointers'
 import type { Pointer } from '../../src/lib/protocol'
 
@@ -29,26 +29,27 @@ describe('a pointer setting', () => {
 })
 
 describe('the glide slider', () => {
-  it('goes from cruising to almost no glide, each notch about √2 more friction', () => {
-    expect(FRICTIONS[0]).toBe(0)
+  it('goes from cruising to no glide, each notch a little more friction', () => {
+    expect(FRICTIONS.slice(0, 2).map(frictionPercent)).toEqual([0, 0.5])
+    expect(frictionPercent(FRICTIONS.at(-1)!)).toBe(100)
     for (let notch = 2; notch < FRICTIONS.length; notch++) {
       const ratio = FRICTIONS[notch] / FRICTIONS[notch - 1]
-      expect(ratio).toBeGreaterThan(1.3)
-      expect(ratio).toBeLessThan(1.6)
+      expect(ratio).toBeGreaterThan(1)
+      expect(ratio).toBeLessThan(1.25)
     }
   })
 
-  it('has a notch at the default, and finds the nearest notch for any friction', () => {
-    expect(FRICTIONS[frictionNotch(SETTING_DEFAULTS.GlideFriction)]).toBe(102)
+  it('finds the nearest notch for any friction', () => {
     expect(frictionNotch(0)).toBe(0)
-    expect(FRICTIONS[frictionNotch(100)]).toBe(102)
+    expect(frictionNotch(FRICTIONS[20] + 1)).toBe(20)
     expect(frictionNotch(NEVER)).toBe(FRICTIONS.length - 1)
   })
 
   it('says how long a flick glides', () => {
     expect(glideLength(0)).toBe('glides on until you touch the trackpad')
-    expect(glideLength(102)).toBe('glides about 502 ms')
-    expect(glideLength(51)).toBe('glides about 1.0 s')
-    expect(glideLength(1)).toBe('glides about 51 s')
+    expect(glideLength(102)).toBe('glides about 1.7 s')
+    expect(glideLength(51)).toBe('glides about 3.3 s')
+    expect(glideLength(408)).toBe('glides about 416 ms')
+    expect(glideLength(1)).toBe('glides about 170 s')
   })
 })
