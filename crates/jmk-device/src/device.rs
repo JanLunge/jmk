@@ -636,30 +636,27 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 if engine.next_deadline(config).is_some_and(|deadline| now >= deadline) {
                     engine.tick(config, &mut EngineOut { out, cursor }, now);
                 }
-                let keys = engine.mouse_keys();
+                let keys = cursor.keys();
+                let presses = cursor.take_pointing_presses();
                 // The trackball keys that act once per press.
-                let pressed = keys.pointing & !*pointing_held;
+                let pressed = |key: PointingKey| presses[key as usize];
                 // A glide keeps to the role it started in: a held scroll key
                 // let go, or the roles swapped, stops it.
                 let scroll_key = PointingKey::Scroll.bit();
-                if (keys.pointing ^ *pointing_held) & scroll_key != 0 || pressed & PointingKey::SwapRoles.bit() != 0 {
+                if (keys.pointing ^ *pointing_held) & scroll_key != 0 || pressed(PointingKey::SwapRoles) != 0 {
                     self.glides.iter_mut().for_each(Glide::touched);
                 }
                 *pointing_held = keys.pointing;
-                let now_pressed = |key: PointingKey| pressed & key.bit() != 0;
-                if now_pressed(PointingKey::SwapRoles) {
+                // Pressed twice is back where it was.
+                if pressed(PointingKey::SwapRoles) % 2 == 1 {
                     *swapped = !*swapped;
                 }
-                if now_pressed(PointingKey::AxisLock) {
+                if pressed(PointingKey::AxisLock) % 2 == 1 {
                     *axis_lock = !*axis_lock;
                     cursor.set_axis_lock(*axis_lock);
                 }
-                if now_pressed(PointingKey::Faster) {
-                    *speed = (*speed + 1).min(crate::cursor::SPEEDS.len() - 1);
-                }
-                if now_pressed(PointingKey::Slower) {
-                    *speed = speed.saturating_sub(1);
-                }
+                *speed = (*speed + pressed(PointingKey::Faster) as usize).min(crate::cursor::SPEEDS.len() - 1);
+                *speed = speed.saturating_sub(pressed(PointingKey::Slower) as usize);
                 for motion in motions {
                     if *leading {
                         let to_host = if host_scrolls { Some(&mut *scrolled) } else { None };
@@ -673,7 +670,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 // its own and those the other half sent.
                 let sensor_buttons = if *leading { split.buttons() | split.peer_buttons() } else { 0 };
                 cursor.set_sensor_buttons(sensor_buttons);
-                cursor.tick(keys, now, out);
+                cursor.tick(now, out);
                 if *scrolled != (0, 0) && now - *scroll_sent >= SCROLL_EVENT_MS {
                     let x = scrolled.0.clamp(i16::MIN as i32, i16::MAX as i32);
                     let y = scrolled.1.clamp(i16::MIN as i32, i16::MAX as i32);
@@ -986,6 +983,10 @@ impl<O: Output> Output for EngineOut<'_, O> {
 
     fn mouse_buttons(&mut self, buttons: u8) {
         self.cursor.set_key_buttons(buttons, self.out);
+    }
+
+    fn mouse_keys(&mut self, keys: MouseKeys) {
+        self.cursor.set_mouse_keys(keys);
     }
 
     fn mouse(&mut self, report: &MouseReport) {

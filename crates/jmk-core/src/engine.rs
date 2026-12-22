@@ -76,6 +76,8 @@ pub trait Output {
     fn wireless(&mut self, _command: Wireless) {}
     /// The mouse buttons held after a change.
     fn mouse_buttons(&mut self, _buttons: u8) {}
+    /// The mouse keys held after a change.
+    fn mouse_keys(&mut self, _keys: MouseKeys) {}
     /// Mouse buttons changed or the cursor moved.
     fn mouse(&mut self, _report: &MouseReport) {}
 }
@@ -215,12 +217,16 @@ impl Engine {
     pub fn reset(&mut self, out: &mut impl Output) {
         let had_consumer = self.held.iter().any(|h| matches!(h.action, Basic::Consumer(_)));
         let had_buttons = self.mouse_buttons() != 0;
+        let had_mouse_keys = self.mouse_keys() != MouseKeys::default();
         *self = Self { last_report: core::mem::take(&mut self.last_report), ..Self::default() };
         if had_consumer {
             out.consumer(0);
         }
         if had_buttons {
             out.mouse_buttons(0);
+        }
+        if had_mouse_keys {
+            out.mouse_keys(MouseKeys::default());
         }
         self.report(out);
     }
@@ -251,9 +257,8 @@ impl Engine {
         self.last_report.mods
     }
 
-    /// The mouse keys held now. Turning these into movement takes time and
-    /// settings, which is left to the caller.
-    pub fn mouse_keys(&self) -> MouseKeys {
+    /// The mouse keys being held.
+    fn mouse_keys(&self) -> MouseKeys {
         let mut keys = MouseKeys::default();
         for held in &self.held {
             match held.action {
@@ -494,8 +499,7 @@ impl Engine {
             }
             Basic::Mods(_) => self.report(out),
             Basic::MouseButtons(_) => out.mouse_buttons(self.mouse_buttons()),
-            // Read through `mouse_keys`.
-            Basic::MouseMove(_) | Basic::MouseWheel(_) | Basic::Pointing(_) => {}
+            Basic::MouseMove(_) | Basic::MouseWheel(_) | Basic::Pointing(_) => out.mouse_keys(self.mouse_keys()),
             Basic::MomentaryLayer(_) | Basic::None => {}
         }
     }
@@ -508,6 +512,7 @@ impl Engine {
             Basic::Custom(id) => out.custom(id, false),
             Basic::Wireless(_) => {}
             Basic::MouseButtons(_) => out.mouse_buttons(self.mouse_buttons()),
+            Basic::MouseMove(_) | Basic::MouseWheel(_) | Basic::Pointing(_) => out.mouse_keys(self.mouse_keys()),
             _ => self.report(out),
         }
     }

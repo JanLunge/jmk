@@ -1014,6 +1014,57 @@ fn encoders_set_with_the_hardware_go_into_the_list() {
     assert_eq!(rig.kb.request(Request::GetEncoders), listed);
 }
 
+#[test]
+fn a_knob_turns_the_wheel_a_notch_a_click() {
+    let mut rig = Rig::new(Wiring { encoders: vec![(10, 11)], ..Wiring::direct(&[7]) });
+    let mut hw = direct(&[7]);
+    hw.encoders = [EncoderConfig { a: 10, b: 11, steps_per_detent: 4 }].into_iter().collect();
+    rig.ok(Request::SetHardware(hw));
+    let wheel = |direction: Direction| Action::Basic(Basic::MouseWheel(direction));
+    // Position 0 is the key, 1 counter-clockwise, 2 clockwise.
+    let actions = [Action::key(kc::A), wheel(Direction::Down), wheel(Direction::Up)].into_iter().collect();
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions });
+    rig.kb.turn_encoder(0, true);
+    rig.kb.turn_encoder(0, true);
+    rig.kb.turn_encoder(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["mouse 0 0,0 1,0", "mouse 0 0,0 1,0", "mouse 0 0,0 -1,0"]);
+}
+
+#[test]
+fn a_knob_on_the_other_half_turns_the_wheel() {
+    let (mut left, mut right) = split_pair();
+    run_both(&mut left, &mut right, 600);
+    let wheel_up = Action::Basic(Basic::MouseWheel(Direction::Up));
+    for half in [&mut left, &mut right] {
+        half.ok(Request::SetActions { layer: 0, pos: 7, actions: [wheel_up].into_iter().collect() });
+    }
+    left.out();
+    right.out();
+    right.kb.turn_encoder(0, true);
+    run_both(&mut left, &mut right, 10);
+    assert_eq!(left.out(), ["mouse 0 0,0 1,0"]);
+    assert!(right.out().is_empty());
+}
+
+#[test]
+fn a_fast_knob_on_the_other_half_loses_no_notches() {
+    let (mut left, mut right) = split_pair();
+    run_both(&mut left, &mut right, 600);
+    let wheel_up = Action::Basic(Basic::MouseWheel(Direction::Up));
+    for half in [&mut left, &mut right] {
+        half.ok(Request::SetActions { layer: 0, pos: 7, actions: [wheel_up].into_iter().collect() });
+    }
+    left.out();
+    right.out();
+    // Clicks made between two messages reach the typing half together.
+    for _ in 0..3 {
+        right.kb.turn_encoder(0, true);
+    }
+    run_both(&mut left, &mut right, 20);
+    assert_eq!(left.out(), ["mouse 0 0,0 3,0"]);
+}
+
 /// Two halves of three direct-wired keys each, joined by a cable and both
 /// plugged into the computer. Both hold the same keymap.
 fn split_pair() -> (Rig, Rig) {
