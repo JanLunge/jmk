@@ -2209,9 +2209,9 @@ fn a_trackpad_glides_on_after_a_flick_and_stops() {
     flick(&mut rig, 0, (20, 0), 5);
     assert_eq!(mouse_total(&mut rig), (100, 0, 0, 0));
     // It goes on by itself, the way it went, and slows to a stop.
-    rig.run(1000);
+    rig.run(2500);
     let (glided, y, _, _) = mouse_total(&mut rig);
-    assert!((200..=600).contains(&glided), "glided {glided}");
+    assert!((200..=700).contains(&glided), "glided {glided}");
     assert_eq!(y, 0);
     rig.run(1000);
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
@@ -2347,6 +2347,35 @@ fn a_trackpad_that_scrolls_glides_as_scrolling() {
     let (x, y, glided, _) = mouse_total(&mut rig);
     assert_eq!((x, y), (0, 0));
     assert!(glided >= 20, "glided {glided} notches");
+}
+
+#[test]
+fn a_scroll_glide_fades_out_in_fine_steps_and_stops_before_single_notches() {
+    // When the wheel turned after a flick, in ms, and how far.
+    let glide = |fine: bool| {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[Pointer { scroll_counts: 40, ..pad(true) }]));
+        rig.kb.set_fine_wheel(fine);
+        rig.run(10);
+        flick(&mut rig, 0, (0, -20), 5);
+        mouse_total(&mut rig);
+        let mut turned = vec![];
+        for ms in 0..3000 {
+            rig.run(1);
+            let (_, _, wheel, _) = mouse_total(&mut rig);
+            if wheel != 0 {
+                turned.push((ms, wheel));
+            }
+        }
+        turned
+    };
+    let notches = glide(false);
+    assert!(notches.len() >= 10, "{notches:?}");
+    assert!(notches.windows(2).all(|pair| pair[1].0 - pair[0].0 <= 110), "{notches:?}");
+    let fine = glide(true);
+    assert!(fine.last().unwrap().0 > notches.last().unwrap().0 + 300, "{fine:?}");
+    assert!(fine.last().unwrap().1 <= 3, "{fine:?}");
 }
 
 #[test]

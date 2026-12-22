@@ -525,9 +525,9 @@ pub const MAX_POINTER_SETTINGS: usize = 16;
 /// a new variant, and the old one is still read (from saves and older apps).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PointerSetting {
-    /// How quickly a glide slows down: speed lost per 10 ms step, in 1/256
-    /// counts. Default 102 (as QMK). 0 never slows: the movement cruises on
-    /// until a finger touches again.
+    /// How quickly a glide slows down: the share of its speed lost per 10 ms
+    /// step, in 1/32 percent. Default 102. 0 never slows: the movement
+    /// cruises on until a finger touches again.
     GlideFriction(u16),
     /// The speed a finger must have when it lifts for the movement to glide
     /// on: counts per 10 ms, over the last 50 ms. Default 10. `u16::MAX`:

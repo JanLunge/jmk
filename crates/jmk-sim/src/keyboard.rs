@@ -298,6 +298,11 @@ impl VirtualKeyboard {
         self.device.set_sensor_buttons(buttons);
     }
 
+    /// The computer takes the wheels in steps of 1/120 of a notch, or not.
+    pub fn set_fine_wheel(&mut self, fine: bool) {
+        self.device.set_fine_wheel((fine, fine));
+    }
+
     /// The computer says which lock keys are on (bit 0 num, 1 caps, 2 scroll).
     pub fn set_locks(&mut self, locks: u8) {
         self.device.set_locks(locks);

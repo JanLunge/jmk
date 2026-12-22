@@ -109,6 +109,11 @@ impl Cursor {
         self.fine = fine;
     }
 
+    /// Whether both wheels turn in fine steps.
+    pub fn is_fine(&self) -> bool {
+        self.fine.0 && self.fine.1
+    }
+
     /// The mouse buttons a sensor holds now, one bit each as in a mouse
     /// report.
     pub fn set_sensor_buttons(&mut self, buttons: u8) {
