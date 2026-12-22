@@ -3,6 +3,7 @@
 // has its own card in the Hardware tab; what every kind can be set to is in
 // PointerSettings.vue.
 
+import { bridge } from './wasm'
 import type { Bus, Chip, FoundSensor, I2cPins, Pin, Pointer, PointerWiring, PointingConfig, SpiPins } from './protocol'
 
 /**
@@ -13,15 +14,15 @@ import type { Bus, Chip, FoundSensor, I2cPins, Pin, Pointer, PointerWiring, Poin
 export const POINTERS_PROTOCOL = 31
 /** Pointers one board (one half of a split) holds at most (jmk-proto `MAX_POINTERS`). */
 export const MAX_POINTERS = 4
-/** Where a Cirque Pinnacle answers on I2C. */
-export const CIRQUE_ADDRESS = 0x2a
-/** Where an Azoteq IQS5xx (TPS43, TPS65) answers on I2C. */
-export const AZOTEQ_ADDRESS = 0x74
-/** The trackpad chip that answers at each I2C address. */
-const TRACKPAD_AT = new Map<number, Chip>([
-  [CIRQUE_ADDRESS, 'Cirque'],
-  [AZOTEQ_ADDRESS, 'Iqs5xx'],
-])
+
+/** What the firmware this app carries knows of a chip (jmk-proto `Chip`). */
+interface ChipFacts {
+  /** Where it answers on I2C, or null for a chip that does not talk I2C. */
+  address: number | null
+  sees_several_fingers: boolean
+}
+let facts: Record<Chip, ChipFacts> | undefined
+const chips = () => (facts ??= bridge<Record<Chip, ChipFacts>>({ op: 'chips' }))
 
 /** The usual settings, as the firmware's `Pointer::new`. */
 const DEFAULTS: Omit<Pointer, 'wiring' | 'settings'> = { cpi: 800, swap_xy: false, invert_x: false, invert_y: false, scroll: false, scroll_counts: 40 }
@@ -46,7 +47,7 @@ export const isTrackball = (pointer: Pointer) => pointer.wiring.chip === 'Pmw33x
 export const isTrackpad = (pointer: Pointer) => pointer.wiring.chip === 'Cirque' || pointer.wiring.chip === 'Iqs5xx'
 
 /** Whether its chip sees more than one finger: two scroll, and taps with two or three are the other buttons. */
-export const seesSeveralFingers = (pointer: Pointer) => pointer.wiring.chip === 'Iqs5xx'
+export const seesSeveralFingers = (pointer: Pointer) => chips()[pointer.wiring.chip].sees_several_fingers
 
 /** What each chip is called on screen. */
 export const CHIP_NAMES: Record<Chip, string> = {
@@ -54,6 +55,7 @@ export const CHIP_NAMES: Record<Chip, string> = {
   Cirque: 'Cirque',
   Iqs5xx: 'Azoteq',
 }
+const CHIPS = Object.keys(CHIP_NAMES) as Chip[]
 
 /** The heading of the trackpad at `at` of `pads`: its chip, and its place among the pads with that chip if there are several. */
 export function trackpadHeading(pads: Pointer[], at: number): string {
@@ -90,7 +92,7 @@ export function withFoundTrackpads(pointers: Pointer[], found: FoundSensor[]): P
     })
   const added: Pointer[] = []
   for (const sensor of found) {
-    const chip = TRACKPAD_AT.get(sensor.address)
+    const chip = CHIPS.find((chip) => chips()[chip].address === sensor.address)
     if (chip && !known(chip, sensor.sda, sensor.scl)) added.push(newPointer(i2cTrackpadWiring(sensor.sda, sensor.scl, chip)))
   }
   return [...pointers, ...added].slice(0, MAX_POINTERS)

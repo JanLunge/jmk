@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { DEMOS } from '../../src/lib/demos'
 import { parseDefinition, pointersOf as filePointers, type Half } from '../../src/lib/definition'
-import { AZOTEQ_ADDRESS, CIRQUE_ADDRESS, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, trackballWiring, trackpadHeading, withFoundTrackpads } from '../../src/lib/pointers'
+import { CHIP_NAMES, i2cTrackpadWiring, MAX_POINTERS, newPointer, pointerPins, seesSeveralFingers, trackballWiring, trackpadHeading, withFoundTrackpads } from '../../src/lib/pointers'
 import type { FoundSensor, Pointer } from '../../src/lib/protocol'
 import { addFoundTrackpads, applyDefinition, changePointer, exportDefinition, openSession, pinsInUse, removePointer, setPointers, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
-import { loadBridge } from '../../src/lib/wasm'
+import { bridge, loadBridge } from '../../src/lib/wasm'
 
 beforeAll(async () => {
   await loadBridge(readFileSync(new URL('../../src/wasm/jmk.wasm', import.meta.url)))
@@ -37,7 +37,7 @@ function finds(session: Session, found: FoundSensor[] | Error) {
   }
 }
 
-const PAD = { address: CIRQUE_ADDRESS, sda: 14, scl: 15 }
+const PAD = { address: 0x2a, sda: 14, scl: 15 }
 const BALL: Pointer = newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 }))
 const pointersOf = (session: Session) => session.pointers.map((status) => status.pointer)
 
@@ -49,9 +49,9 @@ describe('trackpads found by the keyboard', () => {
     // Found again: already there.
     expect(withFoundTrackpads(added, [PAD])).toEqual(added)
     // An Azoteq on the same bus is a trackpad of its own.
-    const azoteq = { address: AZOTEQ_ADDRESS, sda: 14, scl: 15 }
+    const azoteq = { address: 0x74, sda: 14, scl: 15 }
     expect(withFoundTrackpads(added, [PAD, azoteq])).toEqual([...added, newPointer(i2cTrackpadWiring(14, 15, 'Iqs5xx'))])
-    const many = Array.from({ length: 6 }, (_, at) => ({ address: CIRQUE_ADDRESS, sda: 2 * at, scl: 2 * at + 1 }))
+    const many = Array.from({ length: 6 }, (_, at) => ({ address: 0x2a, sda: 2 * at, scl: 2 * at + 1 }))
     expect(withFoundTrackpads([], many)).toHaveLength(MAX_POINTERS)
   })
 
@@ -122,6 +122,18 @@ describe('pointers in a keyboard file', () => {
   it('count a ready pin as used', () => {
     const ball = { ...BALL, wiring: { ...BALL.wiring, ready: 10 } }
     expect(pointerPins(ball)).toEqual([2, 3, 4, 5, 10])
+  })
+})
+
+describe('what the firmware knows of the chips', () => {
+  it('covers every chip the app has a name for, and no other', () => {
+    expect(Object.keys(bridge<object>({ op: 'chips' })).sort()).toEqual(Object.keys(CHIP_NAMES).sort())
+  })
+
+  it('says which see several fingers', () => {
+    expect(seesSeveralFingers(newPointer(i2cTrackpadWiring(14, 15, 'Iqs5xx')))).toBe(true)
+    expect(seesSeveralFingers(newPointer(i2cTrackpadWiring(14, 15)))).toBe(false)
+    expect(seesSeveralFingers(BALL)).toBe(false)
   })
 })
 

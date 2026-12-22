@@ -443,6 +443,8 @@ pub enum Chip {
 }
 
 impl Chip {
+    pub const ALL: [Chip; 3] = [Chip::Pmw33xx, Chip::Cirque, Chip::Iqs5xx];
+
     /// Whether the chip talks over this bus.
     pub fn takes(self, bus: &Bus) -> bool {
         match (self, bus) {
@@ -457,6 +459,15 @@ impl Chip {
             Chip::Pmw33xx => None,
             Chip::Cirque => Some(0x2A),
             Chip::Iqs5xx => Some(0x74),
+        }
+    }
+
+    /// Whether the firmware tells several fingers on it apart: two scroll,
+    /// and taps with two or three are the other mouse buttons.
+    pub fn sees_several_fingers(self) -> bool {
+        match self {
+            Chip::Pmw33xx | Chip::Cirque => false,
+            Chip::Iqs5xx => true,
         }
     }
 }
