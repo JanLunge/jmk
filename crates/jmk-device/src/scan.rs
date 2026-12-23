@@ -2,8 +2,9 @@
 
 use heapless::Vec;
 use jmk_proto::{
+    Contact,
     DiodeDirection,
-    EncoderConfig,
+    Encoder,
     HardwareConfig,
     MatrixConfig,
     Pin,
@@ -27,12 +28,48 @@ pub(crate) enum Change {
     Tap(u16),
 }
 
+/// Where a scan reads one contact of an encoder.
 #[derive(Clone, Copy)]
-struct Encoder {
-    /// Last reading of the two signals, A in bit 1 and B in bit 0.
-    last: u8,
+pub(crate) enum EncoderContact {
+    /// On a pin of its own, low while closed.
+    Pin(Pin),
+    /// A crossing of the matrix, by the position it would have as a key.
+    Position(usize),
+}
+
+struct ScannedEncoder {
+    contacts: [EncoderContact; 2],
+    steps_per_detent: u8,
+    /// Last reading of the two signals, A in bit 1 and B in bit 0; an open
+    /// contact reads 1. `None` until they were read once.
+    last: Option<u8>,
     /// Signal changes since the last click; positive is clockwise.
     steps: i8,
+}
+
+impl ScannedEncoder {
+    /// The two signals now, as in `last`. `closed` are the switches as this scan read them.
+    fn read(&self, pins: &mut impl Pins, closed: &[bool; MAX_KEYS]) -> u8 {
+        let [a, b] = self.contacts.map(|contact| match contact {
+            EncoderContact::Pin(pin) => pins.read(pin) as u8,
+            EncoderContact::Position(pos) => !closed[pos] as u8,
+        });
+        a << 1 | b
+    }
+
+    /// Follow the signals to `now`. At the end of a click, whether it went clockwise.
+    fn turn(&mut self, now: u8) -> Option<bool> {
+        // Quadrature decoding: which way each valid signal change turns.
+        const TURN: [i8; 16] = [0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0];
+        let last = self.last.replace(now)?;
+        self.steps += TURN[(last << 2 | now) as usize];
+        if self.steps.abs() < self.steps_per_detent.clamp(1, 16) as i8 {
+            return None;
+        }
+        let clockwise = self.steps > 0;
+        self.steps = 0;
+        Some(clockwise)
+    }
 }
 
 pub(crate) struct Scanner {
@@ -41,9 +78,10 @@ pub(crate) struct Scanner {
     lockout: [u8; MAX_KEYS],
     /// Scans in a row a held key has read open.
     open: [u8; MAX_KEYS],
-    /// Positions that read a switch a second time and are never reported.
+    /// Positions that are never reported as keys: second readings of a switch,
+    /// and encoder contacts.
     skip: [bool; MAX_KEYS],
-    encoders: [Encoder; MAX_ENCODERS],
+    encoders: Vec<ScannedEncoder, MAX_ENCODERS>,
     /// Bit n set: position n reads closed at rest and open while pressed.
     inverted: u128,
     /// Wait after each change of a matrix line, 0 for the port's usual.
@@ -59,7 +97,7 @@ impl Scanner {
             lockout: [0; MAX_KEYS],
             open: [0; MAX_KEYS],
             skip: [false; MAX_KEYS],
-            encoders: [Encoder { last: 0, steps: 0 }; MAX_ENCODERS],
+            encoders: Vec::new(),
             inverted: 0,
             settle_us: 0,
             drive_high: false,
@@ -72,6 +110,7 @@ impl Scanner {
         hardware: &HardwareConfig,
         more: &[MatrixConfig],
         doubles: &[u16],
+        encoders: &[Encoder],
         scan: &ScanConfig,
         pins: &mut impl Pins,
     ) {
@@ -81,14 +120,26 @@ impl Scanner {
                 *skip = true;
             }
         }
+        for encoder in encoders {
+            let Some(contacts) = encoder_contacts(hardware, more, encoder) else { continue };
+            for contact in contacts {
+                if let EncoderContact::Position(pos) = contact {
+                    self.skip[pos] = true;
+                }
+            }
+            let steps_per_detent = encoder.steps_per_detent;
+            let _ = self.encoders.push(ScannedEncoder { contacts, steps_per_detent, last: None, steps: 0 });
+        }
         self.inverted =
             scan.inverted.iter().filter(|pos| (**pos as usize) < MAX_KEYS).fold(0, |bits, pos| bits | 1 << pos);
         self.settle_us = scan.settle_us;
         self.drive_high = scan.drive_idle_high;
-        idle_pins(hardware, more, pins);
+        idle_pins(hardware, more, encoders, pins);
         pins.settle();
-        for (state, encoder) in self.encoders.iter_mut().zip(&hardware.encoders) {
-            state.last = read_encoder(encoder, pins);
+        for encoder in &mut self.encoders {
+            // One in the matrix starts from what the first scan reads.
+            let on_pins = encoder.contacts.iter().all(|contact| matches!(contact, EncoderContact::Pin(_)));
+            encoder.last = on_pins.then(|| encoder.read(pins, &[false; MAX_KEYS]));
         }
     }
 
@@ -112,8 +163,15 @@ impl Scanner {
         let debounce = hardware.debounce_ms;
         let (inverted, settle_us) = (self.inverted, self.settle_us);
         let lines = Lines { settle_us, drive_high: self.drive_high };
+        let mut closed = [false; MAX_KEYS];
         let mut update = |pos: usize, raw: bool| {
-            if pos >= MAX_KEYS || self.skip[pos] {
+            if pos >= MAX_KEYS {
+                return;
+            }
+            // An encoder's contacts are skipped below, so that they do not type
+            // as keys. Their readings are kept here for the encoder to use.
+            closed[pos] = raw;
+            if self.skip[pos] {
                 return;
             }
             let raw = raw != (inverted >> pos & 1 != 0);
@@ -162,21 +220,50 @@ impl Scanner {
             base += part.key_count();
         }
 
-        let first = base;
-        for (index, (state, encoder)) in self.encoders.iter_mut().zip(&hardware.encoders).enumerate() {
-            // Quadrature decoding: which way each valid signal change turns.
-            const TURN: [i8; 16] = [0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0];
-            let now = read_encoder(encoder, pins);
-            state.steps += TURN[(state.last << 2 | now) as usize];
-            state.last = now;
-            let detent = encoder.steps_per_detent.clamp(1, 16) as i8;
-            if state.steps.abs() >= detent {
-                let clockwise = state.steps > 0;
-                state.steps = 0;
-                on_change(Change::Tap((first + 2 * index + clockwise as usize) as u16));
+        for (index, encoder) in self.encoders.iter_mut().enumerate() {
+            let now = encoder.read(pins, &closed);
+            if let Some(clockwise) = encoder.turn(now) {
+                on_change(Change::Tap((base + 2 * index + clockwise as usize) as u16));
             }
         }
     }
+}
+
+/// Where to read an encoder's two contacts, if this wiring has both.
+pub(crate) fn encoder_contacts(
+    hardware: &HardwareConfig,
+    more: &[MatrixConfig],
+    encoder: &Encoder,
+) -> Option<[EncoderContact; 2]> {
+    let find = |contact| match contact {
+        Contact::Ground(pin) => Some(EncoderContact::Pin(pin)),
+        Contact::Supply(_) => None,
+        Contact::Link { driven, sensed } => link_position(hardware, more, driven, sensed).map(EncoderContact::Position),
+    };
+    Some([find(encoder.a)?, find(encoder.b)?])
+}
+
+/// The position [`Scanner::scan`] gives the switch that connects these two pins.
+fn link_position(hardware: &HardwareConfig, more: &[MatrixConfig], driven: Pin, sensed: Pin) -> Option<usize> {
+    let index = |pins: &[Pin], pin: Pin| pins.iter().position(|each| *each == pin);
+    let mut base = 0;
+    for part in hardware.wiring(more) {
+        if let MatrixConfig::Matrix { rows, cols, diodes } = part {
+            if *diodes != DiodeDirection::Row2Col {
+                if let (Some(row), Some(col)) = (index(rows, driven), index(cols, sensed)) {
+                    return Some(base + row * cols.len() + col);
+                }
+            }
+            if *diodes != DiodeDirection::Col2Row {
+                if let (Some(row), Some(col)) = (index(rows, sensed), index(cols, driven)) {
+                    let start = if *diodes == DiodeDirection::Both { base + rows.len() * cols.len() } else { base };
+                    return Some(start + row * cols.len() + col);
+                }
+            }
+        }
+        base += part.key_count();
+    }
+    None
 }
 
 /// How matrix lines are driven, from the [`ScanConfig`].
@@ -229,7 +316,7 @@ impl Lines {
 }
 
 /// Put all scanned pins into their idle state, leaving key states alone.
-pub fn idle_pins(hardware: &HardwareConfig, more: &[MatrixConfig], pins: &mut impl Pins) {
+pub fn idle_pins(hardware: &HardwareConfig, more: &[MatrixConfig], encoders: &[Encoder], pins: &mut impl Pins) {
     for part in hardware.wiring(more) {
         let pull = match part {
             MatrixConfig::Direct { active_high: true, .. } => Pull::Down,
@@ -239,14 +326,9 @@ pub fn idle_pins(hardware: &HardwareConfig, more: &[MatrixConfig], pins: &mut im
             pins.input(pin, pull);
         }
     }
-    for encoder in &hardware.encoders {
-        pins.input(encoder.a, Pull::Up);
-        pins.input(encoder.b, Pull::Up);
+    for pin in encoders.iter().flat_map(Encoder::own_pins) {
+        pins.input(pin, Pull::Up);
     }
-}
-
-fn read_encoder(encoder: &EncoderConfig, pins: &mut impl Pins) -> u8 {
-    (pins.read(encoder.a) as u8) << 1 | pins.read(encoder.b) as u8
 }
 
 /// How to set the pins before the chip switches off, so that a key press
@@ -264,9 +346,17 @@ pub struct WakePlan {
 /// the pins cannot catch every key: a matrix read both ways (a switch's
 /// diode points one way or the other), keys that read closed at rest, and
 /// sensors that get their power through the matrix lines. Knobs do not
-/// wake it: they can rest on either level.
-pub fn wake_plan(hardware: &HardwareConfig, more: &[MatrixConfig], scan: &ScanConfig) -> Option<WakePlan> {
-    if !scan.inverted.is_empty() || scan.drive_idle_high {
+/// wake it: they can rest on either level. One in the matrix would, by
+/// resting closed on a line that is watched for keys, so there is no plan
+/// with one either.
+pub fn wake_plan(
+    hardware: &HardwareConfig,
+    more: &[MatrixConfig],
+    encoders: &[Encoder],
+    scan: &ScanConfig,
+) -> Option<WakePlan> {
+    let in_matrix = |encoder: &Encoder| [encoder.a, encoder.b].iter().any(|c| matches!(c, Contact::Link { .. }));
+    if encoders.iter().any(in_matrix) || !scan.inverted.is_empty() || scan.drive_idle_high {
         return None;
     }
     let mut plan = WakePlan::default();
@@ -310,28 +400,33 @@ mod tests {
 
     #[test]
     fn a_matrix_holds_the_driven_lines_low_and_watches_the_others() {
-        let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Col2Row), &[], &ScanConfig::default()).unwrap();
+        let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Col2Row), &[], &[], &ScanConfig::default()).unwrap();
         assert_eq!(
             (&plan.drive_low[..], &plan.wake_low[..], &plan.wake_high[..]),
             (&[1, 2][..], &[3, 4, 5][..], &[][..])
         );
-        let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Row2Col), &[], &ScanConfig::default()).unwrap();
+        let plan = wake_plan(&matrix(&[1, 2], &[3, 4, 5], Row2Col), &[], &[], &ScanConfig::default()).unwrap();
         assert_eq!((&plan.drive_low[..], &plan.wake_low[..]), (&[3, 4, 5][..], &[1, 2][..]));
     }
 
     #[test]
     fn keys_on_pins_of_their_own_are_watched_for_their_pressed_level() {
         let more = [MatrixConfig::Direct { pins: [8, 9].into_iter().collect(), active_high: true }];
-        let plan = wake_plan(&matrix(&[1], &[3], Col2Row), &more, &ScanConfig::default()).unwrap();
+        let plan = wake_plan(&matrix(&[1], &[3], Col2Row), &more, &[], &ScanConfig::default()).unwrap();
         assert_eq!((&plan.wake_low[..], &plan.wake_high[..]), (&[3][..], &[8, 9][..]));
     }
 
     #[test]
     fn no_plan_where_one_state_of_the_pins_misses_keys() {
         let usual = ScanConfig::default();
-        assert_eq!(wake_plan(&matrix(&[1], &[3], Both), &[], &usual), None);
+        assert_eq!(wake_plan(&matrix(&[1], &[3], Both), &[], &[], &usual), None);
         let sensors = ScanConfig { inverted: [0].into_iter().collect(), ..Default::default() };
-        assert_eq!(wake_plan(&matrix(&[1], &[3], Col2Row), &[], &sensors), None);
-        assert_eq!(wake_plan(&HardwareConfig::default(), &[], &usual), None, "no keys, nothing to wake by");
+        assert_eq!(wake_plan(&matrix(&[1], &[3], Col2Row), &[], &[], &sensors), None);
+        assert_eq!(wake_plan(&HardwareConfig::default(), &[], &[], &usual), None, "no keys, nothing to wake by");
+        let (a, b) = (Contact::Link { driven: 1, sensed: 3 }, Contact::Link { driven: 1, sensed: 4 });
+        let in_matrix = Encoder { a, b, steps_per_detent: 4 };
+        assert_eq!(wake_plan(&matrix(&[1, 2], &[3, 4], Col2Row), &[], &[in_matrix], &usual), None);
+        let on_pins = Encoder { a: Contact::Ground(8), b: Contact::Ground(9), steps_per_detent: 4 };
+        assert!(wake_plan(&matrix(&[1, 2], &[3, 4], Col2Row), &[], &[on_pins], &usual).is_some());
     }
 }

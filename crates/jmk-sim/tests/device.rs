@@ -20,6 +20,7 @@ use jmk_proto::{
     DisplayLook,
     DisplayStatus,
     Effect,
+    Encoder,
     EncoderConfig,
     Error,
     Event,
@@ -853,6 +854,164 @@ fn encoder_clicks_tap_their_positions() {
     rig.kb.turn_encoder(0, true);
     rig.kb.turn_encoder(0, false);
     assert_eq!(rig.out(), ["00:0e", "00:", "00:0e", "00:", "00:0d", "00:"]);
+}
+
+/// The mock Cheapino's switches after its twelve keys: pressing the knob, and
+/// the two contacts that turning it closes.
+const PRESS: usize = 12;
+const TURN_A: usize = 13;
+const TURN_B: usize = 14;
+
+const CHEAPINO_KNOB: Encoder = Encoder {
+    a: Contact::Link { driven: 5, sensed: 0 },
+    b: Contact::Link { driven: 4, sensed: 0 },
+    steps_per_detent: 4,
+};
+
+/// A small Cheapino v2, with that board's pins: a duplex matrix of twelve keys,
+/// and a knob whose contacts are crossings of the same columns with a row of its
+/// own. Each position types its own key, from A on: the knob's press P (0x13), its
+/// contacts Q (0x14) and R (0x15), a click counter-clockwise S (0x16) and clockwise
+/// T (0x17).
+fn cheapino() -> Rig {
+    const COLS: [Pin; 3] = [6, 5, 4];
+    const KNOB_ROW: Pin = 0;
+    let mut wires = vec![];
+    for row in [3, 1] {
+        for col in COLS {
+            wires.push(Wire::Diode { anode: col, cathode: row });
+            wires.push(Wire::Diode { anode: row, cathode: col });
+        }
+    }
+    wires.extend(COLS.map(|col| Wire::Diode { anode: KNOB_ROW, cathode: col }));
+    let mut rig = Rig::wires(&wires);
+    rig.ok(Request::SetHardware(hardware(MatrixConfig::Matrix {
+        rows: pins(&[3, 1, KNOB_ROW]),
+        cols: pins(&COLS),
+        diodes: DiodeDirection::Both,
+    })));
+    rig.ok(Request::SetEncoders([CHEAPINO_KNOB].into_iter().collect()));
+    for pos in 0..20u8 {
+        let actions = [Action::key(kc::A + pos)].into_iter().collect();
+        rig.ok(Request::SetActions { layer: 0, pos: pos.into(), actions });
+    }
+    // The first scan reads where the knob rests.
+    rig.run(1);
+    rig
+}
+
+/// Close (`true`) or open switches one after the other, `ms` apart. Returns what was typed.
+fn play(rig: &mut Rig, ms: u64, steps: &[(usize, bool)]) -> Vec<String> {
+    for (switch, closed) in steps {
+        rig.kb.set_key(*switch, *closed);
+        rig.run(ms);
+    }
+    rig.run(20);
+    rig.out()
+}
+
+#[test]
+fn a_cheapino_types_its_keys_and_the_press_of_its_knob() {
+    let mut rig = cheapino();
+    // Both keys at a crossing of a column that the knob uses too.
+    assert_eq!(play(&mut rig, 20, &[(2, true), (2, false)]), ["00:05", "00:"]);
+    assert_eq!(play(&mut rig, 20, &[(3, true), (3, false)]), ["00:0e", "00:"]);
+    // The press is a key like any other: down for as long as it is held.
+    assert_eq!(play(&mut rig, 300, &[(PRESS, true)]), ["00:13"]);
+    assert_eq!(play(&mut rig, 20, &[(PRESS, false)]), ["00:"]);
+}
+
+#[test]
+fn a_cheapino_knob_taps_once_per_click() {
+    let mut rig = cheapino();
+    // The contact that closes and opens first gives the direction, as on pins of their own.
+    let click = [(TURN_A, true), (TURN_B, true), (TURN_A, false), (TURN_B, false)];
+    assert_eq!(play(&mut rig, 10, &click), ["00:17", "00:"]);
+    let click_back = [(TURN_B, true), (TURN_A, true), (TURN_B, false), (TURN_A, false)];
+    assert_eq!(play(&mut rig, 10, &click_back), ["00:16", "00:"]);
+}
+
+#[test]
+fn a_bouncing_cheapino_knob_still_taps_once_per_click() {
+    let mut rig = cheapino();
+    let bounces = [(TURN_A, true), (TURN_B, true), (TURN_A, false), (TURN_A, true), (TURN_A, false), (TURN_A, true)];
+    assert_eq!(play(&mut rig, 1, &[&bounces[..], &[(TURN_A, false), (TURN_B, false)]].concat()), ["00:17", "00:"]);
+}
+
+#[test]
+fn a_cheapino_knob_turned_half_a_click_and_back_types_nothing() {
+    let mut rig = cheapino();
+    let there_and_back = [(TURN_A, true), (TURN_B, true), (TURN_B, false), (TURN_A, false)];
+    assert_eq!(play(&mut rig, 10, &there_and_back), [""; 0]);
+}
+
+#[test]
+fn a_cheapino_knob_turns_while_a_key_in_its_column_is_held() {
+    let mut rig = cheapino();
+    // The keys at 2 and 3 share the columns of B and A.
+    for (key, typed) in [(2, "05"), (3, "0e")] {
+        assert_eq!(play(&mut rig, 20, &[(key, true)]), [format!("00:{typed}")]);
+        let click = [(TURN_A, true), (TURN_B, true), (TURN_A, false), (TURN_B, false)];
+        assert_eq!(play(&mut rig, 10, &click), [format!("00:{typed},17"), format!("00:{typed}")]);
+        assert_eq!(play(&mut rig, 20, &[(key, false)]), ["00:"]);
+    }
+}
+
+#[test]
+fn a_knob_in_the_matrix_with_two_steps_per_click_taps_at_each() {
+    let mut rig = cheapino();
+    let knob = Encoder { steps_per_detent: 2, ..CHEAPINO_KNOB };
+    rig.ok(Request::SetEncoders([knob].into_iter().collect()));
+    rig.run(1);
+    // It rests with both contacts closed after one click, and open after the next.
+    assert_eq!(play(&mut rig, 10, &[(TURN_A, true), (TURN_B, true)]), ["00:17", "00:"]);
+    assert_eq!(play(&mut rig, 10, &[(TURN_A, false), (TURN_B, false)]), ["00:17", "00:"]);
+}
+
+#[test]
+fn a_knob_in_the_matrix_that_rests_halfway_types_nothing_at_the_start() {
+    let mut rig = cheapino();
+    rig.kb.set_key(TURN_A, true);
+    rig.run(20);
+    let knob = Encoder { steps_per_detent: 1, ..CHEAPINO_KNOB };
+    rig.ok(Request::SetEncoders([knob].into_iter().collect()));
+    rig.run(20);
+    assert_eq!(rig.out(), [""; 0]);
+    assert_eq!(play(&mut rig, 10, &[(TURN_B, true)]), ["00:17", "00:"]);
+}
+
+#[test]
+fn a_knob_needs_two_contacts_of_its_own() {
+    let mut rig = cheapino();
+    let knob = |a, b| Request::SetEncoders([Encoder { a, b, steps_per_detent: 4 }].into_iter().collect());
+    let Encoder { a, b, .. } = CHEAPINO_KNOB;
+    rig.refused(knob(a, Contact::Supply(9)), Error::OutOfRange);
+    rig.refused(knob(a, Contact::Link { driven: 9, sensed: 0 }), Error::OutOfRange);
+    rig.refused(knob(a, a), Error::OutOfRange);
+    rig.refused(Request::SetEncoders([CHEAPINO_KNOB; 2].into_iter().collect()), Error::OutOfRange);
+    let kept = Response::Encoders([CHEAPINO_KNOB].into_iter().collect());
+    assert_eq!(rig.kb.request(Request::GetEncoders), kept);
+    rig.ok(knob(b, a));
+    // On pins of their own, those have to be free.
+    rig.refused(knob(Contact::Ground(9), Contact::Ground(9)), Error::DuplicatePin(9));
+    rig.refused(knob(Contact::Ground(9), Contact::Ground(4)), Error::DuplicatePin(4));
+    rig.ok(knob(Contact::Ground(9), Contact::Ground(10)));
+}
+
+#[test]
+fn encoders_set_with_the_hardware_go_into_the_list() {
+    let mut rig = Rig::new(Wiring { encoders: vec![(10, 11)], ..Wiring::direct(&[7]) });
+    let mut hw = direct(&[7]);
+    hw.encoders = [EncoderConfig { a: 10, b: 11, steps_per_detent: 4 }].into_iter().collect();
+    rig.ok(Request::SetHardware(hw));
+    assert_eq!(rig.kb.request(Request::GetHardware), Response::Hardware(direct(&[7])));
+    let knob = Encoder { a: Contact::Ground(10), b: Contact::Ground(11), steps_per_detent: 4 };
+    let listed = Response::Encoders([knob].into_iter().collect());
+    assert_eq!(rig.kb.request(Request::GetEncoders), listed);
+    // Older configurators send the rest of the wiring after it.
+    let more = [MatrixConfig::Direct { pins: pins(&[8]), active_high: false }].into_iter().collect();
+    rig.ok(Request::SetMoreWiring(more));
+    assert_eq!(rig.kb.request(Request::GetEncoders), listed);
 }
 
 /// Two halves of three direct-wired keys each, joined by a cable and both

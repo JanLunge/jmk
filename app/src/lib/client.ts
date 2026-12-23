@@ -11,6 +11,7 @@ import type {
   DisplayLook,
   DisplayPicture,
   DisplayStatus,
+  Encoder,
   FoundSensor,
   Wireless,
   WirelessStatus,
@@ -86,6 +87,8 @@ export const indicatorLimit = (protocol: number) => (protocol < INDICATOR_LEVELS
 export const FIND_SENSORS_PROTOCOL = 26
 /** Firmware with tap dances: keys that do different things on one, two, three or four taps, and held. */
 export const TAP_DANCE_PROTOCOL = 34
+/** Firmware that keeps its knobs in a list of their own, apart from the hardware. */
+export const ENCODERS_PROTOCOL = 35
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
 export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
@@ -245,6 +248,12 @@ export class KeyboardClient {
     if (this.protocol < SCAN_PROTOCOL) return hardware
     const scan: ScanConfig = await this.expect('GetScan', 'Scan')
     if (!isUsualScan(scan)) hardware.scan = scan
+    if (this.protocol < ENCODERS_PROTOCOL) return hardware
+    // `SetHardware` still takes knobs on pins of their own, and the keyboard moves them into its list.
+    const encoders: Encoder[] = await this.expect('GetEncoders', 'Encoders')
+    hardware.encoders = encoders.flatMap(({ a, b, steps_per_detent }) =>
+      'Ground' in a && 'Ground' in b ? [{ a: a.Ground, b: b.Ground, steps_per_detent }] : [],
+    )
     return hardware
   }
 

@@ -7,6 +7,8 @@ use jmk_proto::{
     DisplayConfig,
     DisplayPicture,
     Doubles,
+    Encoder,
+    Encoders,
     Error,
     HardwareConfig,
     Indicators,
@@ -34,12 +36,22 @@ use crate::pins::{
     Pins,
     Pull,
 };
+use crate::scan::{
+    encoder_contacts,
+    EncoderContact,
+};
 
 impl<P: Pins, F: NorFlash> Device<'_, P, F> {
-    pub(super) fn set_hardware(&mut self, hardware: HardwareConfig, out: &mut impl Output) -> Result<Response, Error> {
+    pub(super) fn set_hardware(
+        &mut self,
+        mut hardware: HardwareConfig,
+        out: &mut impl Output,
+    ) -> Result<Response, Error> {
+        let encoders = hardware.take_encoders();
         validate(
             &hardware,
             &self.config.more_wiring,
+            &encoders,
             &self.config.lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
             self.config.parts(),
@@ -48,6 +60,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.stop_probe();
         self.release_matrix_pins();
         self.config.hardware = hardware;
+        self.config.encoders = encoders;
         // They were counted in the old wiring's positions.
         self.config.doubles.clear();
         self.restart_scanning(out);
@@ -58,9 +71,13 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         if more.contains(&MatrixConfig::None) {
             return Err(Error::OutOfRange);
         }
+        let mut encoders = self.config.encoders.clone();
+        // One in a matrix that is gone goes with it.
+        encoders.retain(|encoder| encoder_contacts(&self.config.hardware, &more, encoder).is_some());
         validate(
             &self.config.hardware,
             &more,
+            &encoders,
             &self.config.lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
             self.config.parts(),
@@ -69,6 +86,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.stop_probe();
         self.release_matrix_pins();
         self.config.more_wiring = more;
+        self.config.encoders = encoders;
         self.config.doubles.clear();
         self.restart_scanning(out);
         Ok(Response::Ok)
@@ -86,6 +104,23 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         Ok(Response::Ok)
     }
 
+    pub(super) fn set_encoders(&mut self, encoders: Encoders, out: &mut impl Output) -> Result<Response, Error> {
+        validate(
+            &self.config.hardware,
+            &self.config.more_wiring,
+            &encoders,
+            &self.config.lighting,
+            board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
+            self.config.parts(),
+            &self.pins,
+        )?;
+        self.stop_probe();
+        self.release_matrix_pins();
+        self.config.encoders = encoders;
+        self.restart_scanning(out);
+        Ok(Response::Ok)
+    }
+
     pub(super) fn set_power(&mut self, power: PowerConfig) -> Result<Response, Error> {
         if power.sleep_after_min > PowerConfig::MAX_SLEEP_AFTER_MIN {
             return Err(Error::OutOfRange);
@@ -97,6 +132,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         validate(
             &self.config.hardware,
             &self.config.more_wiring,
+            &self.config.encoders,
             &self.config.lighting,
             board,
             self.config.parts(),
@@ -137,6 +173,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         validate(
             &config.hardware,
             &config.more_wiring,
+            &config.encoders,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
             Parts { pointers: &config.pointers, display: display.as_ref() },
@@ -220,6 +257,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         validate(
             &config.hardware,
             &config.more_wiring,
+            &config.encoders,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
             Parts { pointers, display: config.display.as_ref() },
@@ -256,13 +294,10 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
     /// Pins that are not used in the configuration, one bit per pin.
     pub(super) fn free_pins(&self) -> u64 {
         let config = &self.config;
-        let used = config
-            .hardware
-            .used_pins(&config.more_wiring)
-            .chain(config.hardware.reserved_pins.iter().copied())
-            .chain(config.lighting.pin)
-            .chain(board_pins(&config.indicators, &config.power, config.light_power))
-            .chain(part_pins(config.parts()));
+        let used =
+            pins_in_use(&config.hardware, &config.more_wiring, &config.encoders, &config.lighting, config.parts())
+                .chain(config.hardware.reserved_pins.iter().copied())
+                .chain(board_pins(&config.indicators, &config.power, config.light_power));
         used.fold(self.pins.usable(), |free, pin| free & !1u64.checked_shl(pin as u32).unwrap_or(0))
     }
 
@@ -281,7 +316,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         // The link pins belong to the port's serial driver, not to us.
         let hardware = &self.config.hardware;
         let switches = hardware.wiring(&self.config.more_wiring).flat_map(MatrixConfig::pins);
-        for pin in switches.chain(hardware.encoders.iter().flat_map(|e| [e.a, e.b])) {
+        for pin in switches.chain(encoder_pins(&self.config.encoders)) {
             self.pins.input(pin, Pull::None);
         }
     }
@@ -298,6 +333,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             &self.config.hardware,
             &self.config.more_wiring,
             &self.config.doubles,
+            &self.config.encoders,
             &self.config.scan,
             &mut self.pins,
         );
@@ -310,14 +346,24 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
 pub(super) fn validate(
     hardware: &HardwareConfig,
     more: &[MatrixConfig],
+    encoders: &[Encoder],
     lighting: &LightingConfig,
     board: impl Iterator<Item = Pin> + Clone,
     parts: Parts<'_>,
     pins: &impl Pins,
 ) -> Result<(), Error> {
-    let sensor = part_pins(parts);
-    if hardware.split.offset() + hardware.local_positions(more) > MAX_KEYS {
+    if hardware.split.offset() + hardware.local_positions(more, encoders) > MAX_KEYS {
         return Err(Error::TooManyKeys);
+    }
+    let mut used = [false; MAX_KEYS];
+    for encoder in encoders {
+        for contact in encoder_contacts(hardware, more, encoder).ok_or(Error::OutOfRange)? {
+            // A pin used twice is found with the others below.
+            let EncoderContact::Position(pos) = contact else { continue };
+            if core::mem::replace(&mut used[pos], true) {
+                return Err(Error::OutOfRange);
+            }
+        }
     }
     if hardware.split.link().is_some_and(|link| !pins.supports_link(&link)) {
         return Err(Error::Unsupported);
@@ -330,14 +376,28 @@ pub(super) fn validate(
         if !is_usable(pins, pin) {
             return Err(Error::UnusablePin(pin));
         }
-        if seen & (1 << pin) != 0
-            || hardware.used_pins(more).chain(lighting.pin).chain(sensor.clone()).any(|used| used == pin)
-        {
+        if seen & (1 << pin) != 0 || pins_in_use(hardware, more, encoders, lighting, parts).any(|used| used == pin) {
             return Err(Error::DuplicatePin(pin));
         }
         seen |= 1 << pin;
     }
-    check_pins(hardware.used_pins(more).chain(lighting.pin).chain(sensor), &hardware.reserved_pins, pins)
+    check_pins(pins_in_use(hardware, more, encoders, lighting, parts), &hardware.reserved_pins, pins)
+}
+
+/// The pins of the wiring, the encoders, the lights and the parts.
+///
+/// It takes this many arguments on purpose: when a new kind of pin is added
+/// here, the compiler points to every caller that has to pass it. If each
+/// caller put its own list together, one could forget a kind, and those pins
+/// would count as free.
+fn pins_in_use<'a>(
+    hardware: &'a HardwareConfig,
+    more: &'a [MatrixConfig],
+    encoders: &'a [Encoder],
+    lighting: &LightingConfig,
+    parts: Parts<'a>,
+) -> impl Iterator<Item = Pin> + 'a {
+    hardware.used_pins(more).chain(encoder_pins(encoders)).chain(lighting.pin).chain(part_pins(parts))
 }
 
 /// The parts on pins of their own besides the wiring: pointing devices and
@@ -352,6 +412,11 @@ impl crate::config::Config {
     pub(crate) fn parts(&self) -> Parts<'_> {
         Parts { pointers: &self.pointers, display: self.display.as_ref() }
     }
+}
+
+/// The pins that only encoders use.
+fn encoder_pins(encoders: &[Encoder]) -> impl Iterator<Item = Pin> + '_ {
+    encoders.iter().flat_map(Encoder::own_pins)
 }
 
 /// The pins of the pointing devices and the display, each once: I2C devices

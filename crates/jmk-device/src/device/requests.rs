@@ -55,6 +55,8 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Request::SetMoreWiring(more) => self.set_more_wiring(more, out),
             Request::GetDoubles => Ok(Response::Doubles(self.config.doubles.clone())),
             Request::SetDoubles(doubles) => self.set_doubles(doubles, out),
+            Request::GetEncoders => Ok(Response::Encoders(self.config.encoders.clone())),
+            Request::SetEncoders(encoders) => self.set_encoders(encoders, out),
             Request::GetScan => Ok(Response::Scan(self.config.scan.clone())),
             Request::GetPower => Ok(Response::Power(self.config.power.clone())),
             Request::SetPower(power) => self.set_power(power),

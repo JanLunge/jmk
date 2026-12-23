@@ -17,6 +17,7 @@ use jmk_proto::{
     DisplayLook,
     DisplayPicture,
     Doubles,
+    Encoders,
     HardwareConfig,
     Indicators,
     KeyGeometry,
@@ -77,6 +78,7 @@ pub struct Config {
     pub more_wiring: MoreWiring,
     /// Positions that read a switch a second time and are not reported.
     pub doubles: Doubles,
+    pub encoders: Encoders,
     pub indicators: Indicators,
     /// How bright each indicator is, by its place in `indicators.list`; the
     /// rest are at full.
@@ -230,6 +232,7 @@ impl Config {
             letter_rows: Self::NO_ROWS,
             more_wiring: Vec::new(),
             doubles: Vec::new(),
+            encoders: Vec::new(),
             indicators: Indicators { pin: None, active_low: false, list: Vec::new() },
             indicator_levels: Vec::new(),
             layers_with: [0; MAX_LAYERS],
@@ -266,6 +269,7 @@ impl Config {
             letter_rows,
             more_wiring,
             doubles,
+            encoders,
             indicators,
             indicator_levels,
             layers_with,
@@ -300,6 +304,7 @@ impl Config {
         *letter_rows = Self::NO_ROWS;
         more_wiring.clear();
         doubles.clear();
+        encoders.clear();
         *indicators = Self::new().indicators;
         indicator_levels.clear();
         *layers_with = [0; MAX_LAYERS];

@@ -128,9 +128,17 @@ export type MatrixConfig =
   | { Direct: { pins: Pin[]; active_high: boolean } }
   | { Matrix: { rows: Pin[]; cols: Pin[]; diodes: DiodeDirection } }
 
+/** A knob on two pins of its own, as `HardwareConfig` carries it. */
 export interface EncoderConfig {
   a: Pin
   b: Pin
+  steps_per_detent: number
+}
+
+/** A knob as the keyboard keeps it (protocol 35): what each of its two contacts connects. */
+export interface Encoder {
+  a: Contact
+  b: Contact
   steps_per_detent: number
 }
 
@@ -559,6 +567,8 @@ export type Request =
   /** The tap dance with this index (protocol 34). */
   | { GetTapDance: number }
   | { SetTapDance: { index: number; dance: TapDance } }
+  /** Every knob, also those in the matrix (protocol 35). */
+  | 'GetEncoders'
 
 export type DeviceError =
   | 'Malformed'
@@ -607,6 +617,7 @@ export type Response =
   | { DisplayLook: DisplayLook }
   | { DisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
   | { TapDance: TapDance }
+  | { Encoders: Encoder[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

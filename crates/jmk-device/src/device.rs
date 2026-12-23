@@ -217,6 +217,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         if validate(
             &config.hardware,
             &config.more_wiring,
+            &config.encoders,
             &config.lighting,
             board_pins(&config.indicators, &config.power, config.light_power),
             config.parts(),
@@ -227,7 +228,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             config.reset();
         }
         let mut scanner = Scanner::new();
-        scanner.configure(&config.hardware, &config.more_wiring, &config.doubles, &config.scan, &mut pins);
+        scanner.configure(
+            &config.hardware,
+            &config.more_wiring,
+            &config.doubles,
+            &config.encoders,
+            &config.scan,
+            &mut pins,
+        );
         let stored_digest = config.shared_digest();
         // A half first listens for the other one; see `Split::leading`.
         let leading = config.hardware.split == SplitConfig::None;
@@ -299,7 +307,12 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// How to set the pins so that a key wakes the chip from sleep, if the
     /// wiring allows it; see [`WakePlan`](crate::WakePlan).
     pub fn wake_plan(&self) -> Option<crate::WakePlan> {
-        crate::scan::wake_plan(&self.config.hardware, &self.config.more_wiring, &self.config.scan)
+        crate::scan::wake_plan(
+            &self.config.hardware,
+            &self.config.more_wiring,
+            &self.config.encoders,
+            &self.config.scan,
+        )
     }
 
     /// Switch off what draws current and keeps doing so while the chip is
@@ -577,7 +590,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     }
                 }
                 if is_half {
-                    let local = hardware.local_positions(&config.more_wiring);
+                    let local = hardware.local_positions(&config.more_wiring, &config.encoders);
                     // The first half's positions come first in the keymap.
                     let first = offset == 0;
                     let theirs = if first { local } else { 0 };
@@ -879,7 +892,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// let go of may be wired to a key now, and letting go undid its setup.
     pub fn claim_pins(&mut self) {
         self.pins.reclaim();
-        crate::scan::idle_pins(&self.config.hardware, &self.config.more_wiring, &mut self.pins);
+        crate::scan::idle_pins(&self.config.hardware, &self.config.more_wiring, &self.config.encoders, &mut self.pins);
     }
 
     /// Pending reboot request, if any: `Some(true)` for the bootloader.
