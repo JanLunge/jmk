@@ -48,6 +48,9 @@ const ADDRESSES: [core::ops::RangeInclusive<u8>; 8] = [
 /// to a cycle (measured 11 ms).
 const STRETCH_LIMIT_US: u16 = 20_000;
 const STRETCH_STEP_US: u16 = 10;
+/// How many times the clock pin of a device that answered is looked for. Not
+/// finding it means that the device missed a question.
+const CLOCK_TRIES: usize = 5;
 
 /// The devices that answer on the `free` pins (one bit per pin), with data
 /// on one of `sda` and the clock on one of `scl`. Leaves every free pin let
@@ -63,9 +66,12 @@ pub(crate) fn find(pins: &mut impl Pins, free: u64, (sda, scl): (u64, u64)) -> V
     let mut bus = Buses { pins: &mut *pins, sda: idle & sda, scl: idle & scl & !sda };
     let mut found = Vec::new();
     'addresses: for address in ADDRESSES.into_iter().flatten() {
-        for data in each(bus.ask(address, bus.sda, bus.scl)) {
-            let Some(clock) = bus.clock_of(address, data) else { continue };
-            if found.push(FoundSensor { address, sda: data, scl: clock }).is_err() {
+        let responses = bus.ask(address, bus.sda, bus.scl);
+        for data_pin in each(responses) {
+            // Stops at the first try that finds it.
+            let clock_pin = (0..CLOCK_TRIES).find_map(|_| bus.clock_of(address, data_pin));
+            let Some(clock_pin) = clock_pin else { continue };
+            if found.push(FoundSensor { address, sda: data_pin, scl: clock_pin }).is_err() {
                 break 'addresses;
             }
         }
@@ -290,6 +296,10 @@ mod tests {
         /// Clocks left that it holds data low for, after being cut off in
         /// the middle of a byte.
         stuck: u8,
+        /// How often it was asked by its address.
+        asked: usize,
+        /// The one of those it does not answer, counted from 1.
+        misses: Option<usize>,
         last: (bool, bool),
     }
 
@@ -306,6 +316,8 @@ mod tests {
                 bits: None,
                 byte: 0,
                 stuck: 0,
+                asked: 0,
+                misses: None,
                 last: (true, true),
             }
         }
@@ -360,7 +372,9 @@ mod tests {
                     if chip.stuck > 0 {
                         chip.holds_data = true;
                     } else if chip.bits == Some(8) && !chip.holds_data {
-                        chip.holds_data = chip.byte >> 1 == chip.address;
+                        let is_asked = chip.byte >> 1 == chip.address;
+                        chip.asked += is_asked as usize;
+                        chip.holds_data = is_asked && chip.misses != Some(chip.asked);
                         if !chip.holds_data {
                             chip.bits = None;
                         }
@@ -419,6 +433,30 @@ mod tests {
         let mut bench = Bench::new([pinnacle]);
         assert_eq!(find(&mut bench, ALL, RULE), [found(0x2A, 4, 9)]);
         assert!(!bench.chips[0].holds_clock);
+    }
+
+    /// The first question finds the data pin, the ones after it the clock
+    /// pin. Seen on a TPS65: any of the later ones can go unanswered.
+    #[test]
+    fn a_device_that_misses_a_question_about_its_clock_is_found() {
+        for missed in 2..=5 {
+            let mut trackpad = Chip::new(0x74, 4, 7);
+            trackpad.misses = Some(missed);
+            let mut bench = Bench::new([trackpad]);
+            assert_eq!(find(&mut bench, ALL, RULE), [found(0x74, 4, 7)], "missed question {missed}");
+        }
+    }
+
+    #[test]
+    fn two_trackpads_at_one_address_are_found_when_one_misses_a_question() {
+        for misses in [[Some(2), None], [None, Some(2)]] {
+            let mut trackpads = [Chip::new(0x74, 4, 7), Chip::new(0x74, 10, 1)];
+            for (trackpad, missed) in trackpads.iter_mut().zip(misses) {
+                trackpad.misses = missed;
+            }
+            let mut bench = Bench::new(trackpads);
+            assert_eq!(find(&mut bench, ALL, RULE), [found(0x74, 4, 7), found(0x74, 10, 1)], "missed {misses:?}");
+        }
     }
 
     #[test]
