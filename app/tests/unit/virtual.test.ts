@@ -14,6 +14,7 @@ import { layerHex, onWith } from '../../src/lib/layers'
 import { gridLayout } from '../../src/lib/layout'
 import { parseDefinition } from '../../src/lib/definition'
 import { addKey, alignHalves, applyDefinition, canTuneCombos, knobPositions, setCombos, needsRestart, save, setIndicators, setLayerWith, setLighting, openSession, setAction, setHardware, setLayerCount, starterLayout, setLayout, type Session } from '../../src/lib/session'
+import { CHEAPINO } from './cheapino'
 import { starterAction } from './keys'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
@@ -286,7 +287,7 @@ describe('a keyboard that comes back', () => {
 describe('virtual knob pad', () => {
   it('lets the app find the knob pins while probing', async () => {
     const { session, transport } = await open('knobpad')
-    const finder = new KnobFinder(new Set())
+    const finder = new KnobFinder()
     let found: ReturnType<KnobFinder['update']>
     const seen: Contact[][] = []
     session.client.onProbe = (contacts) => {
@@ -341,7 +342,7 @@ describe('virtual knob pad', () => {
     }
     expect(collector.keys).toHaveLength(4)
 
-    const finder = new KnobFinder(new Set())
+    const finder = new KnobFinder()
     let found: ReturnType<KnobFinder['update']>
     listen = (contacts) => (found ??= finder.update(contacts))
     turn(3)
@@ -354,31 +355,6 @@ describe('virtual knob pad', () => {
     expect(collector.confused).toBe(false)
   })
 })
-
-/**
- * A small Cheapino v2, with that board's pins: a duplex matrix, and a knob
- * whose contacts are crossings of the same columns with a row of its own.
- */
-const CHEAPINO = (() => {
-  const [rows, cols, knobRow] = [[3, 1], [6, 5, 4], 0]
-  // Two keys per crossing, their diodes pointing opposite ways.
-  const keys: Wire[] = rows.flatMap((row) =>
-    cols.flatMap((col) => [{ Diode: { anode: row, cathode: col } }, { Diode: { anode: col, cathode: row } }]),
-  )
-  const knob: Wire[] = cols.map((col) => ({ Diode: { anode: knobRow, cathode: col } }))
-  const press = keys.length
-  return {
-    switches: [...keys, ...knob],
-    pins: [...rows, ...cols, knobRow],
-    /** The switches pressed as keys, pressing the knob included. */
-    keys: [...keys.keys(), press],
-    /** The switches that turning the knob closes. */
-    a: press + 1,
-    b: press + 2,
-    /** What those two connect. */
-    turns: [{ Link: { driven: 5, sensed: knobRow } }, { Link: { driven: 4, sensed: knobRow } }] satisfies Contact[],
-  }
-})()
 
 describe('virtual Cheapino', () => {
   it('finds the knob in the matrix and adds no keys for it', async () => {
@@ -414,7 +390,7 @@ describe('virtual Cheapino', () => {
     expect(pressed).toHaveLength(13)
 
     // Both of these are checked, whether or not the first holds.
-    const finder = new KnobFinder(new Set())
+    const finder = new KnobFinder()
     let found: ReturnType<KnobFinder['update']>
     listen = (contacts) => (found ??= finder.update(contacts))
     turn(3)
@@ -432,7 +408,7 @@ describe('lights', () => {
     const { session, transport } = await open('knobpad')
     const hardware = {
       matrix: { Direct: { pins: [2, 3, 4, 5], active_high: false } },
-      reserved_pins: [], debounce_ms: 5, encoders: [{ a: 10, b: 11, steps_per_detent: 4 }], split: 'None' as const,
+      reserved_pins: [], debounce_ms: 5, encoders: [{ a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }], split: 'None' as const,
     }
     await during(setHardware(session, hardware))
     await during(setLayout(session, starterLayout(hardware)))

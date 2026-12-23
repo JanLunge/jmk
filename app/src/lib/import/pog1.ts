@@ -5,8 +5,8 @@
 // firmware does, and on a split the right half's after the left's.
 // `coordMap` says which of those numbers each place in the keymap is.
 
-import { DEFINITION_SCHEMA, localPositions, type Definition, type Half } from '../definition'
-import type { Combo, EncoderConfig, HardwareConfig, LightZone, LinkConfig, MatrixConfig, Pin } from '../protocol'
+import { DEFINITION_SCHEMA, encoderOnPins, localPositions, type Definition, type Half } from '../definition'
+import type { Combo, Encoder, HardwareConfig, LightZone, LinkConfig, MatrixConfig, Pin } from '../protocol'
 import { NO_SCAN } from '../protocol'
 import { buildLayout, fitLayers, gridKey, keymapOf, offsets, type Imported, type PlacedKey } from './build'
 import { chain, kmkEffect, ringAround } from './lights'
@@ -91,10 +91,10 @@ export function fromPog1(config: Pog1Config): { definition: Definition } & Impor
     matrix = { Direct: { pins: direct, active_high: false } }
     perHalf = direct.length
   }
-  const encoders: EncoderConfig[] = (config.encoders ?? [])
+  const encoders: Encoder[] = (config.encoders ?? [])
     .map((encoder) => ({ a: pinOf(encoder.pad_a, prefix), b: pinOf(encoder.pad_b, prefix) }))
     .filter((encoder): encoder is { a: Pin; b: Pin } => encoder.a !== undefined && encoder.b !== undefined)
-    .map((encoder) => ({ ...encoder, steps_per_detent: 4 }))
+    .map((encoder) => encoderOnPins({ ...encoder, steps_per_detent: 4 }))
 
   const hardware = (link: LinkConfig | null, offset: number, ownMatrix = matrix, knobs = encoders): HardwareConfig => ({
     matrix: ownMatrix,

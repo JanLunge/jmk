@@ -5,6 +5,7 @@
 import { markRaw, reactive, type Raw } from 'vue'
 import type { AddPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
+import { encoderPins } from './collector'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
 import { DEFAULT_LOOK, DISPLAY_LOOK_PROTOCOL, NO_PICTURE, displayPins, drivesDisplay, foundDisplay, newDisplay } from './display'
 import { COMBO_OPTIONS_PROTOCOL, KeyboardClient, LIGHT_POWER_PROTOCOL, POINTING_PROTOCOL, RADIO_PROTOCOL, TAP_DANCE_PROTOCOL, WIRELESS_PROTOCOL } from './client'
@@ -303,7 +304,7 @@ export function pinsInUse(
   const { hardware, lighting, indicators, power, pointers, lightPower, display } = session
   const used = new Set<Pin>(hardware.reserved_pins)
   wiringParts(hardware).flatMap(partPins).forEach((pin) => used.add(pin))
-  hardware.encoders.forEach((encoder) => [encoder.a, encoder.b].forEach((pin) => used.add(pin)))
+  hardware.encoders.flatMap(encoderPins).forEach((pin) => used.add(pin))
   const link = linkPins(hardware)
   if (link) [link.tx, link.rx].forEach((pin) => used.add(pin))
   if (lighting.pin !== null) used.add(lighting.pin)

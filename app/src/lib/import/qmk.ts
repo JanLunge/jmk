@@ -5,8 +5,8 @@
 // right half's rows follow the left's. This firmware counts row by row too,
 // each half on its own, so a key's place follows from its row and column.
 
-import { DEFINITION_SCHEMA, localPositions, switchCount, type Definition, type Half } from '../definition'
-import type { Action, Combo, EncoderConfig, HardwareConfig, LinkConfig, MatrixConfig, Mcu, Pin } from '../protocol'
+import { DEFINITION_SCHEMA, encoderOnPins, localPositions, switchCount, type Definition, type Half } from '../definition'
+import type { Action, Combo, Encoder, HardwareConfig, LinkConfig, MatrixConfig, Mcu, Pin } from '../protocol'
 import { NO_SCAN } from '../protocol'
 import { buildLayout, fitLayers, keymapOf, offsets, type Imported, type PlacedKey } from './build'
 import { atQmkPoint, chain, qmkEffect, ringAround, underKey } from './lights'
@@ -397,8 +397,8 @@ function wiringOf(pins: QmkKeyboard['matrix_pins'], diodes: QmkKeyboard['diode_d
   return { matrix, rows: rows.length, at: (r: number, c: number) => (r < rows.length && c < cols.length ? r * cols.length + c : undefined) }
 }
 
-const encodersOf = (list: QmkEncoder[] | undefined): EncoderConfig[] =>
-  (list ?? []).map((encoder) => ({ a: pinOf(encoder.pin_a)!, b: pinOf(encoder.pin_b)!, steps_per_detent: encoder.resolution ?? 4 }))
+const encodersOf = (list: QmkEncoder[] | undefined): Encoder[] =>
+  (list ?? []).map((encoder) => encoderOnPins({ a: pinOf(encoder.pin_a)!, b: pinOf(encoder.pin_b)!, steps_per_detent: encoder.resolution ?? 4 }))
 
 export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): { definition: Definition } & Imported {
   const mcu = mcuOf(keyboard)
@@ -406,7 +406,7 @@ export function fromQmk(keyboard: QmkKeyboard, keymap: QmkKeymap | undefined): {
   const left = wiringOf(keyboard.matrix_pins, keyboard.diode_direction)
   const split = !!keyboard.split?.enabled
   const right = split ? wiringOf(keyboard.split?.matrix_pins?.right ?? keyboard.matrix_pins, keyboard.diode_direction) : undefined
-  const hardware = (matrix: MatrixConfig, encoders: EncoderConfig[], link: LinkConfig | null): HardwareConfig => ({
+  const hardware = (matrix: MatrixConfig, encoders: Encoder[], link: LinkConfig | null): HardwareConfig => ({
     matrix,
     reserved_pins: [],
     debounce_ms: Math.min(30, Math.max(1, keyboard.debounce ?? 5)),

@@ -2,7 +2,7 @@
 // user presses them one after another.
 
 import { contactKey, sameKey, signatureOf, type KeySignature } from './infer'
-import type { Contact, Pin } from './protocol'
+import type { Contact, Encoder, Pin } from './protocol'
 
 /** Contacts present this long after probing starts are not keys. */
 const SETTLE_MS = 500
@@ -56,12 +56,10 @@ export class KeyCollector {
    * Say which connections are knobs'. Keys found to make them are dropped,
    * and they do not count from here on. Only the connections are the knob's,
    * not their pins: a knob that is part of a matrix shares its row and
-   * columns with keys. A contact to ground is tied to supply while open, on
-   * a knob with pull-up resistors, so that is the knob's too.
+   * columns with keys.
    */
   setKnobContacts(contacts: Contact[]) {
-    this.knobContacts = new Set(contacts.map(contactKey))
-    for (const contact of contacts) if ('Ground' in contact) this.knobContacts.add(contactKey({ Supply: contact.Ground }))
+    this.knobContacts = withPullUps(contacts)
     for (let index = this.keys.length - 1; index >= 0; index--) {
       if (contactsOf(this.keys[index]).some((contact) => this.isKnob(contact))) this.remove(index)
     }
@@ -193,6 +191,18 @@ export function pinsOf(contact: Contact): Pin[] {
   return [contact.Link.driven, contact.Link.sensed]
 }
 
+export const encoderContacts = ({ a, b }: Encoder): Contact[] => [a, b]
+export const encoderPins = (encoder: Encoder): Pin[] => encoderContacts(encoder).flatMap(pinsOf)
+
+/**
+ * These contacts by their keys. With each one to ground goes the same pin to
+ * supply: that is how it reads while open, on a knob with pull-up resistors.
+ */
+function withPullUps(contacts: Contact[]): Set<string> {
+  const open = contacts.flatMap((contact): Contact[] => ('Ground' in contact ? [{ Supply: contact.Ground }] : []))
+  return new Set([...contacts, ...open].map(contactKey))
+}
+
 /**
  * Finds the two contacts of a rotary knob, whatever they connect: while it is
  * turned, both close again and again, at times together. Keys pressed one
@@ -204,14 +214,19 @@ export class KnobFinder {
   private readonly grounded = new Set<Pin>()
   private previous = new Set<string>()
 
-  constructor(private readonly exclude: Set<Pin>) {}
+  private readonly exclude: Set<string>
+
+  /** `exclude`: contacts that cannot be this knob's. */
+  constructor(exclude: Contact[] = []) {
+    this.exclude = withPullUps(exclude)
+  }
 
   /** Returns the two contacts once both were seen often enough. */
   update(contacts: Contact[]): [Contact, Contact] | undefined {
     for (const contact of contacts) if ('Ground' in contact) this.grounded.add(contact.Ground)
     const present = new Set(contacts.map(contactKey))
     const closed = contacts.filter((contact) => {
-      if (pinsOf(contact).some((pin) => this.exclude.has(pin))) return false
+      if (this.exclude.has(contactKey(contact))) return false
       // Pull-up resistors tie a contact to supply while it is open: that is not it closing.
       if ('Supply' in contact) return !this.grounded.has(contact.Supply)
       // Both ways round at once is one switch without a diode, not two contacts.
