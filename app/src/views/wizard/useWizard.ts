@@ -656,24 +656,19 @@ export function createWizard(props: { session: Session }) {
       const pins = setup.finder.update(contacts)
       if (pins) {
         setup.encoders.push({ a: pins[0], b: pins[1], steps_per_detent: 4 })
-        // Turning a knob can look like key presses on its pins; drop those.
-        const keys = setup.collector.keys
-        for (let i = keys.length - 1; i >= 0; i--) {
-          const key = keys[i]
-          if (key.kind !== 'link' && pins.includes(key.pin)) setup.collector.remove(i)
-        }
+        setup.collector.setKnobContacts(knobContactsOf(setup))
+        if (keyTotal.value === 0) firstId.value = undefined
         halves.value.forEach((each) => (setupOf(each).finder = undefined))
+        bump.value++
       }
       return
     }
     if (findingKnob.value) return
     if (step.value === 'rows') return onRowPress(half, contacts)
-    const encoderPins = new Set(setup.encoders.flatMap((e) => [e.a, e.b]))
-    const relevant = contacts.filter((c) => !('Ground' in c && encoderPins.has(c.Ground)))
     const before = setup.collector.last
     const count = setup.collector.keys.length
     const presses = setup.collector.presses
-    setup.collector.update(relevant)
+    setup.collector.update(contacts)
     if (setup.collector.presses > presses) acknowledge(setup.collector.keys.length > count ? 'new' : 'known')
     if (setup.collector.keys.length > count || setup.collector.last !== before) {
       firstId.value ??= half.id
@@ -778,9 +773,8 @@ export function createWizard(props: { session: Session }) {
   }
   function onRowPress(half: Session, contacts: Contact[]) {
     const collector = setupOf(half).collector
-    const encoderPins = new Set(setupOf(half).encoders.flatMap((e) => [e.a, e.b]))
     const [count, presses] = [collector.keys.length, collector.presses]
-    collector.update(contacts.filter((c) => !('Ground' in c && encoderPins.has(c.Ground))))
+    collector.update(contacts)
     if (collector.keys.length > count) {
       // A key that was missed before. It goes to the end, and is dragged from there to where it belongs.
       mine.history.push(half.id)
@@ -842,12 +836,21 @@ export function createWizard(props: { session: Session }) {
     }
   }
 
+  const knobPinsOf = (setup: HalfSetup) => setup.encoders.flatMap((encoder) => [encoder.a, encoder.b])
+  const knobContactsOf = (setup: HalfSetup) => knobPinsOf(setup).map((pin): Contact => ({ Ground: pin }))
   function findKnob() {
     for (const half of halves.value) {
       const setup = setupOf(half)
-      const used = new Set(setup.collector.keys.flatMap((key) => (key.kind === 'link' ? [key.driven, key.sensed] : [key.pin])))
-      setup.finder = new KnobFinder(used)
+      // A key on a pin of its own may be this knob, turned too early; one between two pins is not.
+      const matrixPins = setup.collector.keys.flatMap((key) => (key.kind === 'link' ? [key.driven, key.sensed] : []))
+      setup.finder = new KnobFinder(new Set([...matrixPins, ...knobPinsOf(setup)]))
     }
+  }
+  function removeKnob(half: Session, index: number) {
+    const setup = setupOf(half)
+    setup.encoders.splice(index, 1)
+    setup.collector.setKnobContacts(knobContactsOf(setup))
+    bump.value++
   }
   const cancelKnob = () => halves.value.forEach((half) => (setupOf(half).finder = undefined))
 
@@ -1384,14 +1387,14 @@ export function createWizard(props: { session: Session }) {
   const stuckPins = computed(() => {
     const ambiguous = new Set(boardId.value === AUTO ? shapes.flatMap((shape) => shape.internal.map((i) => i.pin)) : [])
     return halves.value.some((half) => {
-      // A knob can rest with a contact closed; once it is found, that is no stuck key.
-      const knobs = new Set(setupOf(half).encoders.flatMap((e) => [e.a, e.b]))
+      // A knob can rest with a contact closed or tied to supply; once it is found, that is no stuck key.
+      const knobs = new Set(knobPinsOf(setupOf(half)))
       return setupOf(half).collector.stuck.some((contact) => {
         // A connection between two pins at rest can be a sensor key that
         // opens when pressed; the result step tells about those.
         if ('Link' in contact) return false
         const pin = 'Ground' in contact ? contact.Ground : contact.Supply
-        return !('Ground' in contact && knobs.has(pin)) && !ambiguous.has(pin)
+        return !knobs.has(pin) && !ambiguous.has(pin)
       })
     })
   })
@@ -1485,6 +1488,7 @@ export function createWizard(props: { session: Session }) {
     setupOf,
     keyTotal,
     findingKnob,
+    removeKnob,
     bump,
     firstId,
     ordered,

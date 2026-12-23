@@ -299,6 +299,74 @@ describe('KnobFinder', () => {
     expect(results.at(-1)).toEqual([10, 11])
     expect(results.slice(0, 4).every((r) => r === undefined)).toBe(true)
   })
+
+  it('does not take two keys pressed in turn for a knob', () => {
+    const finder = new KnobFinder(new Set())
+    const frames = [[4], [], [5], [], [4], [], [5], []]
+    expect(frames.map((pins) => finder.update(pins.map((pin) => ({ Ground: pin }))))).toEqual(frames.map(() => undefined))
+  })
+
+  // With pull-up resistors, as on many encoder modules, an open contact reads as tied to supply.
+  it.each([false, true])('leaves no keys behind on a knob, turned early or on (pull-ups: %s)', (pullUps) => {
+    let now = 0
+    const collector = new KeyCollector(() => now)
+    const signal = (pin: number, closed: boolean): Contact[] => (closed ? [{ Ground: pin }] : pullUps ? [{ Supply: pin }] : [])
+    const read = (a: boolean, b: boolean) => [...signal(10, a), ...signal(11, b)]
+    const click = [read(true, false), read(true, true), read(false, true), read(false, false)]
+    const turn = () => click.forEach((contacts) => {
+      now += 200
+      collector.update(contacts)
+    })
+    collector.update(read(false, false))
+    now = 1000
+    collector.update([...read(false, false), { Ground: 4 }])
+    collector.update(read(false, false))
+    turn() // before the app was told of a knob
+
+    const finder = new KnobFinder(new Set())
+    const found = [...click, ...click].map((contacts) => finder.update(contacts)).find((pins) => pins)
+    expect(found).toEqual([10, 11])
+    collector.setKnobContacts(found!.map((pin) => ({ Ground: pin })))
+    expect(collector.keys).toEqual([{ kind: 'ground', pin: 4 }])
+
+    turn()
+    collector.update(read(true, true)) // both within one pass
+    expect(collector.keys).toEqual([{ kind: 'ground', pin: 4 }])
+    expect([...collector.active]).toEqual([])
+    expect(collector.confused).toBe(false)
+    // The other keys are still found.
+    collector.update([...read(false, false), { Ground: 5 }])
+    expect(collector.keys).toHaveLength(2)
+    // With the knob taken back, how its pins rest is still no key press.
+    collector.setKnobContacts([])
+    collector.update(read(false, false))
+    collector.update([...read(false, false), { Ground: 6 }])
+    expect(collector.keys).toHaveLength(3)
+    expect(collector.confused).toBe(false)
+  })
+
+  it('leaves the row and columns of a knob in the matrix to the other keys', () => {
+    let now = 0
+    const collector = new KeyCollector(() => now)
+    const at = (driven: number, sensed: number): Contact => ({ Link: { driven, sensed } })
+    const press = (contact: Contact) => {
+      now += 1000
+      collector.update([contact])
+      collector.update([])
+    }
+    // As on the Cheapino: the knob's two contacts are crossings of row 2 with columns 4 and 5.
+    const knob = [at(2, 4), at(2, 5)]
+    collector.update([])
+    knob.forEach(press)
+    press(at(2, 6))
+    collector.setKnobContacts(knob)
+    expect(collector.keys).toEqual([link(2, 6)])
+    knob.forEach(press)
+    press(at(3, 4))
+    // The same crossing read the other way round is another key, in a duplex matrix.
+    press(at(4, 2))
+    expect(collector.keys).toEqual([link(2, 6), link(3, 4), link(4, 2)])
+  })
 })
 
 describe('adding one key to existing wiring', () => {

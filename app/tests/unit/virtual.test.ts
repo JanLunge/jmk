@@ -302,6 +302,57 @@ describe('virtual knob pad', () => {
     expect(seen.length).toBeGreaterThan(0)
     expect(found?.slice().sort()).toEqual([10, 11])
   })
+
+  it('adds no keys when a knob with pull-up resistors is turned on after it was found', async () => {
+    // Four keys, the knob's two contacts, and the resistors that tie its pins to supply for good.
+    const [A, B] = [4, 5]
+    const resistors = [6, 7]
+    const switches: Wire[] = [...[2, 3, 4, 5, 10, 11].map((pin) => ({ Ground: pin })), { Supply: 10 }, { Supply: 11 }]
+    const transport = new VirtualTransport('Knob with pull-ups', { switches, encoders: [] }, uid++)
+    const session = await during(openSession(transport))
+    resistors.forEach((index) => transport.setKey(index, true))
+
+    let now = 0
+    const collector = new KeyCollector(() => now)
+    let listen = (contacts: Contact[]) => collector.update(contacts)
+    session.client.onProbe = (contacts) => listen(contacts)
+    await during(session.client.startProbe([...Array(23).keys()]))
+    const wait = (ms: number) => {
+      advanceVirtualTime(ms)
+      now += ms
+    }
+    /** At a hand's pace: each contact is seen on its own. */
+    const turn = (clicks: number) => {
+      const steps: [number, boolean][] = [[A, true], [B, true], [A, false], [B, false]]
+      for (let click = 0; click < clicks; click++) {
+        for (const [index, closed] of steps) {
+          transport.setKey(index, closed)
+          wait(100)
+        }
+      }
+    }
+    wait(600)
+    expect(collector.stuck).toEqual([{ Supply: 10 }, { Supply: 11 }])
+    for (let index = 0; index < 4; index++) {
+      transport.setKey(index, true)
+      wait(100)
+      transport.setKey(index, false)
+      wait(100)
+    }
+    expect(collector.keys).toHaveLength(4)
+
+    const finder = new KnobFinder(new Set())
+    let found: [number, number] | undefined
+    listen = (contacts) => (found ??= finder.update(contacts))
+    turn(3)
+    expect(found).toEqual([10, 11])
+
+    collector.setKnobContacts(found!.map((pin) => ({ Ground: pin })))
+    listen = (contacts) => collector.update(contacts)
+    turn(3)
+    expect(collector.keys).toEqual([2, 3, 4, 5].map((pin) => ({ kind: 'ground', pin })))
+    expect(collector.confused).toBe(false)
+  })
 })
 
 describe('lights', () => {
