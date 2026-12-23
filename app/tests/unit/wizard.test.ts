@@ -4,7 +4,8 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createRenderer, h, type App } from 'vue'
 import { parseDefinition } from '../../src/lib/definition'
 import type { HostEvent } from '../../src/lib/protocol'
-import { applyDefinition, exportDefinition, openSession, type Session } from '../../src/lib/session'
+import { knobKey } from '../../src/lib/layout'
+import { applyDefinition, exportDefinition, knobPositions, openSession, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 import { CHEAPINO } from './cheapino'
@@ -113,6 +114,17 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   turn(transport, CHEAPINO.a, CHEAPINO.b, 3)
   expect(wizard.keyTotal.value).toBe(13)
 
+  // Pressing it, as asked, says which of the keys found it is.
+  expect(wizard.pressingKnob.value).toBe(true)
+  transport.setKey(CHEAPINO.press, true)
+  pass(100)
+  transport.setKey(CHEAPINO.press, false)
+  pass(100)
+  expect(wizard.pressingKnob.value).toBe(false)
+  expect(wizard.keyTotal.value).toBe(13)
+  // Moved among the keys, it is still the knob's.
+  wizard.moveKey(session, 12, 0)
+
   wizard.next()
   expect(wizard.view.value).toBe('rows')
   wizard.next()
@@ -123,6 +135,14 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   const [a, b] = CHEAPINO.turns
   const knob = [{ a, b, steps_per_detent: 4 }]
   expect(session.hardware.encoders).toEqual(knob)
+  // The knob and its press are one in the picture: the press is the crossing of the row with only the knob.
+  const [dial] = knobPositions(session)
+  const press = knobKey(session.layout, [dial], dial)
+  transport.setKey(CHEAPINO.press, true)
+  pass(100)
+  expect([...session.pressed]).toEqual([press])
+  transport.setKey(CHEAPINO.press, false)
+  pass(100)
   expect((await during(session.client.hardware())).encoders).toEqual(knob)
 
   session.typed.splice(0)

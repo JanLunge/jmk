@@ -150,10 +150,7 @@ export class KeyCollector {
     this.confused = !signature
     if (!signature) return
     this.presses++
-    // A key known to have no diode is the same key when seen one way only.
-    const plain = (key: KeySignature) =>
-      key.kind === 'link' && !key.diode && signature.kind === 'link' && key.driven === signature.sensed && key.sensed === signature.driven
-    const known = this.keys.findIndex((key) => sameKey(key, signature) || plain(key))
+    const known = this.find(signature)
     if (known >= 0) {
       this.last = known
     } else {
@@ -161,6 +158,14 @@ export class KeyCollector {
       this.last = this.keys.length - 1
       this.foundAt = this.now()
     }
+  }
+
+  /** Where a key is in the list, or -1. */
+  find(signature: KeySignature): number {
+    // A key known to have no diode is the same key when seen one way only.
+    const plain = (key: KeySignature) =>
+      key.kind === 'link' && !key.diode && signature.kind === 'link' && key.driven === signature.sensed && key.sensed === signature.driven
+    return this.keys.findIndex((key) => sameKey(key, signature) || plain(key))
   }
 
   /** Put the key at `from` where the one at `to` is; the keys between move up by one. */

@@ -12,7 +12,7 @@ import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuesses, knownMore, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob, removeKnob } = useWizard()
+const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, pressingKnob, pressIndex, skipPress, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuesses, knownMore, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob, removeKnob } = useWizard()
 </script>
 
 <template>
@@ -134,12 +134,17 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
         <div v-for="(encoder, index) in setupOf(half).encoders" :key="contactKey(encoder.a)" class="row centre-row">
           <span class="chip">knob {{ index + 1 }}<template v-if="isSplit"> · {{ sideName(half).toLowerCase() }}</template></span>
           <span class="mono">{{ encoderLabel(boardOf(half), encoder) }}</span>
+          <span v-if="pressIndex(setupOf(half), encoder) >= 0" class="muted small" data-test="knob-presses">turns and presses</span>
           <button class="btn small ghost" @click="removeKnob(half, index)">remove</button>
         </div>
       </template>
       <div v-if="findingKnob" class="note">
         <strong>Turn the knob a few clicks back and forth…</strong>
         <button class="btn small ghost" @click="cancelKnob">cancel</button>
+      </div>
+      <div v-else-if="pressingKnob" class="note" data-test="press-knob">
+        <strong>Now press the knob.</strong>
+        <button class="btn small ghost" data-test="skip-press" @click="skipPress">Skip</button>
       </div>
     </div>
 
@@ -403,6 +408,10 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
 .knobs {
   align-self: stretch;
   gap: 8px;
+}
+
+.knobs .note .btn {
+  margin-left: 16px;
 }
 
 @keyframes bounce {
