@@ -10,7 +10,7 @@ import { localPositions, type Definition } from '../../lib/definition'
 import { openKeyboardFiles } from '../../lib/import'
 import { arrivals as allArrivals, installArrival, installOnBoard, updateDue, updateFirmware } from '../../lib/firmware'
 import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
-import { KeyCollector, KnobFinder } from '../../lib/collector'
+import { KeyCollector, KnobFinder, pinsOf } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
 import { inferWiring, type KeySignature } from '../../lib/infer'
 import { moreWiringLimit } from '../../lib/client'
@@ -653,9 +653,11 @@ export function createWizard(props: { session: Session }) {
     noteProbe(half, contacts)
     const setup = setupOf(half)
     if (setup.finder) {
-      const pins = setup.finder.update(contacts)
-      if (pins) {
-        setup.encoders.push({ a: pins[0], b: pins[1], steps_per_detent: 4 })
+      // The keyboard can only be told of knobs that connect pins to ground.
+      const found = setup.finder.update(contacts.filter((contact) => 'Ground' in contact))
+      if (found) {
+        const [a, b] = found.flatMap(pinsOf)
+        setup.encoders.push({ a, b, steps_per_detent: 4 })
         setup.collector.setKnobContacts(knobContactsOf(setup))
         if (keyTotal.value === 0) firstId.value = undefined
         halves.value.forEach((each) => (setupOf(each).finder = undefined))

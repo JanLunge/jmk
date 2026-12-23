@@ -194,24 +194,36 @@ export function pinsOf(contact: Contact): Pin[] {
 }
 
 /**
- * Finds the two signal pins of a rotary knob: while it is turned, both
- * touch ground again and again, at times together. Keys pressed one after
- * the other never do the latter.
+ * Finds the two contacts of a rotary knob, whatever they connect: while it is
+ * turned, both close again and again, at times together. Keys pressed one
+ * after the other never do the latter.
  */
 export class KnobFinder {
-  private readonly hits = new Map<Pin, number>()
-  private readonly together = new Set<Pin>()
-  private previous = new Set<Pin>()
+  private readonly hits = new Map<string, { contact: Contact; count: number }>()
+  private readonly together = new Set<string>()
+  private readonly grounded = new Set<Pin>()
+  private previous = new Set<string>()
 
   constructor(private readonly exclude: Set<Pin>) {}
 
-  /** Returns the two pins once both were seen often enough. */
-  update(contacts: Contact[]): [Pin, Pin] | undefined {
-    const grounded = new Set(contacts.flatMap((c) => ('Ground' in c && !this.exclude.has(c.Ground) ? [c.Ground] : [])))
-    for (const pin of grounded) if (!this.previous.has(pin)) this.hits.set(pin, (this.hits.get(pin) ?? 0) + 1)
-    if (grounded.size >= 2) grounded.forEach((pin) => this.together.add(pin))
-    this.previous = grounded
-    const busy = [...this.hits].filter(([pin, count]) => count >= 2 && this.together.has(pin)).map(([pin]) => pin)
+  /** Returns the two contacts once both were seen often enough. */
+  update(contacts: Contact[]): [Contact, Contact] | undefined {
+    for (const contact of contacts) if ('Ground' in contact) this.grounded.add(contact.Ground)
+    const present = new Set(contacts.map(contactKey))
+    const closed = contacts.filter((contact) => {
+      if (pinsOf(contact).some((pin) => this.exclude.has(pin))) return false
+      // Pull-up resistors tie a contact to supply while it is open: that is not it closing.
+      if ('Supply' in contact) return !this.grounded.has(contact.Supply)
+      // Both ways round at once is one switch without a diode, not two contacts.
+      return !('Link' in contact) || !present.has(contactKey({ Link: { driven: contact.Link.sensed, sensed: contact.Link.driven } }))
+    })
+    for (const contact of closed) {
+      const key = contactKey(contact)
+      if (!this.previous.has(key)) this.hits.set(key, { contact, count: (this.hits.get(key)?.count ?? 0) + 1 })
+      if (closed.length >= 2) this.together.add(key)
+    }
+    this.previous = new Set(closed.map(contactKey))
+    const busy = [...this.hits].filter(([key, { count }]) => count >= 2 && this.together.has(key)).map(([, { contact }]) => contact)
     return busy.length >= 2 ? [busy[0], busy[1]] : undefined
   }
 }

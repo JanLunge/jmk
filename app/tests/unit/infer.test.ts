@@ -296,8 +296,23 @@ describe('KnobFinder', () => {
     const finder = new KnobFinder(new Set([7]))
     const frames = [[10], [10, 11], [11], [], [10], [7, 11]]
     const results = frames.map((pins) => finder.update(pins.map((pin) => ({ Ground: pin }))))
-    expect(results.at(-1)).toEqual([10, 11])
+    expect(results.at(-1)).toEqual([{ Ground: 10 }, { Ground: 11 }])
     expect(results.slice(0, 4).every((r) => r === undefined)).toBe(true)
+  })
+
+  it('finds a knob whose contacts connect to supply or are crossings of a matrix', () => {
+    const at = (driven: number, sensed: number): Contact => ({ Link: { driven, sensed } })
+    for (const [a, b] of [[{ Supply: 10 }, { Supply: 11 }], [at(5, 0), at(4, 0)], [at(0, 5), at(0, 4)]] as [Contact, Contact][]) {
+      const finder = new KnobFinder(new Set())
+      const click = [[a], [a, b], [b], []]
+      expect([...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)).toEqual([a, b])
+    }
+  })
+
+  it('does not take a key without a diode for a knob', () => {
+    const finder = new KnobFinder(new Set())
+    const key: Contact[] = [{ Link: { driven: 5, sensed: 3 } }, { Link: { driven: 3, sensed: 5 } }]
+    expect([key, [], key, [], key].map((contacts) => finder.update(contacts))).toEqual(Array(5).fill(undefined))
   })
 
   it('does not take two keys pressed in turn for a knob', () => {
@@ -325,8 +340,8 @@ describe('KnobFinder', () => {
 
     const finder = new KnobFinder(new Set())
     const found = [...click, ...click].map((contacts) => finder.update(contacts)).find((pins) => pins)
-    expect(found).toEqual([10, 11])
-    collector.setKnobContacts(found!.map((pin) => ({ Ground: pin })))
+    expect(found).toEqual([{ Ground: 10 }, { Ground: 11 }])
+    collector.setKnobContacts(found!)
     expect(collector.keys).toEqual([{ kind: 'ground', pin: 4 }])
 
     turn()

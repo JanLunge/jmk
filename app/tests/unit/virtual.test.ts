@@ -287,7 +287,7 @@ describe('virtual knob pad', () => {
   it('lets the app find the knob pins while probing', async () => {
     const { session, transport } = await open('knobpad')
     const finder = new KnobFinder(new Set())
-    let found: [number, number] | undefined
+    let found: ReturnType<KnobFinder['update']>
     const seen: Contact[][] = []
     session.client.onProbe = (contacts) => {
       seen.push(contacts)
@@ -300,7 +300,7 @@ describe('virtual knob pad', () => {
       advanceVirtualTime(140)
     }
     expect(seen.length).toBeGreaterThan(0)
-    expect(found?.slice().sort()).toEqual([10, 11])
+    expect(found?.map((contact) => ('Ground' in contact ? contact.Ground : contact)).sort()).toEqual([10, 11])
   })
 
   it('adds no keys when a knob with pull-up resistors is turned on after it was found', async () => {
@@ -342,16 +342,88 @@ describe('virtual knob pad', () => {
     expect(collector.keys).toHaveLength(4)
 
     const finder = new KnobFinder(new Set())
-    let found: [number, number] | undefined
+    let found: ReturnType<KnobFinder['update']>
     listen = (contacts) => (found ??= finder.update(contacts))
     turn(3)
-    expect(found).toEqual([10, 11])
+    expect(found).toEqual([{ Ground: 10 }, { Ground: 11 }])
 
-    collector.setKnobContacts(found!.map((pin) => ({ Ground: pin })))
+    collector.setKnobContacts(found!)
     listen = (contacts) => collector.update(contacts)
     turn(3)
     expect(collector.keys).toEqual([2, 3, 4, 5].map((pin) => ({ kind: 'ground', pin })))
     expect(collector.confused).toBe(false)
+  })
+})
+
+/**
+ * A small Cheapino v2, with that board's pins: a duplex matrix, and a knob
+ * whose contacts are crossings of the same columns with a row of its own.
+ */
+const CHEAPINO = (() => {
+  const [rows, cols, knobRow] = [[3, 1], [6, 5, 4], 0]
+  // Two keys per crossing, their diodes pointing opposite ways.
+  const keys: Wire[] = rows.flatMap((row) =>
+    cols.flatMap((col) => [{ Diode: { anode: row, cathode: col } }, { Diode: { anode: col, cathode: row } }]),
+  )
+  const knob: Wire[] = cols.map((col) => ({ Diode: { anode: knobRow, cathode: col } }))
+  const press = keys.length
+  return {
+    switches: [...keys, ...knob],
+    pins: [...rows, ...cols, knobRow],
+    /** The switches pressed as keys, pressing the knob included. */
+    keys: [...keys.keys(), press],
+    /** The switches that turning the knob closes. */
+    a: press + 1,
+    b: press + 2,
+    /** What those two connect. */
+    turns: [{ Link: { driven: 5, sensed: knobRow } }, { Link: { driven: 4, sensed: knobRow } }] satisfies Contact[],
+  }
+})()
+
+describe('virtual Cheapino', () => {
+  it('finds the knob in the matrix and adds no keys for it', async () => {
+    const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, uid++)
+    const session = await during(openSession(transport))
+    let now = 0
+    const wait = (ms: number) => {
+      advanceVirtualTime(ms)
+      now += ms
+    }
+    const collector = new KeyCollector(() => now)
+    let listen = (contacts: Contact[]) => collector.update(contacts)
+    session.client.onProbe = (contacts) => listen(contacts)
+    await during(session.client.startProbe(CHEAPINO.pins))
+    /** At a hand's pace: each contact is seen on its own, and both together between. */
+    const turn = (clicks: number) => {
+      const steps: [number, boolean][] = [[CHEAPINO.a, true], [CHEAPINO.b, true], [CHEAPINO.a, false], [CHEAPINO.b, false]]
+      for (let click = 0; click < clicks; click++) {
+        for (const [index, closed] of steps) {
+          transport.setKey(index, closed)
+          wait(100)
+        }
+      }
+    }
+    wait(600)
+    for (const index of CHEAPINO.keys) {
+      transport.setKey(index, true)
+      wait(100)
+      transport.setKey(index, false)
+      wait(100)
+    }
+    const pressed = [...collector.keys]
+    expect(pressed).toHaveLength(13)
+
+    // Both of these are checked, whether or not the first holds.
+    const finder = new KnobFinder(new Set())
+    let found: ReturnType<KnobFinder['update']>
+    listen = (contacts) => (found ??= finder.update(contacts))
+    turn(3)
+    expect.soft(found, 'the knob that was found').toEqual(CHEAPINO.turns)
+    if (found) collector.setKnobContacts(found)
+
+    listen = (contacts) => collector.update(contacts)
+    turn(3)
+    expect.soft(collector.keys, 'the keys after turning the knob').toEqual(pressed)
   })
 })
 
