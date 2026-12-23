@@ -16,6 +16,7 @@ use jmk_core::{
     Millis,
     Output,
 };
+use jmk_device::tap::TapConfig;
 use jmk_device::{
     Device,
     HostState,
@@ -236,20 +237,21 @@ fn display_moved(before: Option<&DisplayConfig>, after: Option<&DisplayConfig>) 
     wired(before) != wired(after)
 }
 
-/// Whether changing the pointers from `before` to `after` needs their
-/// drivers set up again. The drivers only use how each pointer is wired and
-/// a trackball's sensitivity; the other settings (direction, scrolling) are
-/// applied by the keyboard logic, so changing them leaves the drivers
-/// running. A restart sets a trackball's sensor up again and recalibrates a
-/// trackpad.
+/// Whether the pointers' drivers use a setting that differs between `before`
+/// and `after`, and so have to start again.
 fn drivers_need_restart(before: &[Pointer], after: &[Pointer]) -> bool {
-    let differs = |(old, new): (&Pointer, &Pointer)| old.wiring != new.wiring || old.cpi != new.cpi;
+    let differs = |(old, new): (&Pointer, &Pointer)| {
+        old.wiring != new.wiring || old.cpi != new.cpi || TapConfig::of(old) != TapConfig::of(new)
+    };
     before.len() != after.len() || before.iter().zip(after).any(differs)
 }
 
 #[cfg(test)]
 mod tests {
-    use core::cell::RefCell;
+    use core::cell::{
+        Cell,
+        RefCell,
+    };
     use core::future::Future;
 
     use embassy_futures::block_on;
@@ -278,6 +280,7 @@ mod tests {
         I2cPins,
         Mcu,
         Pin,
+        PointerSetting,
         PointerWiring,
         SpiPins,
     };
@@ -305,22 +308,26 @@ mod tests {
     }
 
     /// The pins of a chip, as the main loop and the drivers share them.
-    struct ChipPins(RefCell<[Connected; PINS]>);
+    struct ChipPins {
+        connected: RefCell<[Connected; PINS]>,
+        /// How often a driver opened an I2C bus: once each time it starts.
+        buses_opened: Cell<usize>,
+    }
 
     impl ChipPins {
         fn new() -> Self {
-            Self(RefCell::new([Connected::ToKeys; PINS]))
+            Self { connected: RefCell::new([Connected::ToKeys; PINS]), buses_opened: Cell::new(0) }
         }
 
         fn connect(&self, pins: I2cPins, to: Connected) {
-            let mut connected = self.0.borrow_mut();
+            let mut connected = self.connected.borrow_mut();
             connected[pins.sda as usize] = to;
             connected[pins.scl as usize] = to;
         }
 
         /// What the data and the clock pin are connected to.
         fn of(&self, pins: I2cPins) -> [Connected; 2] {
-            let connected = self.0.borrow();
+            let connected = self.connected.borrow();
             [connected[pins.sda as usize], connected[pins.scl as usize]]
         }
     }
@@ -336,7 +343,7 @@ mod tests {
             true
         }
         fn reclaim(&mut self) {
-            for pin in self.0.borrow_mut().iter_mut().filter(|pin| **pin == Connected::ToNothing) {
+            for pin in self.connected.borrow_mut().iter_mut().filter(|pin| **pin == Connected::ToNothing) {
                 *pin = Connected::ToKeys;
             }
         }
@@ -352,6 +359,7 @@ mod tests {
         fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<EmptyBus<'a>> {
             let pins = I2cPins { sda, scl };
             self.connect(pins, Connected::ToI2c);
+            self.buses_opened.set(self.buses_opened.get() + 1);
             Some(EmptyBus { chip: self, pins })
         }
     }
@@ -477,5 +485,37 @@ mod tests {
             ask(&config, Request::GetPointers).await;
             assert_eq!(chip.of(pins), [Connected::ToKeys; 2]);
         });
+    }
+
+    /// How often the driver of a trackpad starts when `setting` is changed
+    /// after it was added.
+    fn starts_when_changing(setting: PointerSetting) -> usize {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let bus = Bus::I2c(I2cPins { sda: 2, scl: 3 });
+            let mut trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, bus));
+            for settings in [None, Some(setting)] {
+                trackpad.settings = settings.into_iter().collect();
+                let pointers = [trackpad.clone()].into_iter().collect();
+                assert_eq!(ask(&config, Request::SetPointers(pointers)).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+        });
+        chip.buses_opened.get()
+    }
+
+    #[test]
+    fn changed_tap_settings_reach_the_trackpads_driver() {
+        assert_eq!(starts_when_changing(PointerSetting::TapMs(0)), 2);
+        assert_eq!(starts_when_changing(PointerSetting::TapTravel(20)), 2);
+        assert_eq!(starts_when_changing(PointerSetting::TapDragMs(0)), 2);
+    }
+
+    /// The main loop applies these itself. Starting the driver again would
+    /// recalibrate the trackpad.
+    #[test]
+    fn changed_glide_settings_leave_the_trackpads_driver_running() {
+        assert_eq!(starts_when_changing(PointerSetting::GlideFriction(0)), 1);
     }
 }
