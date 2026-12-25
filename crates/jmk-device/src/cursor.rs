@@ -65,9 +65,13 @@ impl Repeat {
             self.held = None;
             return None;
         }
+        let starts = self.held.is_none();
         let (since, at) = *self.held.get_or_insert((now, now));
         if pressed {
-            self.held = Some((since, next(now - since) + now));
+            // Keys held already keep their pace.
+            if starts {
+                self.held = Some((since, next(now - since) + now));
+            }
             return None;
         }
         if now < at {
@@ -372,6 +376,19 @@ mod tests {
         assert_eq!(reports.len(), 2);
         let right = MouseKeys { wheel: RIGHT, ..Default::default() };
         assert_eq!(run(&mut cursor, right, 1000, 1001)[0].pan, 1);
+    }
+
+    #[test]
+    fn another_wheel_key_does_not_hurry_the_held_one() {
+        let mut cursor = Cursor::new();
+        let up = MouseKeys { wheel: UP, ..Default::default() };
+        assert_eq!(run(&mut cursor, up, 0, 100).len(), 1);
+        // The press of right steps once; up still waits for its delay.
+        let both = MouseKeys { wheel: UP | RIGHT, ..Default::default() };
+        let reports = run(&mut cursor, both, 100, WHEEL_DELAY_MS);
+        assert_eq!(reports, [MouseReport { pan: 1, ..Default::default() }]);
+        let reports = run(&mut cursor, both, WHEEL_DELAY_MS, WHEEL_DELAY_MS + 1);
+        assert_eq!(reports, [MouseReport { wheel: 1, pan: 1, ..Default::default() }]);
     }
 
     #[test]

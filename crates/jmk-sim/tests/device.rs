@@ -192,6 +192,31 @@ fn mouse_keys_click_and_move_the_cursor() {
     assert!(moves.iter().all(|m| m.starts_with("mouse 0 2,0")), "{moves:?}");
 }
 
+/// Settings that start the engine afresh while a mouse key is held let go
+/// of it everywhere: no button stays pressed and the cursor stops.
+#[test]
+fn mouse_keys_let_go_when_the_settings_change() {
+    let mut rig = Rig::new(Wiring::direct(&[7, 9]));
+    rig.ok(Request::SetHardware(direct(&[7, 9])));
+    let actions = [Action::Basic(Basic::MouseButtons(1)), Action::Basic(Basic::MouseMove(Direction::Right))]
+        .into_iter()
+        .collect();
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions });
+    rig.kb.set_key(0, true);
+    rig.kb.set_key(1, true);
+    rig.run(5);
+    let held = rig.out();
+    assert!(held.first().is_some_and(|m| m.starts_with("mouse 1 ")), "{held:?}");
+    rig.ok(Request::SetLayerCount(2));
+    rig.kb.set_key(0, false);
+    rig.kb.set_key(1, false);
+    rig.run(10);
+    let after = rig.out();
+    assert_eq!(after.last().map(String::as_str), Some("mouse 0 0,0 0,0"), "{after:?}");
+    rig.run(200);
+    assert!(rig.out().is_empty(), "the cursor keeps moving");
+}
+
 #[test]
 fn active_high_direct_wiring() {
     let mut rig = Rig::wires(&[Wire::Supply(7)]);

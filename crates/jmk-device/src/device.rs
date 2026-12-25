@@ -772,6 +772,12 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         encode(&DeviceMessage::Response(response))
     }
 
+    /// Forget all held keys and layers, also the mouse keys the cursor
+    /// holds, and tell the host nothing is pressed.
+    pub(crate) fn reset_engine(&mut self, out: &mut impl Output) {
+        self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
+    }
+
     /// Bring the two halves' keymaps together; see [`crate::sync`].
     fn sync_keymap(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, post: Post) {
         let live = *self.digest.get_or_insert_with(|| self.config.shared_digest());
@@ -783,7 +789,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             if self.host == HostState::Listening { (live, saved) } else { (self.stored_digest, true) };
         if let Some((wanted, offset)) = post.fetch {
             if !saved && clean && wanted == digest {
-                self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
+                self.reset_engine(out);
                 self.storage.load(self.config);
                 self.picture_revision = self.picture_revision.wrapping_add(1);
                 self.digest = None;
@@ -870,7 +876,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             return;
         }
         let Some(Fetch { digest, got, .. }) = self.fetch.take() else { return };
-        self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
+        self.reset_engine(out);
         let taken = self.config.set_shared(&self.storage.scratch()[..got]).is_some();
         if taken && self.config.shared_digest() == digest {
             self.config.revision = peer.revision;
