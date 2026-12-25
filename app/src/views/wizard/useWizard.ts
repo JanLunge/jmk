@@ -892,6 +892,8 @@ export function createWizard(props: { session: Session }) {
     knob.press = undefined
     for (const other of displaced) if (setup.encoders.includes(other)) other.press = press && { ...press }
     if (added && setup.collector.keys.length) setup.collector.remove(setup.collector.keys.length - 1)
+    // A search for another knob would take the press for its own.
+    cancelKnob()
     skipPress()
     setup.pressing = knob
     return true
