@@ -322,7 +322,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
     }
 
     pub(super) fn restart_scanning(&mut self, out: &mut impl Output) {
-        self.engine.reset(out);
+        self.reset_engine(out);
         self.split = Split::new();
         // A half first listens for the other one; see `Split::leading`.
         self.leading = self.config.hardware.split == SplitConfig::None;

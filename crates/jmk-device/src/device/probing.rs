@@ -30,7 +30,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.check_free(candidates.iter().copied())?;
         self.stop_probe();
         self.release_matrix_pins();
-        self.engine.reset(out);
+        self.reset_engine(out);
         self.contacts.clear();
         self.mode = Mode::Probing(Prober::new(candidates));
         Ok(Response::Ok)
@@ -49,7 +49,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         self.check_free([pin].into_iter())?;
         self.stop_probe();
         self.release_matrix_pins();
-        self.engine.reset(out);
+        self.reset_engine(out);
         self.pins.drive_low(pin);
         self.mode = Mode::Holding(pin);
         Ok(Response::Ok)
