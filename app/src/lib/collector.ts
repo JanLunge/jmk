@@ -216,16 +216,17 @@ function withPullUps(contacts: Contact[]): Set<string> {
 }
 
 /**
- * Finds the two contacts of a rotary knob, whatever they connect: while it is
- * turned, both close again and again, at times together. Keys pressed one
- * after the other never do the latter.
+ * Finds the two contacts of a rotary knob, to ground or crossings of a
+ * matrix: while it is turned, both close again and again, at times together.
+ * Keys pressed one after the other never do the latter. A contact to supply
+ * is never a knob's: the firmware cannot read a knob wired that way (and with
+ * pull-up resistors, an open contact reads as tied to supply).
  *
  * The knob is to be turned clockwise: which contact leads says which is `a`.
  */
 export class KnobFinder {
   private readonly hits = new Map<string, { contact: Contact; count: number }>()
   private readonly together = new Set<string>()
-  private readonly grounded = new Set<Pin>()
   private previous = new Set<string>()
   /** The contacts closed in each pass so far. */
   private readonly passes: Set<string>[] = []
@@ -239,12 +240,10 @@ export class KnobFinder {
 
   /** Returns the two contacts, `a` first, once both were seen often enough to tell which one leads. */
   update(contacts: Contact[]): [Contact, Contact] | undefined {
-    for (const contact of contacts) if ('Ground' in contact) this.grounded.add(contact.Ground)
     const present = new Set(contacts.map(contactKey))
     const closed = contacts.filter((contact) => {
       if (this.exclude.has(contactKey(contact))) return false
-      // Pull-up resistors tie a contact to supply while it is open: that is not it closing.
-      if ('Supply' in contact) return !this.grounded.has(contact.Supply)
+      if ('Supply' in contact) return false
       // Both ways round at once is one switch without a diode, not two contacts.
       return !('Link' in contact) || !present.has(contactKey({ Link: { driven: contact.Link.sensed, sensed: contact.Link.driven } }))
     })

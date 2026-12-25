@@ -320,9 +320,9 @@ describe('KnobFinder', () => {
     expect(results.slice(0, 4).every((r) => r === undefined)).toBe(true)
   })
 
-  it('finds a knob whose contacts connect to supply or are crossings of a matrix', () => {
+  it('finds a knob whose contacts are crossings of a matrix', () => {
     const at = (driven: number, sensed: number): Contact => ({ Link: { driven, sensed } })
-    for (const [a, b] of [[{ Supply: 10 }, { Supply: 11 }], [at(5, 0), at(4, 0)], [at(0, 5), at(0, 4)]] as [Contact, Contact][]) {
+    for (const [a, b] of [[at(5, 0), at(4, 0)], [at(0, 5), at(0, 4)]] as [Contact, Contact][]) {
       const finder = new KnobFinder()
       const click = [[a], [a, b], [b], []]
       expect([...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)).toEqual([a, b])
@@ -345,6 +345,14 @@ describe('KnobFinder', () => {
       const found = [...click, ...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)
       expect(found).toEqual([a, b])
     })
+  })
+
+  it('does not take contacts to supply for a knob: the firmware cannot read one wired that way', () => {
+    const finder = new KnobFinder()
+    const a: Contact = { Supply: 10 }
+    const b: Contact = { Supply: 11 }
+    const click = [[a], [a, b], [b], []]
+    expect([...click, ...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)).toBeUndefined()
   })
 
   it('leaves out the contacts of a knob found before, but not the keys on their pins', () => {

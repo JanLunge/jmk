@@ -3,7 +3,12 @@
 import { fromPointing } from './pointers'
 import type { Action, Combo, Encoder, EncoderConfig, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, Pointer, PointingConfig, TapDance } from './protocol'
 
-export const DEFINITION_SCHEMA = 1
+/**
+ * 2: a knob names its two contacts (`{ Ground: pin }` or a crossing of the
+ * matrix) instead of two pins. Files of 1 still open; a configurator that
+ * knows only 1 refuses files of 2 instead of misreading their knobs.
+ */
+export const DEFINITION_SCHEMA = 2
 
 export interface Keymap {
   layers: Action[][]
