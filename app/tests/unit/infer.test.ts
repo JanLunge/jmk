@@ -361,6 +361,15 @@ describe('KnobFinder', () => {
     expect([...click, ...click].map((contacts) => finder.update(contacts)).find((found) => found)).toEqual([a, b])
   })
 
+  it('still tells the direction after a long wait and many turns', () => {
+    const [a, b]: Contact[] = [{ Ground: 10 }, { Ground: 11 }]
+    const finder = new KnobFinder()
+    // The keyboard reports every pass, also while nothing changes.
+    expect(Array.from({ length: 5000 }, () => finder.update([])).find((found) => found)).toBeUndefined()
+    const click = [[a], [a, b], [b], []]
+    expect(Array.from({ length: 40 }, () => click).flat().map((contacts) => finder.update(contacts)).find((found) => found)).toEqual([a, b])
+  })
+
   it('does not take contacts to supply for a knob: the firmware cannot read one wired that way', () => {
     const finder = new KnobFinder()
     const a: Contact = { Supply: 10 }

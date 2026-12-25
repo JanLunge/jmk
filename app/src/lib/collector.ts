@@ -20,6 +20,11 @@ const SURE_LEAD = 3
  * long as there is one.
  */
 const ENOUGH_CLOSINGS = 4
+/**
+ * How many changes of a knob's contacts the finder keeps to tell its
+ * direction: four to a click, so the last sixteen clicks.
+ */
+const KEPT_CHANGES = 64
 
 export class KeyCollector {
   keys: KeySignature[] = []
@@ -229,7 +234,7 @@ export class KnobFinder {
   private readonly hits = new Map<string, { contact: Contact; count: number }>()
   private readonly together = new Set<string>()
   private previous = new Set<string>()
-  /** The contacts closed in each pass so far. */
+  /** The contacts closed in each pass that changed them, the last `KEPT_CHANGES`. */
   private readonly passes: Set<string>[] = []
 
   private readonly exclude: Set<string>
@@ -253,8 +258,11 @@ export class KnobFinder {
       if (!this.previous.has(key)) this.hits.set(key, { contact, count: (this.hits.get(key)?.count ?? 0) + 1 })
       if (closed.length >= 2) this.together.add(key)
     }
+    const changed = closed.length !== this.previous.size || closed.some((contact) => !this.previous.has(contactKey(contact)))
     this.previous = new Set(closed.map(contactKey))
-    this.passes.push(this.previous)
+    // A pass like the one before tells nothing of the direction.
+    if (changed || !this.passes.length) this.passes.push(this.previous)
+    if (this.passes.length > KEPT_CHANGES) this.passes.shift()
     const busy = [...this.hits].filter(([key, { count }]) => count >= 2 && this.together.has(key)).map(([, hit]) => hit)
     if (busy.length < 2) return undefined
     const [first, second] = busy
