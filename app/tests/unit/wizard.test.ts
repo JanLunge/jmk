@@ -164,6 +164,43 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   expect(await during(session.client.hardware())).toEqual(before)
 })
 
+it('takes back what pressing a knob told, with undo', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  const wizard = await startSetup(session)
+  await during(session.client.info())
+  pass(1000)
+  const tap = (key: number) => {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+  const pressOf = () => wizard.pressIndex(wizard.setupOf(session), wizard.setupOf(session).encoders[0])
+  const others = CHEAPINO.keys.filter((key) => key !== CHEAPINO.press)
+  others.forEach(tap)
+  expect(wizard.keyTotal.value).toBe(12)
+  wizard.findKnob()
+  turn(transport, CHEAPINO.a, CHEAPINO.b, 3)
+  expect(wizard.pressingKnob.value).toBe(true)
+
+  // Pressed as asked, a key not found before: undo takes back the key and the knob's press, and asks again.
+  tap(CHEAPINO.press)
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([13, 12, false])
+  wizard.undoLast()
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([12, -1, true])
+
+  // Answered with a key found before: undo takes back only that it is the knob's.
+  tap(others[0])
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([12, 0, false])
+  wizard.undoLast()
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([12, -1, true])
+
+  // Asked again, the knob's own press is found, and the keys before it stay.
+  tap(CHEAPINO.press)
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([13, 12, false])
+})
+
 it('opens a file that names the two pins of a knob', () => {
   const hardware = {
     matrix: { Direct: { pins: [2], active_high: false } },
