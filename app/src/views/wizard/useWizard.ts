@@ -36,6 +36,16 @@ interface FoundKnob extends Encoder {
   press?: KeySignature
 }
 
+/** A press that told which key a knob's press is: undo takes it back. */
+interface KnobPress {
+  half: string
+  knob: FoundKnob
+  /** Knobs this key was the press of before, which it no longer is. */
+  displaced: FoundKnob[]
+  /** Whether the press was a key not found before, which undo takes back too. */
+  added: boolean
+}
+
 interface HalfSetup {
   collector: KeyCollector
   encoders: FoundKnob[]
@@ -59,8 +69,8 @@ interface Kept {
   radios: Map<string, { main: boolean }>
   /** The half chosen as the main one of two that talk by Bluetooth; without a choice, the first half. */
   mainId?: string
-  /** The half of each key found, oldest first, for taking the last one back. */
-  history: string[]
+  /** The half of each key found, or a knob's press told, oldest first, for taking the last one back. */
+  history: (string | KnobPress)[]
   /** The known keyboard the user said this is, kept like the keys, so that a board unplugged after it comes back to it. */
   known?: {
     match: Match
@@ -625,8 +635,11 @@ export function createWizard(props: { session: Session }) {
   /** Take back the key found last; right after a keyboard was confirmed, take back that. */
   function undoLast() {
     if (mine.known) return unconfirmKnown()
-    for (let id = mine.history.pop(); id; id = mine.history.pop()) {
-      const collector = setups.get(id)?.collector
+    for (let entry = mine.history.pop(); entry; entry = mine.history.pop()) {
+      const setup = setups.get(typeof entry === 'string' ? entry : entry.half)
+      if (typeof entry !== 'string' && setup && unpress(setup, entry)) break
+      if (typeof entry !== 'string' && !entry.added) continue
+      const collector = setup?.collector
       if (!collector?.keys.length) continue
       collector.remove(collector.keys.length - 1)
       break
@@ -681,15 +694,18 @@ export function createWizard(props: { session: Session }) {
     const count = setup.collector.keys.length
     const presses = setup.collector.presses
     setup.collector.update(contacts)
+    const added = setup.collector.keys.length > count
+    let knobPress: KnobPress | undefined
     if (setup.collector.presses > presses) {
-      acknowledge(setup.collector.keys.length > count ? 'new' : 'known')
-      notePress(setup)
+      acknowledge(added ? 'new' : 'known')
+      knobPress = notePress(half, setup, added)
     }
     if (setup.collector.keys.length > count || setup.collector.last !== before) {
       firstId.value ??= half.id
       shownId.value = half.id
     }
-    if (setup.collector.keys.length > count) mine.history.push(half.id)
+    if (knobPress) mine.history.push(knobPress)
+    else if (added) mine.history.push(half.id)
     bump.value++
   }
 
@@ -855,13 +871,30 @@ export function createWizard(props: { session: Session }) {
   /** Which key pressing a knob is, by its place among the keys found, or -1. */
   const pressIndex = (setup: HalfSetup, knob: FoundKnob) => (knob.press ? setup.collector.find(knob.press) : -1)
   /** The key pressed last is the press of the knob that the user was asked to press. */
-  function notePress(setup: HalfSetup) {
+  function notePress(half: Session, setup: HalfSetup, added: boolean): KnobPress | undefined {
     const { pressing, collector } = setup
-    if (!pressing || collector.last === undefined) return
+    if (!pressing || collector.last === undefined) return undefined
     // A key is under one knob only.
-    for (const knob of setup.encoders) if (pressIndex(setup, knob) === collector.last) knob.press = undefined
+    const displaced = setup.encoders.filter((knob) => knob !== pressing && pressIndex(setup, knob) === collector.last)
+    for (const knob of displaced) knob.press = undefined
     pressing.press = { ...collector.keys[collector.last] }
     setup.pressing = undefined
+    return { half: half.id, knob: pressing, displaced, added }
+  }
+  /**
+   * Take back what a knob's press told, and ask for it again: the key goes
+   * back to the knobs it was the press of. A key the press added is taken
+   * back by the caller. False when the knob is gone by now.
+   */
+  function unpress(setup: HalfSetup, { knob, displaced, added }: KnobPress): boolean {
+    if (!setup.encoders.includes(knob)) return false
+    const press = knob.press
+    knob.press = undefined
+    for (const other of displaced) if (setup.encoders.includes(other)) other.press = press && { ...press }
+    if (added && setup.collector.keys.length) setup.collector.remove(setup.collector.keys.length - 1)
+    skipPress()
+    setup.pressing = knob
+    return true
   }
   const skipPress = () => halves.value.forEach((half) => (setupOf(half).pressing = undefined))
   function findKnob() {

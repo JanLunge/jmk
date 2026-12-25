@@ -16,9 +16,15 @@ const SAME_PRESS_MS = 150
 const SURE_LEAD = 3
 /**
  * A knob that snaps from click to click can be too quick to see one contact
- * lead. Once both closed this often, the likelier direction has to do.
+ * lead. Once both closed this often, the likelier direction has to do, as
+ * long as there is one.
  */
 const ENOUGH_CLOSINGS = 4
+/**
+ * How many changes of a knob's contacts the finder keeps to tell its
+ * direction: four to a click, so the last sixteen clicks.
+ */
+const KEPT_CHANGES = 64
 
 export class KeyCollector {
   keys: KeySignature[] = []
@@ -216,18 +222,19 @@ function withPullUps(contacts: Contact[]): Set<string> {
 }
 
 /**
- * Finds the two contacts of a rotary knob, whatever they connect: while it is
- * turned, both close again and again, at times together. Keys pressed one
- * after the other never do the latter.
+ * Finds the two contacts of a rotary knob, to ground or crossings of a
+ * matrix: while it is turned, both close again and again, at times together.
+ * Keys pressed one after the other never do the latter. A contact to supply
+ * is never a knob's: the firmware cannot read a knob wired that way (and with
+ * pull-up resistors, an open contact reads as tied to supply).
  *
  * The knob is to be turned clockwise: which contact leads says which is `a`.
  */
 export class KnobFinder {
   private readonly hits = new Map<string, { contact: Contact; count: number }>()
   private readonly together = new Set<string>()
-  private readonly grounded = new Set<Pin>()
   private previous = new Set<string>()
-  /** The contacts closed in each pass so far. */
+  /** The contacts closed in each pass that changed them, the last `KEPT_CHANGES`. */
   private readonly passes: Set<string>[] = []
 
   private readonly exclude: Set<string>
@@ -239,12 +246,10 @@ export class KnobFinder {
 
   /** Returns the two contacts, `a` first, once both were seen often enough to tell which one leads. */
   update(contacts: Contact[]): [Contact, Contact] | undefined {
-    for (const contact of contacts) if ('Ground' in contact) this.grounded.add(contact.Ground)
     const present = new Set(contacts.map(contactKey))
     const closed = contacts.filter((contact) => {
       if (this.exclude.has(contactKey(contact))) return false
-      // Pull-up resistors tie a contact to supply while it is open: that is not it closing.
-      if ('Supply' in contact) return !this.grounded.has(contact.Supply)
+      if ('Supply' in contact) return false
       // Both ways round at once is one switch without a diode, not two contacts.
       return !('Link' in contact) || !present.has(contactKey({ Link: { driven: contact.Link.sensed, sensed: contact.Link.driven } }))
     })
@@ -253,14 +258,18 @@ export class KnobFinder {
       if (!this.previous.has(key)) this.hits.set(key, { contact, count: (this.hits.get(key)?.count ?? 0) + 1 })
       if (closed.length >= 2) this.together.add(key)
     }
+    const changed = closed.length !== this.previous.size || closed.some((contact) => !this.previous.has(contactKey(contact)))
     this.previous = new Set(closed.map(contactKey))
-    this.passes.push(this.previous)
+    // A pass like the one before tells nothing of the direction.
+    if (changed || !this.passes.length) this.passes.push(this.previous)
+    if (this.passes.length > KEPT_CHANGES) this.passes.shift()
     const busy = [...this.hits].filter(([key, { count }]) => count >= 2 && this.together.has(key)).map(([, hit]) => hit)
     if (busy.length < 2) return undefined
     const [first, second] = busy
     const lead = this.lead(first.contact, second.contact)
     const enough = Math.min(first.count, second.count) >= ENOUGH_CLOSINGS
-    if (Math.abs(lead) < SURE_LEAD && !enough) return undefined
+    // Contacts that only ever closed together tell no direction: keep listening.
+    if (lead === 0 || (Math.abs(lead) < SURE_LEAD && !enough)) return undefined
     return lead < 0 ? [second.contact, first.contact] : [first.contact, second.contact]
   }
 
