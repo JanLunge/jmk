@@ -16,7 +16,8 @@ const SAME_PRESS_MS = 150
 const SURE_LEAD = 3
 /**
  * A knob that snaps from click to click can be too quick to see one contact
- * lead. Once both closed this often, the likelier direction has to do.
+ * lead. Once both closed this often, the likelier direction has to do, as
+ * long as there is one.
  */
 const ENOUGH_CLOSINGS = 4
 
@@ -259,7 +260,8 @@ export class KnobFinder {
     const [first, second] = busy
     const lead = this.lead(first.contact, second.contact)
     const enough = Math.min(first.count, second.count) >= ENOUGH_CLOSINGS
-    if (Math.abs(lead) < SURE_LEAD && !enough) return undefined
+    // Contacts that only ever closed together tell no direction: keep listening.
+    if (lead === 0 || (Math.abs(lead) < SURE_LEAD && !enough)) return undefined
     return lead < 0 ? [second.contact, first.contact] : [first.contact, second.contact]
   }
 

@@ -247,7 +247,9 @@ impl VirtualKeyboard {
         }
     }
 
-    /// Turn an encoder by one click, taking a few milliseconds like a hand.
+    /// Turn an encoder by one click, slowly as a hand does when asked to:
+    /// each step lasts long enough for a probe pass to see which signal
+    /// leads.
     pub fn turn_encoder(&mut self, encoder: usize, clockwise: bool) {
         // The two signals close in turn; which one leads gives the direction.
         const PHASES: [(bool, bool); 4] = [(false, false), (true, false), (true, true), (false, true)];
@@ -259,7 +261,7 @@ impl VirtualKeyboard {
             let (a, b) = PHASES[phase as usize];
             self.pins.set(base, a);
             self.pins.set(base + 1, b);
-            self.advance(2);
+            self.advance(60);
         }
         self.encoder_phase[encoder] = phase;
     }

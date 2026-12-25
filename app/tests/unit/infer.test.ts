@@ -347,6 +347,20 @@ describe('KnobFinder', () => {
     })
   })
 
+  it.each([
+    ['lower', { Ground: 10 }, { Ground: 11 }],
+    ['higher', { Ground: 11 }, { Ground: 10 }],
+  ] as [string, Contact, Contact][])('does not guess a direction from contacts that only closed together (leading pin: %s)', (_, a, b) => {
+    const both: Contact[] = [{ Ground: 10 }, { Ground: 11 }]
+    const finder = new KnobFinder()
+    // Turned too quickly to see either lead: both close in the same pass, often enough to count.
+    const quick = Array.from({ length: 4 }, () => [[], both]).flat()
+    expect(quick.map((contacts) => finder.update(contacts)).find((found) => found)).toBeUndefined()
+    // Turned on from rest so that one leads, it tells.
+    const click = [[], [a], both, [b]]
+    expect([...click, ...click].map((contacts) => finder.update(contacts)).find((found) => found)).toEqual([a, b])
+  })
+
   it('does not take contacts to supply for a knob: the firmware cannot read one wired that way', () => {
     const finder = new KnobFinder()
     const a: Contact = { Supply: 10 }
