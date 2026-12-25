@@ -12,6 +12,19 @@ const SETTLE_MS = 500
  * the first is still there, is the same key and not the next one.
  */
 const SAME_PRESS_MS = 150
+/** A knob's direction counts as known once one contact led by this many steps more than the other. */
+const SURE_LEAD = 3
+/**
+ * A knob that snaps from click to click can be too quick to see one contact
+ * lead. Once both closed this often, the likelier direction has to do, as
+ * long as there is one.
+ */
+const ENOUGH_CLOSINGS = 4
+/**
+ * How many changes of a knob's contacts the finder keeps to tell its
+ * direction: four to a click, so the last sixteen clicks.
+ */
+const KEPT_CHANGES = 64
 
 export class KeyCollector {
   keys: KeySignature[] = []
@@ -150,10 +163,7 @@ export class KeyCollector {
     this.confused = !signature
     if (!signature) return
     this.presses++
-    // A key known to have no diode is the same key when seen one way only.
-    const plain = (key: KeySignature) =>
-      key.kind === 'link' && !key.diode && signature.kind === 'link' && key.driven === signature.sensed && key.sensed === signature.driven
-    const known = this.keys.findIndex((key) => sameKey(key, signature) || plain(key))
+    const known = this.find(signature)
     if (known >= 0) {
       this.last = known
     } else {
@@ -161,6 +171,14 @@ export class KeyCollector {
       this.last = this.keys.length - 1
       this.foundAt = this.now()
     }
+  }
+
+  /** Where a key is in the list, or -1. */
+  find(signature: KeySignature): number {
+    // A key known to have no diode is the same key when seen one way only.
+    const plain = (key: KeySignature) =>
+      key.kind === 'link' && !key.diode && signature.kind === 'link' && key.driven === signature.sensed && key.sensed === signature.driven
+    return this.keys.findIndex((key) => sameKey(key, signature) || plain(key))
   }
 
   /** Put the key at `from` where the one at `to` is; the keys between move up by one. */
@@ -209,11 +227,15 @@ function withPullUps(contacts: Contact[]): Set<string> {
  * Keys pressed one after the other never do the latter. A contact to supply
  * is never a knob's: the firmware cannot read a knob wired that way (and with
  * pull-up resistors, an open contact reads as tied to supply).
+ *
+ * The knob is to be turned clockwise: which contact leads says which is `a`.
  */
 export class KnobFinder {
   private readonly hits = new Map<string, { contact: Contact; count: number }>()
   private readonly together = new Set<string>()
   private previous = new Set<string>()
+  /** The contacts closed in each pass that changed them, the last `KEPT_CHANGES`. */
+  private readonly passes: Set<string>[] = []
 
   private readonly exclude: Set<string>
 
@@ -222,7 +244,7 @@ export class KnobFinder {
     this.exclude = withPullUps(exclude)
   }
 
-  /** Returns the two contacts once both were seen often enough. */
+  /** Returns the two contacts, `a` first, once both were seen often enough to tell which one leads. */
   update(contacts: Contact[]): [Contact, Contact] | undefined {
     const present = new Set(contacts.map(contactKey))
     const closed = contacts.filter((contact) => {
@@ -236,8 +258,40 @@ export class KnobFinder {
       if (!this.previous.has(key)) this.hits.set(key, { contact, count: (this.hits.get(key)?.count ?? 0) + 1 })
       if (closed.length >= 2) this.together.add(key)
     }
+    const changed = closed.length !== this.previous.size || closed.some((contact) => !this.previous.has(contactKey(contact)))
     this.previous = new Set(closed.map(contactKey))
-    const busy = [...this.hits].filter(([key, { count }]) => count >= 2 && this.together.has(key)).map(([, { contact }]) => contact)
-    return busy.length >= 2 ? [busy[0], busy[1]] : undefined
+    // A pass like the one before tells nothing of the direction.
+    if (changed || !this.passes.length) this.passes.push(this.previous)
+    if (this.passes.length > KEPT_CHANGES) this.passes.shift()
+    const busy = [...this.hits].filter(([key, { count }]) => count >= 2 && this.together.has(key)).map(([, hit]) => hit)
+    if (busy.length < 2) return undefined
+    const [first, second] = busy
+    const lead = this.lead(first.contact, second.contact)
+    const enough = Math.min(first.count, second.count) >= ENOUGH_CLOSINGS
+    // Contacts that only ever closed together tell no direction: keep listening.
+    if (lead === 0 || (Math.abs(lead) < SURE_LEAD && !enough)) return undefined
+    return lead < 0 ? [second.contact, first.contact] : [first.contact, second.contact]
+  }
+
+  /**
+   * How many steps of the turn had `a` leading, less those that had `b`
+   * leading. Which one closed first does not tell: on a knob that rests with
+   * both closed, the leading one opens first and leaves the other to be seen.
+   */
+  private lead(a: Contact, b: Contact): number {
+    // With `a` leading, a click goes: both open, a closed, both closed, b closed.
+    const places = this.passes.map((closed) => {
+      const hasB = closed.has(contactKey(b))
+      if (closed.has(contactKey(a))) return hasB ? 2 : 1
+      return hasB ? 3 : 0
+    })
+    let lead = 0
+    for (let pass = 1; pass < places.length; pass++) {
+      const moved = (places[pass] - places[pass - 1] + 4) % 4
+      if (moved === 1) lead++
+      if (moved === 3) lead--
+      // Two places on could be either way round: a pass missed the one between.
+    }
+    return lead
   }
 }

@@ -31,10 +31,27 @@ const resume = new Map<string, { step: 'board' | 'shape' | 'keys'; boardId: stri
 /** Halves whose setup runs from the other half's wizard: their id, and the id of the half showing it. */
 const led = new Map<string, string>()
 
+interface FoundKnob extends Encoder {
+  /** The key that pressing the knob is. */
+  press?: KeySignature
+}
+
+/** A press that told which key a knob's press is: undo takes it back. */
+interface KnobPress {
+  half: string
+  knob: FoundKnob
+  /** Knobs this key was the press of before, which it no longer is. */
+  displaced: FoundKnob[]
+  /** Whether the press was a key not found before, which undo takes back too. */
+  added: boolean
+}
+
 interface HalfSetup {
   collector: KeyCollector
-  encoders: Encoder[]
+  encoders: FoundKnob[]
   finder?: KnobFinder
+  /** The knob just found, while the user is asked to press it. */
+  pressing?: FoundKnob
 }
 
 /**
@@ -52,8 +69,8 @@ interface Kept {
   radios: Map<string, { main: boolean }>
   /** The half chosen as the main one of two that talk by Bluetooth; without a choice, the first half. */
   mainId?: string
-  /** The half of each key found, oldest first, for taking the last one back. */
-  history: string[]
+  /** The half of each key found, or a knob's press told, oldest first, for taking the last one back. */
+  history: (string | KnobPress)[]
   /** The known keyboard the user said this is, kept like the keys, so that a board unplugged after it comes back to it. */
   known?: {
     match: Match
@@ -462,6 +479,7 @@ export function createWizard(props: { session: Session }) {
   watch(halves, (list) => list.forEach(ensure), { immediate: true })
   const keyTotal = computed(() => halves.value.reduce((sum, half) => sum + setupOf(half).collector.keys.length, 0))
   const findingKnob = computed(() => halves.value.some((half) => setupOf(half).finder))
+  const pressingKnob = computed(() => halves.value.some((half) => setupOf(half).pressing))
   const bump = ref(0)
   /** The half whose key was pressed first: its keys come first and are drawn on the left. */
   const firstId = ref(mine.firstId)
@@ -617,8 +635,11 @@ export function createWizard(props: { session: Session }) {
   /** Take back the key found last; right after a keyboard was confirmed, take back that. */
   function undoLast() {
     if (mine.known) return unconfirmKnown()
-    for (let id = mine.history.pop(); id; id = mine.history.pop()) {
-      const collector = setups.get(id)?.collector
+    for (let entry = mine.history.pop(); entry; entry = mine.history.pop()) {
+      const setup = setups.get(typeof entry === 'string' ? entry : entry.half)
+      if (typeof entry !== 'string' && setup && unpress(setup, entry)) break
+      if (typeof entry !== 'string' && !entry.added) continue
+      const collector = setup?.collector
       if (!collector?.keys.length) continue
       collector.remove(collector.keys.length - 1)
       break
@@ -659,6 +680,7 @@ export function createWizard(props: { session: Session }) {
       if (found) {
         const [a, b] = found
         setup.encoders.push({ a, b, steps_per_detent: 4 })
+        setup.pressing = setup.encoders.at(-1)
         setup.collector.setKnobContacts(knobContactsOf(setup))
         if (keyTotal.value === 0) firstId.value = undefined
         halves.value.forEach((each) => (setupOf(each).finder = undefined))
@@ -672,12 +694,18 @@ export function createWizard(props: { session: Session }) {
     const count = setup.collector.keys.length
     const presses = setup.collector.presses
     setup.collector.update(contacts)
-    if (setup.collector.presses > presses) acknowledge(setup.collector.keys.length > count ? 'new' : 'known')
+    const added = setup.collector.keys.length > count
+    let knobPress: KnobPress | undefined
+    if (setup.collector.presses > presses) {
+      acknowledge(added ? 'new' : 'known')
+      knobPress = notePress(half, setup, added)
+    }
     if (setup.collector.keys.length > count || setup.collector.last !== before) {
       firstId.value ??= half.id
       shownId.value = half.id
     }
-    if (setup.collector.keys.length > count) mine.history.push(half.id)
+    if (knobPress) mine.history.push(knobPress)
+    else if (added) mine.history.push(half.id)
     bump.value++
   }
 
@@ -840,7 +868,39 @@ export function createWizard(props: { session: Session }) {
   }
 
   const knobContactsOf = (setup: HalfSetup) => setup.encoders.flatMap(encoderContacts)
+  /** Which key pressing a knob is, by its place among the keys found, or -1. */
+  const pressIndex = (setup: HalfSetup, knob: FoundKnob) => (knob.press ? setup.collector.find(knob.press) : -1)
+  /** The key pressed last is the press of the knob that the user was asked to press. */
+  function notePress(half: Session, setup: HalfSetup, added: boolean): KnobPress | undefined {
+    const { pressing, collector } = setup
+    if (!pressing || collector.last === undefined) return undefined
+    // A key is under one knob only.
+    const displaced = setup.encoders.filter((knob) => knob !== pressing && pressIndex(setup, knob) === collector.last)
+    for (const knob of displaced) knob.press = undefined
+    pressing.press = { ...collector.keys[collector.last] }
+    setup.pressing = undefined
+    return { half: half.id, knob: pressing, displaced, added }
+  }
+  /**
+   * Take back what a knob's press told, and ask for it again: the key goes
+   * back to the knobs it was the press of. A key the press added is taken
+   * back by the caller. False when the knob is gone by now.
+   */
+  function unpress(setup: HalfSetup, { knob, displaced, added }: KnobPress): boolean {
+    if (!setup.encoders.includes(knob)) return false
+    const press = knob.press
+    knob.press = undefined
+    for (const other of displaced) if (setup.encoders.includes(other)) other.press = press && { ...press }
+    if (added && setup.collector.keys.length) setup.collector.remove(setup.collector.keys.length - 1)
+    // A search for another knob would take the press for its own.
+    cancelKnob()
+    skipPress()
+    setup.pressing = knob
+    return true
+  }
+  const skipPress = () => halves.value.forEach((half) => (setupOf(half).pressing = undefined))
   function findKnob() {
+    skipPress()
     for (const half of halves.value) {
       const setup = setupOf(half)
       // The keys found so far are not left out: one of them may be this knob, turned too early.
@@ -851,6 +911,7 @@ export function createWizard(props: { session: Session }) {
   }
   function removeKnob(half: Session, index: number) {
     const setup = setupOf(half)
+    skipPress()
     setup.encoders.splice(index, 1)
     setup.collector.setKnobContacts(knobContactsOf(setup))
     bump.value++
@@ -860,6 +921,7 @@ export function createWizard(props: { session: Session }) {
   // The keyboard reports its contacts while keys are found and while the row ends are pressed.
   const listens = (at: Step) => at === 'keys' || at === 'rows'
   watch(step, async (now) => {
+    if (now !== 'keys') skipPress()
     if (listens(now) && !probing) await startProbing()
     else if (!listens(now) && now !== 'result') await stopProbing()
   })
@@ -937,7 +999,7 @@ export function createWizard(props: { session: Session }) {
         scan: inverted.length || settle_us || drive_idle_high ? { inverted, settle_us, drive_idle_high } : undefined,
         reserved_pins: [...reserved],
         debounce_ms: 5,
-        encoders: [...setupOf(half).encoders],
+        encoders: setupOf(half).encoders.map(({ a, b, steps_per_detent }) => ({ a, b, steps_per_detent })),
         split: !isSplit.value
           ? 'None'
           : radio
@@ -1118,11 +1180,16 @@ export function createWizard(props: { session: Session }) {
       } else {
         own = starterLayout(hardware, positions)
       }
+      const firstKnob = own.length - 2 * hardware.encoders.length
+      // A knob in the same place as a key is drawn as one with it.
+      for (const [index, knob] of setupOf(half).encoders.entries()) {
+        const key = own[positions[pressIndex(setupOf(half), knob)]]
+        if (hasKey(key)) own[firstKnob + 2 * index] = { ...key }
+      }
       layout.push(...own.map((key) => (hasKey(key) ? { ...key, x: key.x + shift } : key)))
       // Keys start empty; the letters step, or the keymap editor later, fills them.
       const mine: Action[] = Array(own.length).fill('Transparent')
       for (const pos of positions) mine[pos] = { Basic: 'None' }
-      const firstKnob = own.length - 2 * hardware.encoders.length
       for (const knob of hardware.encoders.keys()) {
         mine[firstKnob + 2 * knob] = { Basic: { Consumer: 0xea } }
         mine[firstKnob + 2 * knob + 1] = { Basic: { Consumer: 0xe9 } }
@@ -1491,6 +1558,9 @@ export function createWizard(props: { session: Session }) {
     setupOf,
     keyTotal,
     findingKnob,
+    pressingKnob,
+    pressIndex,
+    skipPress,
     removeKnob,
     bump,
     firstId,

@@ -17,6 +17,8 @@ export const CHEAPINO = (() => {
     pins: [...rows, ...cols, knobRow],
     /** The switches pressed as keys, pressing the knob included. */
     keys: [...keys.keys(), press],
+    /** The one of those that pressing the knob closes. */
+    press,
     /** The switches that turning the knob closes. */
     a: press + 1,
     b: press + 2,

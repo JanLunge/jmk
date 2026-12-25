@@ -4,7 +4,8 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createRenderer, h, type App } from 'vue'
 import { DEFINITION_SCHEMA, parseDefinition } from '../../src/lib/definition'
 import type { HostEvent } from '../../src/lib/protocol'
-import { applyDefinition, exportDefinition, openSession, type Session } from '../../src/lib/session'
+import { knobKey } from '../../src/lib/layout'
+import { applyDefinition, exportDefinition, knobPositions, openSession, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 import { CHEAPINO } from './cheapino'
@@ -113,6 +114,17 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   turn(transport, CHEAPINO.a, CHEAPINO.b, 3)
   expect(wizard.keyTotal.value).toBe(13)
 
+  // Pressing it, as asked, says which of the keys found it is.
+  expect(wizard.pressingKnob.value).toBe(true)
+  transport.setKey(CHEAPINO.press, true)
+  pass(100)
+  transport.setKey(CHEAPINO.press, false)
+  pass(100)
+  expect(wizard.pressingKnob.value).toBe(false)
+  expect(wizard.keyTotal.value).toBe(13)
+  // Moved among the keys, it is still the knob's.
+  wizard.moveKey(session, 12, 0)
+
   wizard.next()
   expect(wizard.view.value).toBe('rows')
   wizard.next()
@@ -123,6 +135,14 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   const [a, b] = CHEAPINO.turns
   const knob = [{ a, b, steps_per_detent: 4 }]
   expect(session.hardware.encoders).toEqual(knob)
+  // The knob and its press are one in the picture: the press is the crossing of the row with only the knob.
+  const [dial] = knobPositions(session)
+  const press = knobKey(session.layout, [dial], dial)
+  transport.setKey(CHEAPINO.press, true)
+  pass(100)
+  expect([...session.pressed]).toEqual([press])
+  transport.setKey(CHEAPINO.press, false)
+  pass(100)
   expect((await during(session.client.hardware())).encoders).toEqual(knob)
 
   session.typed.splice(0)
@@ -142,6 +162,43 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   const refused = { ...before, encoders: [...knob, { a, b, steps_per_detent: 4 }] }
   await expect(during(session.client.setHardware(refused))).rejects.toThrow()
   expect(await during(session.client.hardware())).toEqual(before)
+})
+
+it('takes back what pressing a knob told, with undo', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  const wizard = await startSetup(session)
+  await during(session.client.info())
+  pass(1000)
+  const tap = (key: number) => {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+  const pressOf = () => wizard.pressIndex(wizard.setupOf(session), wizard.setupOf(session).encoders[0])
+  const others = CHEAPINO.keys.filter((key) => key !== CHEAPINO.press)
+  others.forEach(tap)
+  expect(wizard.keyTotal.value).toBe(12)
+  wizard.findKnob()
+  turn(transport, CHEAPINO.a, CHEAPINO.b, 3)
+  expect(wizard.pressingKnob.value).toBe(true)
+
+  // Pressed as asked, a key not found before: undo takes back the key and the knob's press, and asks again.
+  tap(CHEAPINO.press)
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([13, 12, false])
+  wizard.undoLast()
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([12, -1, true])
+
+  // Answered with a key found before: undo takes back only that it is the knob's.
+  tap(others[0])
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([12, 0, false])
+  wizard.undoLast()
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([12, -1, true])
+
+  // Asked again, the knob's own press is found, and the keys before it stay.
+  tap(CHEAPINO.press)
+  expect([wizard.keyTotal.value, pressOf(), wizard.pressingKnob.value]).toEqual([13, 12, false])
 })
 
 it('opens a file that names the two pins of a knob', () => {
