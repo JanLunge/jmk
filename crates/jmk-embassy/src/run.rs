@@ -16,6 +16,7 @@ use jmk_core::{
     Millis,
     Output,
 };
+use jmk_device::tap::TapConfig;
 use jmk_device::{
     Device,
     HostState,
@@ -215,6 +216,11 @@ pub async fn run<P: Pins, F: NorFlash>(
             || display_moved(running.display.as_ref(), current.display.as_ref())
         {
             wiring.set_parts(current.clone());
+            // Here too the drivers let go of their old pins during a pause.
+            // One of them may be wired to a key now, or be searched for a
+            // trackpad.
+            yield_now().await;
+            device.claim_pins();
         }
         running = current;
         if let Some(bootloader) = device.take_reboot() {
@@ -231,13 +237,285 @@ fn display_moved(before: Option<&DisplayConfig>, after: Option<&DisplayConfig>) 
     wired(before) != wired(after)
 }
 
-/// Whether changing the pointers from `before` to `after` needs their
-/// drivers set up again. The drivers only use how each pointer is wired and
-/// a trackball's sensitivity; the other settings (direction, scrolling) are
-/// applied by the keyboard logic, so changing them leaves the drivers
-/// running. A restart sets a trackball's sensor up again and recalibrates a
-/// trackpad.
+/// Whether the pointers' drivers use a setting that differs between `before`
+/// and `after`, and so have to start again.
 fn drivers_need_restart(before: &[Pointer], after: &[Pointer]) -> bool {
-    let differs = |(old, new): (&Pointer, &Pointer)| old.wiring != new.wiring || old.cpi != new.cpi;
+    let differs = |(old, new): (&Pointer, &Pointer)| {
+        old.wiring != new.wiring || old.cpi != new.cpi || TapConfig::of(old) != TapConfig::of(new)
+    };
     before.len() != after.len() || before.iter().zip(after).any(differs)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::{
+        Cell,
+        RefCell,
+    };
+    use core::future::Future;
+
+    use embassy_futures::block_on;
+    use embassy_futures::select::select3;
+    use embedded_hal_async::i2c::{
+        ErrorKind,
+        ErrorType as I2cErrorType,
+        I2c,
+        Operation,
+    };
+    use embedded_storage::nor_flash::{
+        ErrorType as FlashErrorType,
+        NorFlashErrorKind,
+        ReadNorFlash,
+    };
+    use jmk_core::KeyboardReport;
+    use jmk_device::{
+        Board,
+        Config,
+        Pull,
+        Storage,
+    };
+    use jmk_proto::{
+        Bus,
+        Chip as PointerChip,
+        I2cPins,
+        Mcu,
+        Pin,
+        PointerSetting,
+        PointerWiring,
+        SpiPins,
+    };
+
+    use super::*;
+    use crate::pointers::{
+        self,
+        PointerPort,
+    };
+    use crate::spi::{
+        Mode,
+        Spi,
+    };
+
+    const PINS: usize = 8;
+
+    /// What a pin of the chip is connected to.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Connected {
+        /// To the scan, which reads keys.
+        ToKeys,
+        ToI2c,
+        /// To nothing, as the RP2040 leaves a pin that a driver let go of.
+        ToNothing,
+    }
+
+    /// The pins of a chip, as the main loop and the drivers share them.
+    struct ChipPins {
+        connected: RefCell<[Connected; PINS]>,
+        /// How often a driver opened an I2C bus: once each time it starts.
+        buses_opened: Cell<usize>,
+    }
+
+    impl ChipPins {
+        fn new() -> Self {
+            Self { connected: RefCell::new([Connected::ToKeys; PINS]), buses_opened: Cell::new(0) }
+        }
+
+        fn connect(&self, pins: I2cPins, to: Connected) {
+            let mut connected = self.connected.borrow_mut();
+            connected[pins.sda as usize] = to;
+            connected[pins.scl as usize] = to;
+        }
+
+        /// What the data and the clock pin are connected to.
+        fn of(&self, pins: I2cPins) -> [Connected; 2] {
+            let connected = self.connected.borrow();
+            [connected[pins.sda as usize], connected[pins.scl as usize]]
+        }
+    }
+
+    impl Pins for &ChipPins {
+        fn usable(&self) -> u64 {
+            (1 << PINS) - 1
+        }
+        fn input(&mut self, _: Pin, _: Pull) {}
+        fn drive_low(&mut self, _: Pin) {}
+        fn drive_high(&mut self, _: Pin) {}
+        fn read(&mut self, _: Pin) -> bool {
+            true
+        }
+        fn reclaim(&mut self) {
+            for pin in self.connected.borrow_mut().iter_mut().filter(|pin| **pin == Connected::ToNothing) {
+                *pin = Connected::ToKeys;
+            }
+        }
+        fn settle(&mut self) {}
+    }
+
+    impl<'a> PointerPort for &'a ChipPins {
+        type SpiDevice = NoSpi;
+        type I2c = EmptyBus<'a>;
+        fn open_spi(&mut self, _: SpiPins, _: Mode) -> NoSpi {
+            unreachable!("no test has an SPI device")
+        }
+        fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<EmptyBus<'a>> {
+            let pins = I2cPins { sda, scl };
+            self.connect(pins, Connected::ToI2c);
+            self.buses_opened.set(self.buses_opened.get() + 1);
+            Some(EmptyBus { chip: self, pins })
+        }
+    }
+
+    /// An I2C bus on which nothing answers. It has its pins until it is dropped.
+    struct EmptyBus<'a> {
+        chip: &'a ChipPins,
+        pins: I2cPins,
+    }
+
+    impl Drop for EmptyBus<'_> {
+        fn drop(&mut self) {
+            self.chip.connect(self.pins, Connected::ToNothing);
+        }
+    }
+
+    impl I2cErrorType for EmptyBus<'_> {
+        type Error = ErrorKind;
+    }
+
+    impl I2c for EmptyBus<'_> {
+        async fn transaction(&mut self, _: u8, _: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
+            Err(ErrorKind::Other)
+        }
+    }
+
+    struct NoSpi;
+
+    impl Spi for NoSpi {
+        fn select(&mut self, _: bool) {}
+        fn exchange(&mut self, _: u8) -> u8 {
+            0
+        }
+    }
+
+    /// Flash that has nothing saved and is not written to.
+    struct EmptyFlash;
+
+    impl FlashErrorType for EmptyFlash {
+        type Error = NorFlashErrorKind;
+    }
+
+    impl ReadNorFlash for EmptyFlash {
+        const READ_SIZE: usize = 1;
+        fn read(&mut self, _: u32, bytes: &mut [u8]) -> Result<(), NorFlashErrorKind> {
+            bytes.fill(0xFF);
+            Ok(())
+        }
+        fn capacity(&self) -> usize {
+            64 * 1024
+        }
+    }
+
+    impl NorFlash for EmptyFlash {
+        const WRITE_SIZE: usize = 4;
+        const ERASE_SIZE: usize = 4096;
+        fn erase(&mut self, _: u32, _: u32) -> Result<(), NorFlashErrorKind> {
+            unreachable!("no test saves")
+        }
+        fn write(&mut self, _: u32, _: &[u8]) -> Result<(), NorFlashErrorKind> {
+            unreachable!("no test saves")
+        }
+    }
+
+    struct NoComputer;
+
+    impl Output for NoComputer {
+        fn keyboard(&mut self, _: &KeyboardReport) {}
+    }
+
+    /// Run the main loop next to the drivers of the pointing devices, as a
+    /// port does, until `test` is done.
+    fn run_with(chip: &ChipPins, config: &ConfigQueues, test: impl Future<Output = ()>) {
+        let storage = Storage::new(EmptyFlash, 0, Box::leak(Box::new([0; 16 * 1024])));
+        let board = Board { mcu: Mcu::Simulated, firmware: (0, 0, 0), uid: [0; 8] };
+        let mut settings = Box::new(Config::new());
+        let mut device = Device::new(board, chip, storage, &mut settings);
+        let wiring = Wiring::new();
+        let around = Chip {
+            feed_watchdog: || {},
+            host: || HostState::Away,
+            reboot: |_| unreachable!("no test restarts the chip"),
+            sleep: None,
+        };
+        let mut port = chip;
+        block_on(select3(
+            run(&mut device, NoComputer, (), config, &wiring, around),
+            pointers::run(&wiring, &mut port),
+            test,
+        ));
+    }
+
+    /// Send a request as the app does, and wait for the answer.
+    async fn ask(config: &ConfigQueues, request: Request) -> Response {
+        let mut frames = Vec::new();
+        frame::encode(&request, |frame| frames.push(*frame)).unwrap();
+        for frame in frames {
+            config.from_usb(frame).await;
+        }
+        let mut assembler = Assembler::new();
+        loop {
+            let frame = config.next_for_usb().await;
+            if let Some(Ok(DeviceMessage::Response(response))) = assembler.push(&frame) {
+                return response;
+            }
+        }
+    }
+
+    #[test]
+    fn the_pins_of_a_removed_trackpad_can_be_used_again() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let pins = I2cPins { sda: 2, scl: 3 };
+            let trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, Bus::I2c(pins)));
+            assert_eq!(ask(&config, Request::SetPointers([trackpad].into_iter().collect())).await, Response::Ok);
+            // An answer goes out before the drivers hear of the change. By
+            // the next one they have.
+            ask(&config, Request::GetPointers).await;
+            assert_eq!(chip.of(pins), [Connected::ToI2c; 2]);
+
+            assert_eq!(ask(&config, Request::SetPointers([].into_iter().collect())).await, Response::Ok);
+            ask(&config, Request::GetPointers).await;
+            assert_eq!(chip.of(pins), [Connected::ToKeys; 2]);
+        });
+    }
+
+    /// How often the driver of a trackpad starts when `setting` is changed
+    /// after it was added.
+    fn starts_when_changing(setting: PointerSetting) -> usize {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let bus = Bus::I2c(I2cPins { sda: 2, scl: 3 });
+            let mut trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, bus));
+            for settings in [None, Some(setting)] {
+                trackpad.settings = settings.into_iter().collect();
+                let pointers = [trackpad.clone()].into_iter().collect();
+                assert_eq!(ask(&config, Request::SetPointers(pointers)).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+        });
+        chip.buses_opened.get()
+    }
+
+    #[test]
+    fn changed_tap_settings_reach_the_trackpads_driver() {
+        assert_eq!(starts_when_changing(PointerSetting::TapMs(0)), 2);
+        assert_eq!(starts_when_changing(PointerSetting::TapTravel(20)), 2);
+        assert_eq!(starts_when_changing(PointerSetting::TapDragMs(0)), 2);
+    }
+
+    /// The main loop applies these itself. Starting the driver again would
+    /// recalibrate the trackpad.
+    #[test]
+    fn changed_glide_settings_leave_the_trackpads_driver_running() {
+        assert_eq!(starts_when_changing(PointerSetting::GlideFriction(0)), 1);
+    }
 }
