@@ -40,7 +40,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             return Err(Error::OutOfRange);
         }
         self.config.layer_count = count;
-        self.engine.reset(out);
+        self.reset_engine(out);
         Ok(Response::Ok)
     }
 
@@ -77,7 +77,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         out: &mut impl Output,
     ) -> Result<Response, Error> {
         // Held combo keys refer to combos by index.
-        self.engine.reset(out);
+        self.reset_engine(out);
         self.config.combo_options.truncate(combos.len());
         self.config.combos = combos;
         Ok(Response::Ok)
@@ -91,7 +91,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         if options.len() > self.config.combos.len() {
             return Err(Error::OutOfRange);
         }
-        self.engine.reset(out);
+        self.reset_engine(out);
         self.config.combo_options = options;
         Ok(Response::Ok)
     }
@@ -113,7 +113,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         out: &mut impl Output,
     ) -> Result<Response, Error> {
         // A macro being played must not change underneath the engine.
-        self.engine.reset(out);
+        self.reset_engine(out);
         match self.config.set_macro(index as usize, start as usize, &steps) {
             Ok(()) => Ok(Response::Ok),
             Err(MacroError::OutOfRange) => Err(Error::OutOfRange),
@@ -170,7 +170,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
     }
 
     pub(super) fn set_layers_with(&mut self, with: LayersWith, out: &mut impl Output) -> Result<Response, Error> {
-        self.engine.reset(out);
+        self.reset_engine(out);
         self.config.layers_with = with;
         Ok(Response::Ok)
     }

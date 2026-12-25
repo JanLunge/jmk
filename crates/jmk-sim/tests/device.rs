@@ -192,6 +192,31 @@ fn mouse_keys_click_and_move_the_cursor() {
     assert!(moves.iter().all(|m| m.starts_with("mouse 0 2,0")), "{moves:?}");
 }
 
+/// Settings that start the engine afresh while a mouse key is held let go
+/// of it everywhere: no button stays pressed and the cursor stops.
+#[test]
+fn mouse_keys_let_go_when_the_settings_change() {
+    let mut rig = Rig::new(Wiring::direct(&[7, 9]));
+    rig.ok(Request::SetHardware(direct(&[7, 9])));
+    let actions = [Action::Basic(Basic::MouseButtons(1)), Action::Basic(Basic::MouseMove(Direction::Right))]
+        .into_iter()
+        .collect();
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions });
+    rig.kb.set_key(0, true);
+    rig.kb.set_key(1, true);
+    rig.run(5);
+    let held = rig.out();
+    assert!(held.first().is_some_and(|m| m.starts_with("mouse 1 ")), "{held:?}");
+    rig.ok(Request::SetLayerCount(2));
+    rig.kb.set_key(0, false);
+    rig.kb.set_key(1, false);
+    rig.run(10);
+    let after = rig.out();
+    assert_eq!(after.last().map(String::as_str), Some("mouse 0 0,0 0,0"), "{after:?}");
+    rig.run(200);
+    assert!(rig.out().is_empty(), "the cursor keeps moving");
+}
+
 #[test]
 fn active_high_direct_wiring() {
     let mut rig = Rig::wires(&[Wire::Supply(7)]);
@@ -1012,6 +1037,57 @@ fn encoders_set_with_the_hardware_go_into_the_list() {
     let more = [MatrixConfig::Direct { pins: pins(&[8]), active_high: false }].into_iter().collect();
     rig.ok(Request::SetMoreWiring(more));
     assert_eq!(rig.kb.request(Request::GetEncoders), listed);
+}
+
+#[test]
+fn a_knob_turns_the_wheel_a_notch_a_click() {
+    let mut rig = Rig::new(Wiring { encoders: vec![(10, 11)], ..Wiring::direct(&[7]) });
+    let mut hw = direct(&[7]);
+    hw.encoders = [EncoderConfig { a: 10, b: 11, steps_per_detent: 4 }].into_iter().collect();
+    rig.ok(Request::SetHardware(hw));
+    let wheel = |direction: Direction| Action::Basic(Basic::MouseWheel(direction));
+    // Position 0 is the key, 1 counter-clockwise, 2 clockwise.
+    let actions = [Action::key(kc::A), wheel(Direction::Down), wheel(Direction::Up)].into_iter().collect();
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions });
+    rig.kb.turn_encoder(0, true);
+    rig.kb.turn_encoder(0, true);
+    rig.kb.turn_encoder(0, false);
+    rig.run(10);
+    assert_eq!(rig.out(), ["mouse 0 0,0 1,0", "mouse 0 0,0 1,0", "mouse 0 0,0 -1,0"]);
+}
+
+#[test]
+fn a_knob_on_the_other_half_turns_the_wheel() {
+    let (mut left, mut right) = split_pair();
+    run_both(&mut left, &mut right, 600);
+    let wheel_up = Action::Basic(Basic::MouseWheel(Direction::Up));
+    for half in [&mut left, &mut right] {
+        half.ok(Request::SetActions { layer: 0, pos: 7, actions: [wheel_up].into_iter().collect() });
+    }
+    left.out();
+    right.out();
+    right.kb.turn_encoder(0, true);
+    run_both(&mut left, &mut right, 10);
+    assert_eq!(left.out(), ["mouse 0 0,0 1,0"]);
+    assert!(right.out().is_empty());
+}
+
+#[test]
+fn a_fast_knob_on_the_other_half_loses_no_notches() {
+    let (mut left, mut right) = split_pair();
+    run_both(&mut left, &mut right, 600);
+    let wheel_up = Action::Basic(Basic::MouseWheel(Direction::Up));
+    for half in [&mut left, &mut right] {
+        half.ok(Request::SetActions { layer: 0, pos: 7, actions: [wheel_up].into_iter().collect() });
+    }
+    left.out();
+    right.out();
+    // Clicks made between two messages reach the typing half together.
+    for _ in 0..3 {
+        right.kb.turn_encoder(0, true);
+    }
+    run_both(&mut left, &mut right, 20);
+    assert_eq!(left.out(), ["mouse 0 0,0 3,0"]);
 }
 
 /// Two halves of three direct-wired keys each, joined by a cable and both
