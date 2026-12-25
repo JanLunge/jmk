@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createRenderer, h, type App } from 'vue'
-import { parseDefinition } from '../../src/lib/definition'
+import { DEFINITION_SCHEMA, parseDefinition } from '../../src/lib/definition'
 import type { HostEvent } from '../../src/lib/protocol'
 import { applyDefinition, exportDefinition, openSession, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -151,4 +151,13 @@ it('opens a file that names the two pins of a knob', () => {
   }
   const file = parseDefinition(JSON.stringify({ schema: 1, halves: [{ hardware }], layout: [], keymap: { layers: [] } }))
   expect(file.halves[0].hardware.encoders).toEqual([{ a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }])
+})
+
+it('saves files of a newer schema, now that knobs name their contacts, and refuses newer ones still', () => {
+  const encoders = [{ a: { Link: { driven: 5, sensed: 0 } }, b: { Ground: 11 }, steps_per_detent: 4 }]
+  const hardware = { matrix: { Direct: { pins: [2], active_high: false } }, reserved_pins: [], debounce_ms: 5, encoders, split: 'None' }
+  const file = (schema: number) => JSON.stringify({ schema, halves: [{ hardware }], layout: [], keymap: { layers: [] } })
+  expect(DEFINITION_SCHEMA).toBe(2)
+  expect(parseDefinition(file(2)).halves[0].hardware.encoders).toEqual(encoders)
+  expect(() => parseDefinition(file(3))).toThrow('newer version')
 })
