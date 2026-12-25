@@ -329,6 +329,24 @@ describe('KnobFinder', () => {
     }
   })
 
+  describe.each([
+    ['to ground', { Ground: 10 }, { Ground: 11 }],
+    ['in the matrix', { Link: { driven: 4, sensed: 0 } }, { Link: { driven: 5, sensed: 0 } }],
+  ] as [string, Contact, Contact][])('turned clockwise, with contacts %s', (_, low, high) => {
+    it.each([
+      ['open', 'lower', low, high],
+      ['open', 'higher', high, low],
+      ['closed', 'lower', low, high],
+      ['closed', 'higher', high, low],
+    ] as [string, string, Contact, Contact][])('puts the leading contact first (at rest: %s, leading pin: %s)', (rest, _, a, b) => {
+      // The keyboard lists contacts by pin, whichever closed first.
+      const click = rest === 'open' ? [[a], [low, high], [b], []] : [[b], [], [a], [low, high]]
+      const finder = new KnobFinder()
+      const found = [...click, ...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)
+      expect(found).toEqual([a, b])
+    })
+  })
+
   it('leaves out the contacts of a knob found before, but not the keys on their pins', () => {
     const at = (driven: number, sensed: number): Contact => ({ Link: { driven, sensed } })
     const finder = new KnobFinder([at(5, 0), at(4, 0)])

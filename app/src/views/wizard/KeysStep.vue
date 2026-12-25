@@ -139,7 +139,7 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
         </div>
       </template>
       <div v-if="findingKnob" class="note">
-        <strong>Turn the knob a few clicks back and forth…</strong>
+        <strong>Slowly turn the knob clockwise a few clicks…</strong>
         <button class="btn small ghost" @click="cancelKnob">cancel</button>
       </div>
       <div v-else-if="pressingKnob" class="note" data-test="press-knob">
