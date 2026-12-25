@@ -361,10 +361,10 @@ pub(crate) struct Split {
     /// The typing half's layers and lock keys, as heard and as last sent.
     peer_shows: (u8, u8),
     sent_shows: (u8, u8),
-    /// This half's movement not sent yet, one total for the pointing
-    /// devices that point and one for those that scroll, and when it was
-    /// last sent.
-    /// Pointing, scrolling by the settings, and two fingers scrolling.
+    /// This half's movement not sent yet, in three totals: what points,
+    /// what scrolls by its settings, and two fingers scrolling, which
+    /// scrolls even while the roles are swapped. `motion_sent` is when it
+    /// was last sent.
     motion: [Motion; 3],
     motion_sent: Option<Millis>,
     /// The other half's battery as it last said.
