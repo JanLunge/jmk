@@ -13,14 +13,20 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod battery;
+// In the bridge the keyboard's Bluetooth is not run, but the configuration
+// code still reaches it.
+#[cfg_attr(feature = "bridge", allow(dead_code))]
 mod ble;
 mod bonds;
+#[cfg(feature = "bridge")]
+mod bridge;
 #[cfg(feature = "bringup")]
 mod bringup;
 mod flash;
 mod lights;
 mod link;
 mod pins;
+#[cfg_attr(feature = "bridge", allow(dead_code))]
 mod power;
 
 use embassy_executor::Spawner;
@@ -112,6 +118,7 @@ const CONTROLLER_MEMORY: usize = 16384;
 static CONFIG: ConstStaticCell<Config> = ConstStaticCell::new(Config::new());
 static STORAGE_BUF: ConstStaticCell<[u8; 16 * 1024]> = ConstStaticCell::new([0; 16 * 1024]);
 
+#[cfg(not(feature = "bridge"))]
 /// Sends key reports over USB while a computer has the keyboard configured
 /// on the bus, and over Bluetooth otherwise.
 struct RoutedOutput<'a> {
@@ -120,6 +127,7 @@ struct RoutedOutput<'a> {
     over_usb: bool,
 }
 
+#[cfg(not(feature = "bridge"))]
 impl<'a> RoutedOutput<'a> {
     fn new(usb: &'a HidQueues, ble: &'a HidQueues) -> Self {
         Self { usb, ble, over_usb: false }
@@ -140,6 +148,20 @@ impl<'a> RoutedOutput<'a> {
     }
 }
 
+/// In the bridge the keys come over Bluetooth, not from a matrix: whatever
+/// a configured matrix would type goes nowhere.
+#[cfg(feature = "bridge")]
+struct NoOutput;
+
+#[cfg(feature = "bridge")]
+impl Output for NoOutput {
+    fn keyboard(&mut self, _: &KeyboardReport) {}
+    fn consumer(&mut self, _: u16) {}
+    fn mouse(&mut self, _: &MouseReport) {}
+    fn wireless(&mut self, _: Wireless) {}
+}
+
+#[cfg(not(feature = "bridge"))]
 impl Output for RoutedOutput<'_> {
     fn keyboard(&mut self, report: &KeyboardReport) {
         self.route().keyboard(report);
@@ -204,6 +226,7 @@ async fn main(_spawner: Spawner) {
     let flash: &'static flash::Flash = FLASH.init(flash::Flash::new(mpsl, p.NVMC));
 
     let usb_reports = HidQueues::new();
+    #[cfg(not(feature = "bridge"))]
     let ble_reports = HidQueues::new();
     let config_queues = ConfigQueues::new();
     let link_queues = jmk_embassy::link::Queues::new();
@@ -223,7 +246,10 @@ async fn main(_spawner: Spawner) {
 
     let run = jmk_embassy::run::run(
         &mut device,
+        #[cfg(not(feature = "bridge"))]
         RoutedOutput::new(&usb_reports, &ble_reports),
+        #[cfg(feature = "bridge")]
+        NoOutput,
         &link_queues,
         &config_queues,
         &wiring,
@@ -240,6 +266,9 @@ async fn main(_spawner: Spawner) {
             },
             host,
             reboot,
+            #[cfg(feature = "bridge")]
+            sleep: None,
+            #[cfg(not(feature = "bridge"))]
             sleep: Some(jmk_embassy::run::Sleep {
                 after_ms: power::SLEEP_AFTER_MS,
                 allowed: power::may_sleep,
@@ -268,6 +297,23 @@ async fn main(_spawner: Spawner) {
         // The nRF's USB driver wakes the computer itself.
         usb.run(&usb_reports, &config_queues, None).await;
     };
+    // Read before anything can reset the record.
+    #[cfg(feature = "bridge")]
+    let by_button = bridge::reset_by_button();
+    #[cfg(feature = "bridge")]
+    let bridge_lights = {
+        use embassy_nrf::gpio::{
+            Level,
+            Output as Pin,
+            OutputDrive,
+        };
+        // The XIAO nRF52840's red, green and blue lights, off (active low).
+        bridge::Lights {
+            red: Pin::new(p.P0_26, Level::High, OutputDrive::Standard),
+            green: Pin::new(p.P0_30, Level::High, OutputDrive::Standard),
+            blue: Pin::new(p.P0_06, Level::High, OutputDrive::Standard),
+        }
+    };
     let bluetooth = async {
         let controller_peripherals = nrf_sdc::Peripherals::new(
             p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24, p.PPI_CH25, p.PPI_CH26,
@@ -280,6 +326,7 @@ async fn main(_spawner: Spawner) {
         if let Ok(controller) = controller(controller_peripherals, &mut rng, mpsl, &mut memory) {
             #[cfg(feature = "bringup")]
             bringup::reached(17);
+            #[cfg(not(feature = "bridge"))]
             ble::run(
                 controller,
                 bluetooth_address(),
@@ -287,6 +334,17 @@ async fn main(_spawner: Spawner) {
                 &ble_reports,
                 &config_queues,
                 &link_queues,
+                &radio_name(board.uid),
+            )
+            .await;
+            #[cfg(feature = "bridge")]
+            bridge::run(
+                controller,
+                bluetooth_address(),
+                bonds::Bonds::load(flash),
+                &usb_reports,
+                bridge_lights,
+                by_button,
                 &radio_name(board.uid),
             )
             .await;
@@ -381,7 +439,11 @@ fn radio_name(uid: [u8; 8]) -> heapless::String<24> {
     use core::fmt::Write;
     let mut name = heapless::String::new();
     // Twelve letters, a space and four digits always fit.
-    let _ = write!(name, "{} {:02x}{:02x}", jmk_embassy::usb::PRODUCT, uid[6], uid[7]);
+    #[cfg(not(feature = "bridge"))]
+    let product = jmk_embassy::usb::PRODUCT;
+    #[cfg(feature = "bridge")]
+    let product = "JMK Bridge";
+    let _ = write!(name, "{} {:02x}{:02x}", product, uid[6], uid[7]);
     name
 }
 
@@ -397,7 +459,11 @@ fn device_id() -> [u8; 8] {
 fn bluetooth_address() -> [u8; 6] {
     let low = pac::FICR.deviceaddr(0).read().to_le_bytes();
     let high = pac::FICR.deviceaddr(1).read().to_le_bytes();
-    [low[0], low[1], low[2], low[3], high[0], high[1] | 0xC0]
+    // The bridge goes by an address of its own: computers and phones that
+    // knew the board as a keyboard keep what they learned about it by
+    // address, and would treat the bridge as that keyboard.
+    let first = if cfg!(feature = "bridge") { low[0] ^ 0xB5 } else { low[0] };
+    [first, low[1], low[2], low[3], high[0], high[1] | 0xC0]
 }
 
 /// GPREGRET value that makes the Adafruit nRF52 bootloader stay in UF2 mode
