@@ -38,6 +38,11 @@ impl Movement {
     /// follows the other, the later one counts.
     pub fn add(&mut self, later: Movement) {
         if later.is_none() {
+            // Fingers that scroll without moving yet still say so, for the
+            // pointer not to glide on from before they came.
+            if later.scroll && self.is_none() {
+                self.scroll = true;
+            }
             return;
         }
         if self.scroll != later.scroll {
@@ -58,15 +63,19 @@ pub enum Fingers {
         x: i32,
         y: i32,
     },
-    /// Two or more: how many, and where the first two are, as far as the
-    /// chip says. A finger keeps its place from one report to the next.
+    /// Two or more: how many, and where they are, as far as the chip says.
+    /// A finger keeps its place in the list from one report to the next,
+    /// also when one before it lifts.
     Several {
         count: u8,
         places: Places,
     },
 }
 
-pub type Places = [Option<(i32, i32)>; 2];
+/// The most fingers a chip lists.
+pub const MOST_FINGERS: usize = 5;
+
+pub type Places = [Option<(i32, i32)>; MOST_FINGERS];
 
 /// A touch in which more than one finger came down.
 #[derive(Clone, Copy)]
@@ -75,13 +84,19 @@ struct Several {
     most: u8,
     /// Where the fingers were in the last report.
     places: Places,
-    /// How far the finger that moved most went, added up.
-    travel: [i32; 2],
+    /// How far each finger went, added up.
+    travel: [i32; MOST_FINGERS],
+    /// How far the finger left alone went once the others lifted.
+    alone: i32,
     /// Too long or too far for a tap.
     moving: bool,
     /// Scrolling held back while it could still be a tap, in half counts.
     held: (i32, i32),
 }
+
+/// How long a chip may say only what cannot be (see [`Gestures::unclear`])
+/// before the touch it last saw counts as gone.
+pub const UNCLEAR_MS: Millis = 100;
 
 /// The gestures of one trackpad. One whose chip sees a single finger only
 /// never says [`Fingers::Several`].
@@ -93,6 +108,8 @@ pub struct Gestures {
     since: Option<Millis>,
     several: Option<Several>,
     steering: bool,
+    /// Since when the chip says only what cannot be.
+    unclear_since: Option<Millis>,
 }
 
 impl Gestures {
@@ -103,6 +120,7 @@ impl Gestures {
     /// The fingers on the pad now, at every report of the chip. Returns the
     /// movement to pass on.
     pub fn update(&mut self, fingers: Fingers, now: Millis) -> Movement {
+        self.unclear_since = None;
         self.steering = match fingers {
             Fingers::None => false,
             Fingers::One { .. } => self.several.is_none(),
@@ -116,7 +134,10 @@ impl Gestures {
             Fingers::One { x, y } => {
                 self.since.get_or_insert(now);
                 if let Some(several) = &mut self.several {
-                    several.places = [None; 2];
+                    several.places = [None; MOST_FINGERS];
+                    // It does not point, but it moves too far for a tap.
+                    several.alone = several.alone.saturating_add(x.abs()).saturating_add(y.abs());
+                    several.moving |= several.alone > self.config.tap_travel;
                     return Movement::default();
                 }
                 let (x, y) = self.tap.touching(x, y, now);
@@ -135,8 +156,9 @@ impl Gestures {
         let tap = &mut self.tap;
         let several = self.several.get_or_insert_with(|| Several {
             most: 0,
-            places: [None; 2],
-            travel: [0; 2],
+            places: [None; MOST_FINGERS],
+            travel: [0; MOST_FINGERS],
+            alone: 0,
             // A finger that was moving already does not start a tap.
             moving: !tap.cancel(now),
             held: (0, 0),
@@ -144,20 +166,22 @@ impl Gestures {
         several.most = several.most.max(count);
         let before = core::mem::replace(&mut several.places, places);
         // How far each finger went; none for one that has just landed.
-        let steps: [Option<(i32, i32)>; 2] =
+        let steps: [Option<(i32, i32)>; MOST_FINGERS] =
             core::array::from_fn(|at| before[at].zip(places[at]).map(|(was, is)| (is.0 - was.0, is.1 - was.1)));
         for (travel, step) in several.travel.iter_mut().zip(steps) {
             let (x, y) = step.unwrap_or_default();
             *travel = travel.saturating_add(x.abs()).saturating_add(y.abs());
         }
-        if let (2, [Some(first), Some(second)]) = (count, steps) {
+        // Two fingers scroll, wherever in the list they are.
+        let mut moved = steps.iter().flatten();
+        if let (2, Some(first), Some(second), None) = (count, moved.next(), moved.next(), moved.next()) {
             several.held.0 += first.0 + second.0;
             several.held.1 += first.1 + second.1;
         }
         let far = several.travel.iter().any(|travel| *travel > self.config.tap_travel);
         several.moving |= far || now - since >= self.config.tap_ms;
         if !several.moving {
-            return Movement::default();
+            return Movement { x: 0, y: 0, scroll: true };
         }
         // As far as the two moved on average; half a count waits.
         let (x, y) = several.held;
@@ -182,6 +206,16 @@ impl Gestures {
         }
     }
 
+    /// The chip said something that cannot be, as it now and then does in
+    /// its low-power modes. Said for [`UNCLEAR_MS`], the touch it last saw is
+    /// gone: a button it held lets go, and nothing clicks.
+    pub fn unclear(&mut self, now: Millis) {
+        let since = *self.unclear_since.get_or_insert(now);
+        if now - since >= UNCLEAR_MS {
+            *self = Self { unclear_since: Some(since), ..Self::new(self.config) };
+        }
+    }
+
     /// Whether fingers steer the movement now. Once only one of several is
     /// left they no longer do, so a scroll glides on from there and not from
     /// when the last one lifts.
@@ -203,6 +237,8 @@ mod tests {
     /// Where the fingers of a tap are.
     const APART: [(i32, i32); 2] = [(100, 100), (300, 100)];
     const NOTHING: Movement = Movement { x: 0, y: 0, scroll: false };
+    /// Fingers that scroll or tap, not moved far enough to tell yet.
+    const UNDECIDED: Movement = Movement { x: 0, y: 0, scroll: true };
 
     /// Gestures that take nothing for a tap, so movement comes at once.
     fn no_taps() -> Gestures {
@@ -213,12 +249,20 @@ mod tests {
         Gestures::new(TapConfig::DEFAULT)
     }
 
-    fn two(places: [(i32, i32); 2]) -> Fingers {
-        Fingers::Several { count: 2, places: places.map(Some) }
+    /// The chip's list of places, from the first.
+    fn listed(places: &[Option<(i32, i32)>]) -> Places {
+        core::array::from_fn(|at| places.get(at).copied().flatten())
     }
 
+    fn two(places: [(i32, i32); 2]) -> Fingers {
+        Fingers::Several { count: 2, places: listed(&places.map(Some)) }
+    }
+
+    /// Three fingers, the third beside the two of a tap.
+    const THIRD: (i32, i32) = (500, 100);
+
     fn three() -> Fingers {
-        Fingers::Several { count: 3, places: APART.map(Some) }
+        Fingers::Several { count: 3, places: listed(&[Some(APART[0]), Some(APART[1]), Some(THIRD)]) }
     }
 
     const ONE: Fingers = Fingers::One { x: 0, y: 0 };
@@ -278,18 +322,18 @@ mod tests {
         let mut gestures = gestures();
         // One lands first and lifts last. It clicks at once: no drag can follow.
         for (at, fingers) in [ONE, two(APART), two(APART), ONE, Fingers::None].into_iter().enumerate() {
-            assert_eq!(gestures.update(fingers, 1000 + at as Millis * 10), NOTHING);
+            assert!(gestures.update(fingers, 1000 + at as Millis * 10).is_none());
         }
         assert_eq!(edges(&mut gestures, 1040), [(1040, RIGHT_BUTTON), (1040 + CLICK_MS, 0)]);
         for (at, fingers) in [ONE, two(APART), three(), two(APART), ONE, Fingers::None].into_iter().enumerate() {
-            assert_eq!(gestures.update(fingers, 3000 + at as Millis * 10), NOTHING);
+            assert!(gestures.update(fingers, 3000 + at as Millis * 10).is_none());
         }
         assert_eq!(edges(&mut gestures, 3050), [(3050, MIDDLE_BUTTON), (3050 + CLICK_MS, 0)]);
     }
 
     #[test]
     fn four_fingers_a_long_touch_or_taps_turned_off_do_not_click() {
-        let four = Fingers::Several { count: 4, places: APART.map(Some) };
+        let four = Fingers::Several { count: 4, places: listed(&APART.map(Some)) };
         for (mut gestures, fingers, ms) in [
             (gestures(), four, 50),
             (gestures(), two(APART), TapConfig::DEFAULT.tap_ms),
@@ -306,7 +350,7 @@ mod tests {
     fn a_quick_scroll_pinch_or_swipe_does_not_click() {
         let moved = [(100, 120), (300, 120)];
         let pinched = [(120, 100), (280, 100)];
-        let swiped = Fingers::Several { count: 3, places: moved.map(Some) };
+        let swiped = Fingers::Several { count: 3, places: listed(&[Some(moved[0]), Some(moved[1]), Some(THIRD)]) };
         for (first, then) in [(two(APART), two(moved)), (two(APART), two(pinched)), (three(), swiped)] {
             let mut gestures = gestures();
             gestures.update(first, 1000);
@@ -331,7 +375,7 @@ mod tests {
         let mut gestures = gestures();
         gestures.update(two(APART), 1000);
         // A wobble, held back; then too far for a tap, and all of it comes.
-        assert_eq!(gestures.update(two([(100, 106), (300, 106)]), 1010), NOTHING);
+        assert_eq!(gestures.update(two([(100, 106), (300, 106)]), 1010), UNDECIDED);
         assert_eq!(gestures.update(two([(100, 112), (300, 112)]), 1020), scrolled(0, 12));
         assert_eq!(gestures.update(two([(100, 113), (300, 113)]), 1030), scrolled(0, 1));
     }
@@ -356,7 +400,7 @@ mod tests {
         assert!(gestures.update(two([(100, 100), (300, 400)]), 1020).is_none());
         assert_eq!(gestures.update(two([(100, 110), (300, 410)]), 1030), scrolled(0, 10));
         // Nor one whose place the chip did not say for a moment.
-        gestures.update(Fingers::Several { count: 2, places: [Some((100, 110)), None] }, 1040);
+        gestures.update(Fingers::Several { count: 2, places: listed(&[Some((100, 110))]) }, 1040);
         assert!(gestures.update(two([(100, 110), (300, 600)]), 1050).is_none());
     }
 
@@ -409,6 +453,76 @@ mod tests {
         assert_eq!(gestures.update(Fingers::One { x: 5, y: 0 }, 1130), Movement { x: 5, y: 0, scroll: false });
         gestures.update(Fingers::None, 1140);
         assert_eq!(gestures.buttons(1140), 0);
+    }
+
+    /// Fingers keep their places in the chip's list: once one of three
+    /// lifts, the two left scroll, whichever lifted.
+    #[test]
+    fn two_fingers_left_of_three_scroll_whichever_lifted() {
+        let [a, b, c] = [(100, 100), (300, 100), (500, 100)];
+        let down = |(x, y): (i32, i32)| (x, y + 20);
+        for lifted in 0..3 {
+            let mut gestures = no_taps();
+            gestures.update(Fingers::Several { count: 3, places: listed(&[Some(a), Some(b), Some(c)]) }, 1000);
+            let mut left = [Some(a), Some(b), Some(c)];
+            left[lifted] = None;
+            gestures.update(Fingers::Several { count: 2, places: listed(&left) }, 1010);
+            let moved = left.map(|place| place.map(down));
+            let scrolled = gestures.update(Fingers::Several { count: 2, places: listed(&moved) }, 1020);
+            assert_eq!(scrolled, Movement { x: 0, y: 20, scroll: true }, "finger {lifted} lifted");
+        }
+    }
+
+    #[test]
+    fn a_third_finger_that_moves_does_not_click() {
+        let mut gestures = gestures();
+        gestures.update(three(), 1000);
+        let moved = listed(&[Some(APART[0]), Some(APART[1]), Some((THIRD.0 + 40, THIRD.1))]);
+        gestures.update(Fingers::Several { count: 3, places: moved }, 1010);
+        gestures.update(Fingers::None, 1020);
+        assert!(!clicks(&mut gestures, 1020));
+    }
+
+    #[test]
+    fn the_last_finger_moving_far_is_no_tap() {
+        let mut gestures = gestures();
+        gestures.update(two(APART), 1000);
+        assert_eq!(gestures.update(Fingers::One { x: 40, y: 0 }, 1010), NOTHING);
+        gestures.update(Fingers::None, 1020);
+        assert!(!clicks(&mut gestures, 1020));
+    }
+
+    #[test]
+    fn fingers_that_could_still_tap_say_they_scroll() {
+        let mut sum = Movement::default();
+        sum.add(UNDECIDED);
+        assert_eq!(sum, UNDECIDED);
+        // Movement already there counts.
+        let mut sum = Movement { x: 3, y: 0, scroll: false };
+        sum.add(UNDECIDED);
+        assert_eq!(sum, Movement { x: 3, y: 0, scroll: false });
+    }
+
+    #[test]
+    fn a_chip_that_says_only_nonsense_lets_go_of_a_drag() {
+        let mut gestures = gestures();
+        gestures.update(ONE, 1000);
+        gestures.update(Fingers::None, 1050);
+        gestures.update(ONE, 1100);
+        gestures.update(Fingers::One { x: 20, y: 0 }, 1110);
+        assert_eq!(gestures.buttons(1110), 1);
+        // Now and then is not enough.
+        gestures.unclear(1120);
+        gestures.unclear(1120 + UNCLEAR_MS - 1);
+        assert_eq!(gestures.buttons(1120 + UNCLEAR_MS - 1), 1);
+        gestures.update(Fingers::One { x: 1, y: 0 }, 1120 + UNCLEAR_MS);
+        // Only nonsense for long: the drag ends, and no click follows.
+        let from = 1300;
+        for now in from..=from + UNCLEAR_MS {
+            gestures.unclear(now);
+        }
+        assert!(!gestures.is_steering());
+        assert!(!clicks(&mut gestures, from + UNCLEAR_MS));
     }
 
     #[test]

@@ -29,6 +29,8 @@ use embedded_hal_async::i2c::I2c;
 use jmk_device::gesture::{
     Fingers,
     Gestures,
+    Places,
+    MOST_FINGERS,
 };
 use jmk_device::tap::TapConfig;
 
@@ -44,14 +46,15 @@ const ADDRESS: u8 = 0x74;
 /// Two bytes: which chip it is.
 const PRODUCT_NUMBER: u16 = 0x0000;
 /// What a cycle found: system info 0 and 1, the number of fingers, then
-/// relative X and Y (two bytes each, signed), then the first two fingers,
-/// [`FINGER_LEN`] bytes each: X, Y and strength (two bytes each), and area.
-/// A finger keeps its place among them until it lifts.
+/// relative X and Y (two bytes each, signed), then the five places for
+/// fingers, [`FINGER_LEN`] bytes each: X, Y and strength (two bytes each),
+/// and area. A finger keeps its place among them until it lifts, also when
+/// one before it lifts.
 const CYCLE: u16 = 0x000F;
 const FINGER_LEN: usize = 7;
 /// The X or Y of no place on the pad.
 const NOWHERE: u16 = 0xFFFF;
-const CYCLE_LEN: usize = 7 + 2 * FINGER_LEN;
+const CYCLE_LEN: usize = 7 + MOST_FINGERS * FINGER_LEN;
 const SYSTEM_CONTROL_0: u16 = 0x0431;
 const SYSTEM_CONTROL_1: u16 = 0x0432;
 /// How often the chip runs a cycle, in ms, two bytes each: while a finger
@@ -283,17 +286,18 @@ struct Cycle {
 
 impl Cycle {
     fn from(bytes: &[u8; CYCLE_LEN]) -> Self {
-        let [info_0, _info_1, count, x_high, x_low, y_high, y_low, places @ ..] = bytes;
-        let (first, second) = places.split_at(FINGER_LEN);
+        let [info_0, _info_1, count, x_high, x_low, y_high, y_low, list @ ..] = bytes;
+        let (list, _) = list.as_chunks::<FINGER_LEN>();
+        let places: Places = core::array::from_fn(|at| list.get(at).and_then(|finger| position(finger)));
         let fingers = match count {
             0 => Fingers::None,
             1 => Fingers::One {
                 x: i16::from_be_bytes([*x_high, *x_low]) as i32,
                 y: -(i16::from_be_bytes([*y_high, *y_low]) as i32),
             },
-            count => Fingers::Several { count: *count, places: [position(first), position(second)] },
+            count => Fingers::Several { count: *count, places },
         };
-        let fingers = (!is_nowhere(first) && !is_nowhere(second)).then_some(fingers);
+        let fingers = (!list.iter().any(|finger| is_nowhere(finger))).then_some(fingers);
         Self { restarted: info_0 & SHOW_RESET != 0, fingers }
     }
 }
@@ -336,7 +340,11 @@ async fn track<B: I2c>(
         if cycle.restarted {
             return Err(Problem::Restarted);
         }
-        let Some(fingers) = cycle.fingers else { continue };
+        let Some(fingers) = cycle.fingers else {
+            gestures.unclear(now.as_millis());
+            report.set_touching(gestures.is_steering());
+            continue;
+        };
         report.add(gestures.update(fingers, now.as_millis()));
         report.set_touching(gestures.is_steering());
     }
@@ -402,26 +410,27 @@ mod tests {
     }
 
     #[test]
-    fn two_fingers_are_where_the_chip_lists_them() {
+    fn fingers_are_where_the_chip_lists_them() {
         let first = [1, 0x2C, 0, 100, 0, 9, 4];
         let second = [0, 50, 2, 0, 1, 0, 4];
-        let cycle = |count: u8, first: [u8; FINGER_LEN], second: [u8; FINGER_LEN]| {
+        let nobody = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0];
+        let cycle = |count: u8, list: [[u8; FINGER_LEN]; MOST_FINGERS]| {
             let mut bytes = [0u8; CYCLE_LEN];
             bytes[2] = count;
-            bytes[7..14].copy_from_slice(&first);
-            bytes[14..].copy_from_slice(&second);
+            bytes[7..].copy_from_slice(list.as_flattened());
             Cycle::from(&bytes).fingers
         };
-        let both = [Some((300, -100)), Some((50, -512))];
-        assert_eq!(cycle(2, first, second), Some(Fingers::Several { count: 2, places: both }));
-        assert_eq!(cycle(3, first, second), Some(Fingers::Several { count: 3, places: both }));
-        // The second of the two sits in a later place, which is not read: a
-        // third finger was down and lifted.
-        let nobody = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0];
-        assert_eq!(cycle(2, first, nobody), Some(Fingers::Several { count: 2, places: [both[0], None] }));
+        let (a, b) = (Some((300, -100)), Some((50, -512)));
+        let both = [a, b, None, None, None];
+        let list = [first, second, nobody, nobody, nobody];
+        assert_eq!(cycle(2, list), Some(Fingers::Several { count: 2, places: both }));
+        // Of three, the first lifted: the two left keep their places.
+        let list = [nobody, second, first, nobody, nobody];
+        assert_eq!(cycle(2, list), Some(Fingers::Several { count: 2, places: [None, b, a, None, None] }));
         // As read from a TPS65 in low power, with nothing on it.
         let nowhere = [0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0];
-        assert_eq!(cycle(3, nowhere, nowhere), None);
+        assert_eq!(cycle(3, [nowhere, nowhere, nobody, nobody, nobody]), None);
+        assert_eq!(cycle(3, [first, second, nowhere, nobody, nobody]), None);
     }
 
     #[test]

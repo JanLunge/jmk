@@ -2642,11 +2642,71 @@ fn two_fingers_scroll_and_glide_on_a_trackpad_that_points() {
     assert_eq!((y, wheel, pan), (0, 0, 0));
 }
 
+/// A second finger that lands and lifts again at once, as for a tap, does
+/// not let the pointer glide on from what the first moved before.
+#[test]
+fn a_second_finger_that_lands_and_lifts_does_not_glide_the_pointer() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    rig.kb.touch_pointer(0, Some(true));
+    for _ in 0..5 {
+        rig.kb.move_pointer(0, 20, 0);
+        rig.run(10);
+    }
+    assert_eq!(mouse_total(&mut rig), (100, 0, 0, 0));
+    // Two fingers, not moved far enough to tell a tap from a scroll.
+    rig.kb.scroll_pointer(0, 0, 0);
+    rig.run(10);
+    rig.kb.touch_pointer(0, Some(false));
+    rig.run(1000);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+#[test]
+fn two_fingers_scroll_also_with_the_roles_swapped() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    let swap = Action::Basic(Basic::Pointing(PointingKey::SwapRoles));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [swap].into_iter().collect() });
+    rig.run(10);
+    rig.kb.set_key(0, true);
+    rig.run(5);
+    rig.kb.set_key(0, false);
+    rig.run(5);
+    // One finger scrolls now, two still do.
+    rig.kb.move_pointer(0, 0, -20);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 2, 0));
+    rig.kb.scroll_pointer(0, 0, -20);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 2, 0));
+}
+
 #[test]
 fn two_fingers_on_the_other_halfs_trackpad_scroll_on_the_typing_half() {
     let (mut left, mut right) = split_pair();
     right.ok(pointers(&[pad(false)]));
     run_both(&mut left, &mut right, 400);
+    left.kb.take_host_events();
+    for _ in 0..10 {
+        right.kb.scroll_pointer(0, 0, -5);
+        run_both(&mut left, &mut right, 1);
+    }
+    run_both(&mut left, &mut right, 20);
+    assert_eq!(mouse_total(&mut left), (0, 0, 5, 0));
+    // With the roles swapped on the typing half, two fingers still scroll.
+    let swap = Action::Basic(Basic::Pointing(PointingKey::SwapRoles));
+    for half in [&mut left, &mut right] {
+        half.ok(Request::SetActions { layer: 0, pos: 0, actions: [swap].into_iter().collect() });
+    }
+    run_both(&mut left, &mut right, 400);
+    left.kb.set_key(0, true);
+    run_both(&mut left, &mut right, 5);
+    left.kb.set_key(0, false);
+    run_both(&mut left, &mut right, 5);
     left.kb.take_host_events();
     for _ in 0..10 {
         right.kb.scroll_pointer(0, 0, -5);

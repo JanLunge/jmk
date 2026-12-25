@@ -45,6 +45,10 @@ describe('the glide slider', () => {
     expect(frictionNotch(NEVER)).toBe(FRICTIONS.length - 1)
   })
 
+  it('has a notch at the default', () => {
+    expect(FRICTIONS[frictionNotch(SETTING_DEFAULTS.GlideFriction)]).toBe(SETTING_DEFAULTS.GlideFriction)
+  })
+
   it('says how long a flick glides', () => {
     expect(glideLength(0)).toBe('glides on until you touch the trackpad')
     expect(glideLength(102)).toBe('glides about 1.7 s')

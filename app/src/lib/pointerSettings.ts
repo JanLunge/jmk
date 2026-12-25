@@ -45,9 +45,11 @@ const STOPS = 64
  * Friction for each notch of the glide slider: 0, which cruises until a touch,
  * then 0.5% to 100%. How far a flick glides goes as 1 ÷ friction, so each notch
  * has the same share more than the one before, and every notch feels the same
- * size.
+ * size. The notch nearest the firmware's default is the default exactly, so
+ * going back to it takes the setting out of the list.
  */
 export const FRICTIONS = [0, ...Array.from({ length: STOPS - 1 }, (_, notch) => Math.round(16 * 200 ** (notch / (STOPS - 2))))]
+FRICTIONS[frictionNotch(SETTING_DEFAULTS.GlideFriction)] = SETTING_DEFAULTS.GlideFriction
 
 /** The notch of the glide slider nearest to a friction. */
 export function frictionNotch(friction: number): number {
