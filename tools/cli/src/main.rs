@@ -51,6 +51,7 @@ use jmk_proto::{
     Chip,
     DeviceMessage,
     DiodeDirection,
+    Encoders,
     Event,
     HardwareConfig,
     I2cPins,
@@ -146,6 +147,7 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             let mut keyboard = open()?;
             let hardware = keyboard.hardware()?;
             println!("{hardware:#?}");
+            println!("{:#?}", keyboard.encoders()?);
             let Response::LayerCount(layers) = keyboard.request(Request::GetLayerCount)? else { return unexpected() };
             let Response::Actions(actions) = keyboard.request(Request::GetActions { layer: 0, pos: 0 })? else {
                 return unexpected();
@@ -178,7 +180,7 @@ fn run(device: Option<&str>, args: &[&str]) -> Result<()> {
             let mut keyboard = open()?;
             let mut hardware = keyboard.hardware()?;
             hardware.reserved_pins = if *pins == "none" { Default::default() } else { pin_list(pins)? };
-            keyboard.ok(Request::SetHardware(hardware))
+            keyboard.set_hardware(hardware)
         }
         ["keys", layer, usages] => {
             let layer = layer.parse().map_err(|_| format!("bad layer {layer}"))?;
@@ -470,6 +472,35 @@ impl Keyboard {
         }
     }
 
+    /// The knobs. Firmware from before their list (protocol 34) has them in
+    /// the hardware configuration instead, and gets an empty list here.
+    fn encoders(&mut self) -> Result<Encoders> {
+        if self.info()?.protocol < 35 {
+            return Ok(Encoders::new());
+        }
+        match self.request(Request::GetEncoders)? {
+            Response::Encoders(encoders) => Ok(encoders),
+            _ => unexpected(),
+        }
+    }
+
+    /// Change the hardware configuration and keep the knobs, which setting it
+    /// clears. If they do not fit the new wiring, the old one is put back.
+    fn set_hardware(&mut self, hardware: HardwareConfig) -> Result<()> {
+        let encoders = self.encoders()?;
+        if encoders.is_empty() {
+            return self.ok(Request::SetHardware(hardware));
+        }
+        let hardware_before = self.hardware()?;
+        self.ok(Request::SetHardware(hardware))?;
+        if let Err(error) = self.ok(Request::SetEncoders(encoders.clone())) {
+            self.ok(Request::SetHardware(hardware_before))?;
+            self.ok(Request::SetEncoders(encoders))?;
+            return Err(format!("the knobs do not fit this wiring, so the old one was put back; {error}"));
+        }
+        Ok(())
+    }
+
     fn pointers(&mut self) -> Result<jmk_proto::Vec<PointerStatus, { jmk_proto::MAX_POINTERS }>> {
         match self.request(Request::GetPointers)? {
             Response::Pointers(list) => Ok(list),
@@ -485,7 +516,7 @@ impl Keyboard {
 
     fn set_matrix(&mut self, matrix: MatrixConfig) -> Result<()> {
         let hardware = HardwareConfig { matrix, ..self.hardware()? };
-        self.ok(Request::SetHardware(hardware))
+        self.set_hardware(hardware)
     }
 
     fn print_events(&mut self, duration: Duration) {

@@ -15,6 +15,7 @@ import type {
   Wireless,
   WirelessStatus,
   HardwareConfig,
+  SentHardware,
   HoldTapProfile,
   Info,
   KeyGeometry,
@@ -35,6 +36,7 @@ import type {
   TapDance,
 } from './protocol'
 import { describeError, LIMITS, NO_SCAN, type ScanConfig } from './protocol'
+import { encoderOnPins, pinsOfEncoder } from './definition'
 import type { Transport } from './transport'
 import { bridge } from './wasm'
 
@@ -86,6 +88,8 @@ export const indicatorLimit = (protocol: number) => (protocol < INDICATOR_LEVELS
 export const FIND_SENSORS_PROTOCOL = 26
 /** Firmware with tap dances: keys that do different things on one, two, three or four taps, and held. */
 export const TAP_DANCE_PROTOCOL = 34
+/** Firmware that keeps its knobs in a list of their own, apart from the hardware. */
+export const ENCODERS_PROTOCOL = 35
 /** Hosts a keyboard with a radio keeps, one per profile (jmk-proto `BLUETOOTH_PROFILES`). */
 export const BLUETOOTH_PROFILES = 4
 let nextChannel = 1
@@ -235,7 +239,8 @@ export class KeyboardClient {
 
   /** The wiring, with the groups of switches beyond the first where the firmware knows of them. */
   async hardware(): Promise<HardwareConfig> {
-    const hardware: HardwareConfig = await this.expect('GetHardware', 'Hardware')
+    const sent: SentHardware = await this.expect('GetHardware', 'Hardware')
+    const hardware: HardwareConfig = { ...sent, encoders: sent.encoders.map(encoderOnPins) }
     if (this.protocol < MORE_WIRING_PROTOCOL) return hardware
     const more: MatrixConfig[] = await this.expect('GetMoreWiring', 'MoreWiring')
     if (more.length) hardware.more = more
@@ -245,39 +250,52 @@ export class KeyboardClient {
     if (this.protocol < SCAN_PROTOCOL) return hardware
     const scan: ScanConfig = await this.expect('GetScan', 'Scan')
     if (!isUsualScan(scan)) hardware.scan = scan
+    if (this.protocol < ENCODERS_PROTOCOL) return hardware
+    hardware.encoders = await this.expect('GetEncoders', 'Encoders')
     return hardware
   }
 
   async setHardware(hardware: HardwareConfig): Promise<void> {
-    const { more = [], doubles = [], scan = NO_SCAN, ...first } = hardware
+    const { more = [], doubles = [], scan = NO_SCAN, encoders, ...rest } = hardware
+    const onPins = encoders.flatMap(pinsOfEncoder)
+    if (this.protocol < ENCODERS_PROTOCOL && onPins.length < encoders.length) {
+      throw new KeyboardError("This keyboard's firmware is too old for a knob that is wired like this one. Update the firmware first.")
+    }
     if (this.protocol < SCAN_PROTOCOL && !isUsualScan(scan)) {
       throw new KeyboardError("This keyboard's firmware is too old for keys that open when pressed. Update the firmware first.")
     }
-    const matrix = first.matrix
-    const duplex = [matrix, ...more].some((part) => part !== 'None' && 'Matrix' in part && part.Matrix.diodes === 'Both')
+    const duplex = [rest.matrix, ...more].some((part) => part !== 'None' && 'Matrix' in part && part.Matrix.diodes === 'Both')
     const tooOld = new KeyboardError("This keyboard's firmware is too old for this wiring. Update the firmware first.")
     if (this.protocol < MORE_WIRING_PROTOCOL) {
       if (more.length || duplex) throw tooOld
-      return this.ok({ SetHardware: first })
+      return this.ok({ SetHardware: { ...rest, encoders: onPins } })
     }
     if (more.length > moreWiringLimit(this.protocol) || (doubles.length && this.protocol < MANY_GROUPS_PROTOCOL)) throw tooOld
-    // The keyboard checks each part against what it holds, so the old extra
-    // groups go first: their pins may be wanted elsewhere now.
-    const before: MatrixConfig[] = await this.expect('GetMoreWiring', 'MoreWiring')
-    const doublesBefore: number[] = this.protocol < MANY_GROUPS_PROTOCOL ? [] : await this.expect('GetDoubles', 'Doubles')
-    if (before.length) await this.ok({ SetMoreWiring: [] })
+    const before = await this.hardware()
     try {
-      await this.ok({ SetHardware: first })
-      if (more.length) await this.ok({ SetMoreWiring: more })
-      // Last: the keyboard forgets them whenever the wiring is set.
-      if (doubles.length) await this.ok({ SetDoubles: doubles })
-      if (this.protocol >= SCAN_PROTOCOL) await this.ok({ SetScan: scan })
+      await this.sendWiring(hardware)
     } catch (error) {
-      if (before.length) await this.ok({ SetMoreWiring: before }).catch(() => {})
-      if (doublesBefore.length) await this.ok({ SetDoubles: doublesBefore }).catch(() => {})
+      await this.sendWiring(before).catch(() => {})
       throw error
     }
   }
+
+  /** Every part of the wiring, one request after the other. When one is refused, the parts before it stay. */
+  private async sendWiring({ more = [], doubles = [], scan = NO_SCAN, encoders, ...rest }: HardwareConfig): Promise<void> {
+    const hasEncoderList = this.protocol >= ENCODERS_PROTOCOL
+    // The keyboard checks each part against what it holds, so the old extra
+    // groups go first: their pins may be wanted elsewhere now.
+    const moreBefore: MatrixConfig[] = await this.expect('GetMoreWiring', 'MoreWiring')
+    if (moreBefore.length) await this.ok({ SetMoreWiring: [] })
+    await this.ok({ SetHardware: { ...rest, encoders: hasEncoderList ? [] : encoders.flatMap(pinsOfEncoder) } })
+    if (more.length) await this.ok({ SetMoreWiring: more })
+    // After the wiring: the keyboard forgets them whenever that is set.
+    if (doubles.length) await this.ok({ SetDoubles: doubles })
+    if (this.protocol >= SCAN_PROTOCOL) await this.ok({ SetScan: scan })
+    // After every group of switches: a knob can be part of any matrix.
+    if (encoders.length && hasEncoderList) await this.ok({ SetEncoders: encoders })
+  }
+
   layerCount = (): Promise<number> => this.expect('GetLayerCount', 'LayerCount')
   setLayerCount = (count: number) => this.shared({ SetLayerCount: count })
   profiles = (): Promise<HoldTapProfile[]> => this.expect('GetHoldTapProfiles', 'HoldTapProfiles')

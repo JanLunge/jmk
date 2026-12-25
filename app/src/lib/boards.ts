@@ -1,7 +1,8 @@
 // Controller boards the configurator can draw. A board says which chip pins
 // are reachable and where, so the user can point at real solder pads.
 
-import type { Battery, Mcu, Pin } from './protocol'
+import { pinsOf } from './collector'
+import type { Battery, Contact, Encoder, Mcu, Pin } from './protocol'
 
 export interface Pad {
   /** Printed name on the board. */
@@ -251,4 +252,10 @@ export function wirablePins(board: Board, usablePins: number): Pin[] {
 export function pinLabel(board: Board | undefined, pin: Pin): string {
   const pad = board && boardPads(board).find((candidate) => candidate.pin === pin)
   return pad?.label ?? (board?.mcu === 'Nrf52840' ? `P${pin < 32 ? 0 : 1}.${String(pin % 32).padStart(2, '0')}` : `GP${pin}`)
+}
+
+/** Where a knob is connected, one contact after the other: "GP10 + GP11", or "GP5–GP0 + GP4–GP0" in a matrix. */
+export function encoderLabel(board: Board | undefined, encoder: Encoder): string {
+  const label = (contact: Contact) => pinsOf(contact).map((pin) => pinLabel(board, pin)).join('–')
+  return `${label(encoder.a)} + ${label(encoder.b)}`
 }

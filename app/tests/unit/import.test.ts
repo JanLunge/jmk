@@ -83,7 +83,7 @@ describe('a QMK keyboard', () => {
     expect(definition.mcu).toBe('Rp2040')
     expect(left.matrix).toEqual({ Matrix: { rows: [4, 5], cols: [6, 7, 8], diodes: 'Col2Row' } })
     expect(right.matrix).toEqual(left.matrix)
-    expect(left.encoders).toEqual([{ a: 10, b: 11, steps_per_detent: 4 }])
+    expect(left.encoders).toEqual([{ a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }])
     expect(right.encoders).toEqual([])
     expect(left.split).toEqual({ Half: { link: { Uart: { tx: 0, rx: 1 } }, offset: 0 } })
     expect(right.split).toEqual({ Half: { link: { Uart: { tx: 0, rx: 1 } }, offset: rightStart } })

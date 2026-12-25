@@ -95,26 +95,40 @@ const MAX_POSITIONS = 128
  * matrices first. Keys that join two pins and share none with the rest (the
  * push switch of a knob on two pins of its own, say) are a matrix of their
  * own, as long as the keyboard has room for another group (`groups` in all).
+ *
+ * `knobs` are the contacts of the knobs. Those that join two pins are read
+ * with the matrix, so it gets their rows and columns too, even where no key
+ * was pressed on them.
  */
-export function inferWiring(keys: KeySignature[], groups: number = LIMITS.moreWiring + 1, closedAtRest: Contact[] = []): InferResult {
+export function inferWiring(
+  keys: KeySignature[],
+  groups: number = LIMITS.moreWiring + 1,
+  closedAtRest: Contact[] = [],
+  knobs: Contact[] = [],
+): InferResult {
   if (keys.length === 0) return { ok: false, problem: 'No keys were pressed yet.' }
   const indexed = keys.map((key, index) => ({ key, index }))
+  const knobLinks = knobs.flatMap((contact) => ('Link' in contact ? [{ key: { kind: 'link' as const, ...contact.Link, diode: true } }] : []))
   const parts: Part[] = []
 
   const direct = (['ground', 'supply'] as const).map((kind) => indexed.filter(({ key }) => key.kind === kind)).filter((group) => group.length)
-  const links = indexed.filter(({ key }) => key.kind === 'link') as { key: LinkKey; index: number }[]
+  const links = [...indexed.filter(({ key }) => key.kind === 'link'), ...knobLinks] as { key: LinkKey; index?: number }[]
   const islands = islandsOf(links)
   // More islands than groups to read them in: the smallest share a matrix,
   // which then has crossings without a key.
   const room = Math.max(1, groups - direct.length)
   const shared = islands.length > room
   const matrices = shared ? [...islands.slice(0, room - 1), islands.slice(room - 1).flat()] : islands
-  const linksAtRest = closedAtRest.flatMap((contact) => ('Link' in contact ? [contact.Link] : []))
+  // A knob can rest with a contact closed.
+  const knobContacts = new Set(knobs.map(contactKey))
+  const linksAtRest = closedAtRest.flatMap((contact) => ('Link' in contact && !knobContacts.has(contactKey(contact)) ? [contact.Link] : []))
   for (const [n, group] of matrices.entries()) {
-    const matrix = inferMatrix(group.map(({ key }) => key), linksAtRest)
+    const pressed = group.filter((entry): entry is { key: LinkKey; index: number } => entry.index !== undefined)
+    const turned = group.filter(({ index }) => index === undefined)
+    const matrix = inferMatrix(pressed.map(({ key }) => key), linksAtRest, turned.map(({ key }) => key))
     if ('problem' in matrix) return { ok: false, problem: matrix.problem }
     if (shared && n === matrices.length - 1) matrix.notes.push('Its keys are on pins apart from each other, so some of its crossings have no key.')
-    parts.push({ ...matrix, keys: group.map(({ index }, i) => ({ key: index, local: matrix.positions[i] })) })
+    parts.push({ ...matrix, keys: pressed.map(({ index }, i) => ({ key: index, local: matrix.positions[i] })) })
   }
   for (const group of direct) {
     const activeHigh = group[0].key.kind === 'supply'
@@ -228,6 +242,8 @@ function islandsOf<T extends { key: LinkKey }>(keys: T[]): T[][] {
 function inferMatrix(
   keys: LinkKey[],
   closedAtRest: { driven: Pin; sensed: Pin }[],
+  /** The contacts of knobs in this matrix: they need its lines, but are no keys. */
+  knobs: LinkKey[],
 ): { config: MatrixConfig; positions: number[]; size: number; doubles: number[]; notes: string[]; closed: number[] } | { problem: string } {
   const withDiodes = keys.filter((key) => key.diode)
   const without = keys.length - withDiodes.length
@@ -238,7 +254,7 @@ function inferMatrix(
   // ends up when all diodes point the same way. It starts from a key with a
   // diode where there is one: only such a key says which pin that is.
   const side = new Map<Pin, 0 | 1>()
-  const pending = new Set([...withDiodes, ...keys.filter((key) => !key.diode)])
+  const pending = new Set([...withDiodes, ...knobs, ...keys.filter((key) => !key.diode)])
   while (pending.size) {
     let progressed = false
     for (const key of pending) {
@@ -267,7 +283,7 @@ function inferMatrix(
   const cols = drivenAreRows ? sensedPins : drivenPins
   // With diodes, a key whose low pin is on side 1 conducts the other way.
   const backwards = (key: LinkKey) => key.diode && side.get(key.driven) === 1
-  const duplex = keys.some(backwards)
+  const duplex = [...keys, ...knobs].some(backwards)
   // The firmware drives rows for Col2Row and columns for Row2Col.
   const diodes: DiodeDirection = duplex ? 'Both' : drivenAreRows ? 'Col2Row' : 'Row2Col'
   const crossings = rows.length * cols.length

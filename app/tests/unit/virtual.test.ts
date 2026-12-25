@@ -14,6 +14,7 @@ import { layerHex, onWith } from '../../src/lib/layers'
 import { gridLayout } from '../../src/lib/layout'
 import { parseDefinition } from '../../src/lib/definition'
 import { addKey, alignHalves, applyDefinition, canTuneCombos, knobPositions, setCombos, needsRestart, save, setIndicators, setLayerWith, setLighting, openSession, setAction, setHardware, setLayerCount, starterLayout, setLayout, type Session } from '../../src/lib/session'
+import { CHEAPINO } from './cheapino'
 import { starterAction } from './keys'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
@@ -286,8 +287,8 @@ describe('a keyboard that comes back', () => {
 describe('virtual knob pad', () => {
   it('lets the app find the knob pins while probing', async () => {
     const { session, transport } = await open('knobpad')
-    const finder = new KnobFinder(new Set())
-    let found: [number, number] | undefined
+    const finder = new KnobFinder()
+    let found: ReturnType<KnobFinder['update']>
     const seen: Contact[][] = []
     session.client.onProbe = (contacts) => {
       seen.push(contacts)
@@ -300,7 +301,105 @@ describe('virtual knob pad', () => {
       advanceVirtualTime(140)
     }
     expect(seen.length).toBeGreaterThan(0)
-    expect(found?.slice().sort()).toEqual([10, 11])
+    expect(found?.map((contact) => ('Ground' in contact ? contact.Ground : contact)).sort()).toEqual([10, 11])
+  })
+
+  it('adds no keys when a knob with pull-up resistors is turned on after it was found', async () => {
+    // Four keys, the knob's two contacts, and the resistors that tie its pins to supply for good.
+    const [A, B] = [4, 5]
+    const resistors = [6, 7]
+    const switches: Wire[] = [...[2, 3, 4, 5, 10, 11].map((pin) => ({ Ground: pin })), { Supply: 10 }, { Supply: 11 }]
+    const transport = new VirtualTransport('Knob with pull-ups', { switches, encoders: [] }, uid++)
+    const session = await during(openSession(transport))
+    resistors.forEach((index) => transport.setKey(index, true))
+
+    let now = 0
+    const collector = new KeyCollector(() => now)
+    let listen = (contacts: Contact[]) => collector.update(contacts)
+    session.client.onProbe = (contacts) => listen(contacts)
+    await during(session.client.startProbe([...Array(23).keys()]))
+    const wait = (ms: number) => {
+      advanceVirtualTime(ms)
+      now += ms
+    }
+    /** At a hand's pace: each contact is seen on its own. */
+    const turn = (clicks: number) => {
+      const steps: [number, boolean][] = [[A, true], [B, true], [A, false], [B, false]]
+      for (let click = 0; click < clicks; click++) {
+        for (const [index, closed] of steps) {
+          transport.setKey(index, closed)
+          wait(100)
+        }
+      }
+    }
+    wait(600)
+    expect(collector.stuck).toEqual([{ Supply: 10 }, { Supply: 11 }])
+    for (let index = 0; index < 4; index++) {
+      transport.setKey(index, true)
+      wait(100)
+      transport.setKey(index, false)
+      wait(100)
+    }
+    expect(collector.keys).toHaveLength(4)
+
+    const finder = new KnobFinder()
+    let found: ReturnType<KnobFinder['update']>
+    listen = (contacts) => (found ??= finder.update(contacts))
+    turn(3)
+    expect(found).toEqual([{ Ground: 10 }, { Ground: 11 }])
+
+    collector.setKnobContacts(found!)
+    listen = (contacts) => collector.update(contacts)
+    turn(3)
+    expect(collector.keys).toEqual([2, 3, 4, 5].map((pin) => ({ kind: 'ground', pin })))
+    expect(collector.confused).toBe(false)
+  })
+})
+
+describe('virtual Cheapino', () => {
+  it('finds the knob in the matrix and adds no keys for it', async () => {
+    const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, uid++)
+    const session = await during(openSession(transport))
+    let now = 0
+    const wait = (ms: number) => {
+      advanceVirtualTime(ms)
+      now += ms
+    }
+    const collector = new KeyCollector(() => now)
+    let listen = (contacts: Contact[]) => collector.update(contacts)
+    session.client.onProbe = (contacts) => listen(contacts)
+    await during(session.client.startProbe(CHEAPINO.pins))
+    /** At a hand's pace: each contact is seen on its own, and both together between. */
+    const turn = (clicks: number) => {
+      const steps: [number, boolean][] = [[CHEAPINO.a, true], [CHEAPINO.b, true], [CHEAPINO.a, false], [CHEAPINO.b, false]]
+      for (let click = 0; click < clicks; click++) {
+        for (const [index, closed] of steps) {
+          transport.setKey(index, closed)
+          wait(100)
+        }
+      }
+    }
+    wait(600)
+    for (const index of CHEAPINO.keys) {
+      transport.setKey(index, true)
+      wait(100)
+      transport.setKey(index, false)
+      wait(100)
+    }
+    const pressed = [...collector.keys]
+    expect(pressed).toHaveLength(13)
+
+    // Both of these are checked, whether or not the first holds.
+    const finder = new KnobFinder()
+    let found: ReturnType<KnobFinder['update']>
+    listen = (contacts) => (found ??= finder.update(contacts))
+    turn(3)
+    expect.soft(found, 'the knob that was found').toEqual(CHEAPINO.turns)
+    if (found) collector.setKnobContacts(found)
+
+    listen = (contacts) => collector.update(contacts)
+    turn(3)
+    expect.soft(collector.keys, 'the keys after turning the knob').toEqual(pressed)
   })
 })
 
@@ -309,7 +408,7 @@ describe('lights', () => {
     const { session, transport } = await open('knobpad')
     const hardware = {
       matrix: { Direct: { pins: [2, 3, 4, 5], active_high: false } },
-      reserved_pins: [], debounce_ms: 5, encoders: [{ a: 10, b: 11, steps_per_detent: 4 }], split: 'None' as const,
+      reserved_pins: [], debounce_ms: 5, encoders: [{ a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }], split: 'None' as const,
     }
     await during(setHardware(session, hardware))
     await during(setLayout(session, starterLayout(hardware)))

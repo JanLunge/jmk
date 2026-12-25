@@ -28,6 +28,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         validate(
             &self.config.hardware,
             &self.config.more_wiring,
+            &self.config.encoders,
             &self.config.lighting,
             board,
             self.config.parts(),
@@ -46,6 +47,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         validate(
             &self.config.hardware,
             &self.config.more_wiring,
+            &self.config.encoders,
             &lighting,
             board_pins(&self.config.indicators, &self.config.power, self.config.light_power),
             self.config.parts(),
@@ -68,6 +70,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         validate(
             &self.config.hardware,
             &self.config.more_wiring,
+            &self.config.encoders,
             &self.config.lighting,
             board_pins(&indicators, &self.config.power, self.config.light_power),
             self.config.parts(),

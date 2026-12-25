@@ -12,8 +12,8 @@ import DisplayCard from '../components/DisplayCard.vue'
 import { app, attempt, cabled, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
 import { planAddedKey } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
-import { boardsFor, findBoard, pinLabel, wirablePins } from '../lib/boards'
-import { KeyCollector } from '../lib/collector'
+import { boardsFor, encoderLabel, findBoard, pinLabel, wirablePins } from '../lib/boards'
+import { encoderContacts, encoderPins, KeyCollector } from '../lib/collector'
 import { desktop } from '../lib/desktop'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
 import { PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
@@ -90,6 +90,8 @@ const roles = computed(() => {
   const map = new Map<Pin, PinRole>()
   const { reserved_pins, encoders } = hardware.value
   reserved_pins.forEach((pin) => map.set(pin, 'reserved'))
+  // Before the keys: the pins of a knob in the matrix are shown as its rows and columns.
+  encoders.flatMap(encoderPins).forEach((pin) => map.set(pin, 'encoder'))
   for (const part of wiringParts(hardware.value)) {
     if (part === 'None') continue
     if ('Direct' in part) part.Direct.pins.forEach((pin) => map.set(pin, 'direct'))
@@ -98,7 +100,6 @@ const roles = computed(() => {
       part.Matrix.cols.forEach((pin) => map.set(pin, 'col'))
     }
   }
-  encoders.forEach((e) => [e.a, e.b].forEach((pin) => map.set(pin, 'encoder')))
   const link = linkPins(hardware.value)
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
   props.session.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
@@ -170,6 +171,7 @@ const probePins = computed(() => {
 async function startAdding() {
   addProblem.value = ''
   collector = new KeyCollector()
+  collector.setKnobContacts(hardware.value.encoders.flatMap(encoderContacts))
   props.session.client.onProbe = onAddProbe
   const started = await attempt(async () => {
     await props.session.client.startProbe(probePins.value)
@@ -563,7 +565,7 @@ async function toBootloader(erase = false) {
         <h2>Knobs</h2>
         <div v-for="(encoder, index) in hardware.encoders" :key="index" class="row">
           <span class="chip">knob {{ index + 1 }}</span>
-          <span class="mono">{{ name(encoder.a) }} + {{ name(encoder.b) }}</span>
+          <span class="mono">{{ encoderLabel(board, encoder) }}</span>
           <button class="btn small" :data-test="'reverse-' + index" @click="patchEncoder(index, true)">Reverse direction</button>
           <label class="row small">
             <select class="input" :value="encoder.steps_per_detent" @change="patchEncoder(index, false, Number(($event.target as HTMLSelectElement).value))">

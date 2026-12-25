@@ -5,13 +5,14 @@
 import BoardThumb from '../../components/BoardThumb.vue'
 import KeyboardView from '../../components/KeyboardView.vue'
 import SplitPicture from '../../components/SplitPicture.vue'
-import { pinLabel } from '../../lib/boards'
+import { encoderLabel } from '../../lib/boards'
 import { desktop } from '../../lib/desktop'
+import { contactKey } from '../../lib/infer'
 import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuesses, knownMore, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob } = useWizard()
+const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuesses, knownMore, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob, removeKnob } = useWizard()
 </script>
 
 <template>
@@ -130,10 +131,10 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
     </Transition>
     <div class="knobs col">
       <template v-for="half in ordered" :key="half.id">
-        <div v-for="(encoder, index) in setupOf(half).encoders" :key="encoder.a" class="row centre-row">
+        <div v-for="(encoder, index) in setupOf(half).encoders" :key="contactKey(encoder.a)" class="row centre-row">
           <span class="chip">knob {{ index + 1 }}<template v-if="isSplit"> · {{ sideName(half).toLowerCase() }}</template></span>
-          <span class="mono">{{ pinLabel(boardOf(half), encoder.a) }} + {{ pinLabel(boardOf(half), encoder.b) }}</span>
-          <button class="btn small ghost" @click="setupOf(half).encoders.splice(index, 1)">remove</button>
+          <span class="mono">{{ encoderLabel(boardOf(half), encoder) }}</span>
+          <button class="btn small ghost" @click="removeKnob(half, index)">remove</button>
         </div>
       </template>
       <div v-if="findingKnob" class="note">

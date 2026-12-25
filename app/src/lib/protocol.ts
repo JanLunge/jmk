@@ -128,9 +128,17 @@ export type MatrixConfig =
   | { Direct: { pins: Pin[]; active_high: boolean } }
   | { Matrix: { rows: Pin[]; cols: Pin[]; diodes: DiodeDirection } }
 
+/** A knob on two pins of its own, as firmware before protocol 35 and older keyboard files have it. */
 export interface EncoderConfig {
   a: Pin
   b: Pin
+  steps_per_detent: number
+}
+
+/** A knob: what each of its two contacts connects. */
+export interface Encoder {
+  a: Contact
+  b: Contact
   steps_per_detent: number
 }
 
@@ -161,9 +169,12 @@ export interface HardwareConfig {
   scan?: ScanConfig
   reserved_pins: Pin[]
   debounce_ms: number
-  encoders: EncoderConfig[]
+  encoders: Encoder[]
   split: SplitConfig
 }
+
+/** The wiring as `GetHardware` and `SetHardware` carry it. */
+export type SentHardware = Omit<HardwareConfig, 'encoders'> & { encoders: EncoderConfig[] }
 
 /**
  * `inverted`: this board's own switch positions (from 0 on each half) that
@@ -469,7 +480,7 @@ export type Request =
   | 'GetInfo'
   | { Reboot: { bootloader: boolean } }
   | 'GetHardware'
-  | { SetHardware: HardwareConfig }
+  | { SetHardware: SentHardware }
   | 'GetLayerCount'
   | { SetLayerCount: number }
   | { GetActions: { layer: number; pos: number } }
@@ -559,6 +570,9 @@ export type Request =
   /** The tap dance with this index (protocol 34). */
   | { GetTapDance: number }
   | { SetTapDance: { index: number; dance: TapDance } }
+  /** Every knob, also those in the matrix (protocol 35). */
+  | 'GetEncoders'
+  | { SetEncoders: Encoder[] }
 
 export type DeviceError =
   | 'Malformed'
@@ -576,7 +590,7 @@ export type Response =
   | 'Ok'
   | { Error: DeviceError }
   | { Info: Info }
-  | { Hardware: HardwareConfig }
+  | { Hardware: SentHardware }
   | { LayerCount: number }
   | { Actions: Action[] }
   | { HoldTapProfiles: HoldTapProfile[] }
@@ -607,6 +621,7 @@ export type Response =
   | { DisplayLook: DisplayLook }
   | { DisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
   | { TapDance: TapDance }
+  | { Encoders: Encoder[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

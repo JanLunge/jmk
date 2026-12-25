@@ -50,8 +50,9 @@ use serde::{
 /// and an OLED display, [`Request::SetDisplay`]; 33 how the display looks
 /// and when it dims and goes dark, [`Request::SetDisplayLook`], and a
 /// picture for it, [`Request::SetDisplayPicture`]; 34 tap dances,
-/// [`jmk_core::Action::TapDance`] and [`Request::SetTapDance`].
-pub const PROTOCOL_VERSION: u16 = 34;
+/// [`jmk_core::Action::TapDance`] and [`Request::SetTapDance`]; 35 encoders in
+/// the matrix, [`Request::SetEncoders`].
+pub const PROTOCOL_VERSION: u16 = 35;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -163,8 +164,7 @@ impl MatrixConfig {
     }
 }
 
-/// A rotary encoder. Each one adds two positions after the switches:
-/// counter-clockwise, then clockwise. A detent acts as a tap on that position.
+/// An encoder on two pins of its own, as [`HardwareConfig`] carries it; see [`Encoder`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncoderConfig {
     pub a: Pin,
@@ -172,6 +172,38 @@ pub struct EncoderConfig {
     /// Signal changes per click, usually 4 (sometimes 2).
     pub steps_per_detent: u8,
 }
+
+/// A rotary encoder. Each one adds two positions after the switches:
+/// counter-clockwise, then clockwise. A detent acts as a tap on that position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Encoder {
+    /// What the contact connects, as wiring detection reports it: a pin of its
+    /// own to ground, or a crossing of the matrix, as on the Cheapino v2.
+    pub a: Contact,
+    pub b: Contact,
+    /// Signal changes per click, usually 4 (sometimes 2).
+    pub steps_per_detent: u8,
+}
+
+impl Encoder {
+    /// The pins that only this encoder uses.
+    pub fn own_pins(&self) -> impl Iterator<Item = Pin> {
+        [self.a, self.b].into_iter().filter_map(|contact| match contact {
+            Contact::Ground(pin) => Some(pin),
+            _ => None,
+        })
+    }
+}
+
+impl From<EncoderConfig> for Encoder {
+    fn from(EncoderConfig { a, b, steps_per_detent }: EncoderConfig) -> Self {
+        Encoder { a: Contact::Ground(a), b: Contact::Ground(b), steps_per_detent }
+    }
+}
+
+/// The board's encoders. Kept apart from [`HardwareConfig`] like
+/// [`MoreWiring`], so that older saves still read.
+pub type Encoders = Vec<Encoder, MAX_ENCODERS>;
 
 /// How two halves talk to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +262,9 @@ pub struct HardwareConfig {
     /// and wiring detection never touch them.
     pub reserved_pins: Vec<Pin, MAX_RESERVED_PINS>,
     pub debounce_ms: u8,
+    /// Encoders on pins of their own, as saves up to protocol 34 hold them and
+    /// configurators may still send them. The firmware moves them to
+    /// [`Encoders`] and leaves this empty.
     pub encoders: Vec<EncoderConfig, MAX_ENCODERS>,
     pub split: SplitConfig,
 }
@@ -822,21 +857,23 @@ impl HardwareConfig {
     }
 
     /// Positions this board produces itself: switches, then two per encoder.
-    pub fn local_positions(&self, more: &[MatrixConfig]) -> usize {
-        self.switch_count(more) + 2 * self.encoders.len()
+    pub fn local_positions(&self, more: &[MatrixConfig], encoders: &[Encoder]) -> usize {
+        self.switch_count(more) + 2 * encoders.len()
     }
 
-    /// Every pin the configuration puts to use.
+    /// Empty the old list of encoders into the form they are kept in now.
+    pub fn take_encoders(&mut self) -> Encoders {
+        core::mem::take(&mut self.encoders).into_iter().map(Encoder::from).collect()
+    }
+
+    /// The pins of the switches and of the link to the other half.
     pub fn used_pins<'a>(&'a self, more: &'a [MatrixConfig]) -> impl Iterator<Item = Pin> + 'a {
         let link = match self.split.link() {
             Some(LinkConfig::Uart { tx, rx }) => [Some(tx), Some(rx)],
             Some(LinkConfig::Wire { pin }) => [Some(pin), None],
             _ => [None, None],
         };
-        self.wiring(more)
-            .flat_map(MatrixConfig::pins)
-            .chain(self.encoders.iter().flat_map(|e| [e.a, e.b]))
-            .chain(link.into_iter().flatten())
+        self.wiring(more).flat_map(MatrixConfig::pins).chain(link.into_iter().flatten())
     }
 }
 
@@ -1448,6 +1485,13 @@ pub enum Request {
         index: u8,
         dance: TapDance,
     },
+    /// Protocol 35.
+    GetEncoders,
+    /// Replace the encoders. Contacts in the matrix no longer act as keys.
+    /// Refused when a contact is neither a pin to ground nor a crossing of the
+    /// matrix, or is used twice. [`Request::SetHardware`] replaces the list
+    /// too, so this comes after the wiring. Protocol 35.
+    SetEncoders(Encoders),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1525,6 +1569,7 @@ pub enum Response {
         bytes: Vec<u8, PICTURE_CHUNK>,
     },
     TapDance(TapDance),
+    Encoders(Encoders),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

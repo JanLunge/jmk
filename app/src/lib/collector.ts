@@ -2,7 +2,7 @@
 // user presses them one after another.
 
 import { contactKey, sameKey, signatureOf, type KeySignature } from './infer'
-import type { Contact, Pin } from './protocol'
+import type { Contact, Encoder, Pin } from './protocol'
 
 /** Contacts present this long after probing starts are not keys. */
 const SETTLE_MS = 500
@@ -31,6 +31,8 @@ export class KeyCollector {
   /** Contacts from `stuck` missing from the last probe pass. */
   private opened = new Set<string>()
   private startedAt: number
+  /** The connections that the knobs found make: none of them is a key. */
+  private knobContacts = new Set<string>()
 
   constructor(private readonly now: () => number = () => performance.now()) {
     this.startedAt = now()
@@ -48,6 +50,24 @@ export class KeyCollector {
     this.previous = new Set()
     this.opened = new Set()
     this.links = []
+  }
+
+  /**
+   * Say which connections are knobs'. Keys found to make them are dropped,
+   * and they do not count from here on. Only the connections are the knob's,
+   * not their pins: a knob that is part of a matrix shares its row and
+   * columns with keys.
+   */
+  setKnobContacts(contacts: Contact[]) {
+    this.knobContacts = withPullUps(contacts)
+    for (let index = this.keys.length - 1; index >= 0; index--) {
+      if (contactsOf(this.keys[index]).some((contact) => this.isKnob(contact))) this.remove(index)
+    }
+    this.confused = false
+  }
+
+  private isKnob(contact: Contact): boolean {
+    return this.knobContacts.has(contactKey(contact))
   }
 
   /** The key connections of the last pass, as they were taken. */
@@ -93,6 +113,7 @@ export class KeyCollector {
       this.stuck = contacts
       return
     }
+    contacts = contacts.filter((contact) => !this.isKnob(contact))
     const ignored = new Set(this.stuck.map(contactKey))
     contacts = this.withoutMisreadSupply(contacts, ignored)
     const current = contacts.filter((contact) => !ignored.has(contactKey(contact)))
@@ -103,7 +124,7 @@ export class KeyCollector {
     // when pressed: a light-beam sensor, like the centre key of a Svalboard
     // finger cluster.
     const present = new Set(contacts.map(contactKey))
-    const opened = this.stuck.filter((contact) => !present.has(contactKey(contact)))
+    const opened = this.stuck.filter((contact) => !present.has(contactKey(contact)) && !this.isKnob(contact))
     const freshlyOpened = opened.filter((contact) => !this.opened.has(contactKey(contact)))
     this.opened = new Set(opened.map(contactKey))
     this.active = new Set([...current, ...opened].flatMap(pinsOf))
@@ -156,28 +177,67 @@ export class KeyCollector {
   }
 }
 
+/** The connections a key makes, or lets go of. */
+function contactsOf(key: KeySignature): Contact[] {
+  if (key.kind === 'ground') return [{ Ground: key.pin }]
+  if (key.kind === 'supply') return [{ Supply: key.pin }]
+  const { driven, sensed } = key
+  return key.diode ? [{ Link: { driven, sensed } }] : [{ Link: { driven, sensed } }, { Link: { driven: sensed, sensed: driven } }]
+}
+
 export function pinsOf(contact: Contact): Pin[] {
   if ('Ground' in contact) return [contact.Ground]
   if ('Supply' in contact) return [contact.Supply]
   return [contact.Link.driven, contact.Link.sensed]
 }
 
+export const encoderContacts = ({ a, b }: Encoder): Contact[] => [a, b]
+export const encoderPins = (encoder: Encoder): Pin[] => encoderContacts(encoder).flatMap(pinsOf)
+
 /**
- * Finds the two signal pins of a rotary knob: while it is turned, both
- * touch ground again and again.
+ * These contacts by their keys. With each one to ground goes the same pin to
+ * supply: that is how it reads while open, on a knob with pull-up resistors.
+ */
+function withPullUps(contacts: Contact[]): Set<string> {
+  const open = contacts.flatMap((contact): Contact[] => ('Ground' in contact ? [{ Supply: contact.Ground }] : []))
+  return new Set([...contacts, ...open].map(contactKey))
+}
+
+/**
+ * Finds the two contacts of a rotary knob, to ground or crossings of a
+ * matrix: while it is turned, both close again and again, at times together.
+ * Keys pressed one after the other never do the latter. A contact to supply
+ * is never a knob's: the firmware cannot read a knob wired that way (and with
+ * pull-up resistors, an open contact reads as tied to supply).
  */
 export class KnobFinder {
-  private readonly hits = new Map<Pin, number>()
-  private previous = new Set<Pin>()
+  private readonly hits = new Map<string, { contact: Contact; count: number }>()
+  private readonly together = new Set<string>()
+  private previous = new Set<string>()
 
-  constructor(private readonly exclude: Set<Pin>) {}
+  private readonly exclude: Set<string>
 
-  /** Returns the two pins once both were seen often enough. */
-  update(contacts: Contact[]): [Pin, Pin] | undefined {
-    const grounded = new Set(contacts.flatMap((c) => ('Ground' in c && !this.exclude.has(c.Ground) ? [c.Ground] : [])))
-    for (const pin of grounded) if (!this.previous.has(pin)) this.hits.set(pin, (this.hits.get(pin) ?? 0) + 1)
-    this.previous = grounded
-    const busy = [...this.hits].filter(([, count]) => count >= 2).map(([pin]) => pin)
+  /** `exclude`: contacts that cannot be this knob's. */
+  constructor(exclude: Contact[] = []) {
+    this.exclude = withPullUps(exclude)
+  }
+
+  /** Returns the two contacts once both were seen often enough. */
+  update(contacts: Contact[]): [Contact, Contact] | undefined {
+    const present = new Set(contacts.map(contactKey))
+    const closed = contacts.filter((contact) => {
+      if (this.exclude.has(contactKey(contact))) return false
+      if ('Supply' in contact) return false
+      // Both ways round at once is one switch without a diode, not two contacts.
+      return !('Link' in contact) || !present.has(contactKey({ Link: { driven: contact.Link.sensed, sensed: contact.Link.driven } }))
+    })
+    for (const contact of closed) {
+      const key = contactKey(contact)
+      if (!this.previous.has(key)) this.hits.set(key, { contact, count: (this.hits.get(key)?.count ?? 0) + 1 })
+      if (closed.length >= 2) this.together.add(key)
+    }
+    this.previous = new Set(closed.map(contactKey))
+    const busy = [...this.hits].filter(([key, { count }]) => count >= 2 && this.together.has(key)).map(([, { contact }]) => contact)
     return busy.length >= 2 ? [busy[0], busy[1]] : undefined
   }
 }

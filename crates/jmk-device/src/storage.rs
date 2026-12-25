@@ -107,6 +107,9 @@ impl<F: NorFlash> Storage<F> {
             // A save from an incompatible version may have been half applied.
             config.reset();
         }
+        if !config.hardware.encoders.is_empty() {
+            config.encoders = config.hardware.take_encoders();
+        }
         loaded
     }
 
@@ -198,8 +201,9 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     // defaults after going back to it.
     // The display's look and picture likewise, each after the one before
     // (or its absence). A picture still being sent is not kept.
-    // The tap dances come last, after all three.
-    let dances = config.tap_dances.iter().any(|dance| *dance != TapDance::EMPTY);
+    // The tap dances come after all three, and the encoders last.
+    let encoders = !config.encoders.is_empty();
+    let dances = encoders || config.tap_dances.iter().any(|dance| *dance != TapDance::EMPTY);
     let picture = !config.display_picture.is_empty() && config.display_picture.fits();
     let look = dances || picture || config.display_look != DisplayLook::DEFAULT;
     if config.display.is_some() || look {
@@ -215,6 +219,9 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     }
     if dances {
         put(buf, &mut used, &config.tap_dances)?;
+    }
+    if encoders {
+        put(buf, &mut used, &config.encoders)?;
     }
     Some(used)
 }
@@ -268,6 +275,8 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     let display_picture: DisplayPicture = if bytes.is_empty() { DisplayPicture::NONE } else { take(&mut bytes)? };
     // And those from before tap dances (protocol 33) here.
     let tap_dances = if bytes.is_empty() { [TapDance::EMPTY; MAX_TAP_DANCES] } else { take(&mut bytes)? };
+    // And those from before the list of encoders (protocol 34) here.
+    let encoders = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
@@ -298,6 +307,7 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     config.display_look = display_look;
     config.display_picture = display_picture;
     config.tap_dances = tap_dances;
+    config.encoders = encoders;
     Some(())
 }
 
@@ -615,6 +625,59 @@ mod tests {
     }
 
     #[test]
+    fn encoders_are_kept_and_only_saved_when_there_are_any() {
+        use jmk_proto::{
+            Contact,
+            Encoder,
+        };
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        let none = encode(&config, &mut buf).unwrap();
+        let encoder = Encoder {
+            a: Contact::Link { driven: 5, sensed: 0 },
+            b: Contact::Link { driven: 4, sensed: 0 },
+            steps_per_detent: 4,
+        };
+        config.encoders.push(encoder).unwrap();
+        let len = encode(&config, &mut buf).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!(loaded.encoders, [encoder]);
+        assert_eq!(loaded.tap_dances, [TapDance::EMPTY; MAX_TAP_DANCES]);
+        // A save from before them has none.
+        config.encoders.clear();
+        assert_eq!(encode(&config, &mut buf).unwrap(), none);
+        assert!(decode(&buf[..none], &mut loaded, false).is_some());
+        assert!(loaded.encoders.is_empty());
+    }
+
+    #[test]
+    fn encoders_from_a_save_before_their_list_move_into_it() {
+        use jmk_proto::{
+            Contact,
+            Encoder,
+            EncoderConfig,
+        };
+        let mut config = sample();
+        config.hardware.encoders =
+            [EncoderConfig { a: 10, b: 11, steps_per_detent: 4 }, EncoderConfig { a: 13, b: 12, steps_per_detent: 2 }]
+                .into_iter()
+                .collect();
+        let mut storage = storage();
+        storage.save(&config).unwrap();
+        let mut loaded = Box::new(Config::new());
+        assert!(storage.load(&mut loaded));
+        assert!(loaded.hardware.encoders.is_empty());
+        assert_eq!(
+            loaded.encoders,
+            [
+                Encoder { a: Contact::Ground(10), b: Contact::Ground(11), steps_per_detent: 4 },
+                Encoder { a: Contact::Ground(13), b: Contact::Ground(12), steps_per_detent: 2 },
+            ]
+        );
+    }
+
+    #[test]
     fn the_fullest_configuration_with_a_picture_fits_a_slot() {
         use jmk_core::{
             Basic,
@@ -644,6 +707,9 @@ mod tests {
         let biggest = Basic::Consumer(u16::MAX);
         config.tap_dances =
             [TapDance { taps: [biggest; 4], holds: [biggest; 4], tapping_term_ms: u16::MAX }; MAX_TAP_DANCES];
+        let crossing = jmk_proto::Contact::Link { driven: u8::MAX, sensed: u8::MAX };
+        let encoder = jmk_proto::Encoder { a: crossing, b: crossing, steps_per_detent: u8::MAX };
+        config.encoders = [encoder; jmk_proto::MAX_ENCODERS].into_iter().collect();
         let mut buf = vec![0u8; SLOT_SIZE as usize];
         let len = encode(&config, &mut buf).expect("fits");
         assert!(len < SLOT_SIZE as usize - 1024, "{len} bytes leave too little room");

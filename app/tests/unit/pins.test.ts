@@ -27,7 +27,7 @@ async function macropad(): Promise<Session> {
   session.hardware = {
     ...session.hardware,
     matrix: { Direct: { pins: [2, 3, 4, 5], active_high: false } },
-    encoders: [{ a: 10, b: 11, steps_per_detent: 4 }],
+    encoders: [{ a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }],
   }
   return session
 }

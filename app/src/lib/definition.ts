@@ -1,9 +1,14 @@
 // A keyboard written down as a file: what "Save as file" produces. Applying one to a keyboard configures it completely.
 
 import { fromPointing } from './pointers'
-import type { Action, Combo, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, Pointer, PointingConfig, TapDance } from './protocol'
+import type { Action, Combo, Encoder, EncoderConfig, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, Pointer, PointingConfig, TapDance } from './protocol'
 
-export const DEFINITION_SCHEMA = 1
+/**
+ * 2: a knob names its two contacts (`{ Ground: pin }` or a crossing of the
+ * matrix) instead of two pins. Files of 1 still open; a configurator that
+ * knows only 1 refuses files of 2 instead of misreading their knobs.
+ */
+export const DEFINITION_SCHEMA = 2
 
 export interface Keymap {
   layers: Action[][]
@@ -68,8 +73,23 @@ export function parseDefinition(text: string): Definition {
   if (!Array.isArray(d.halves) || !d.halves.length || !Array.isArray(d.layout) || !d.keymap || !Array.isArray(d.keymap.layers)) {
     throw new Error('This keyboard file is incomplete.')
   }
-  return d as Definition
+  const definition = d as Definition
+  for (const { hardware } of definition.halves) {
+    // Files from before knobs in a matrix name the two pins of each knob.
+    const encoders: (Encoder | EncoderConfig)[] = hardware.encoders
+    hardware.encoders = encoders.map((encoder) => (isOnPins(encoder) ? encoderOnPins(encoder) : encoder))
+  }
+  return definition
 }
+
+const isOnPins = (encoder: Encoder | EncoderConfig): encoder is EncoderConfig => typeof encoder.a === 'number'
+
+/** The knob whose two contacts each connect a pin of their own to ground. */
+export const encoderOnPins = ({ a, b, steps_per_detent }: EncoderConfig): Encoder => ({ a: { Ground: a }, b: { Ground: b }, steps_per_detent })
+
+/** The other way round, for firmware that knows no other knobs: nothing for a knob wired differently. */
+export const pinsOfEncoder = ({ a, b, steps_per_detent }: Encoder): EncoderConfig[] =>
+  'Ground' in a && 'Ground' in b ? [{ a: a.Ground, b: b.Ground, steps_per_detent }] : []
 
 /** Number of keymap positions a definition's hardware produces. */
 export function positionCount(halves: { hardware: HardwareConfig }[]): number {
