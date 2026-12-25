@@ -320,9 +320,9 @@ describe('KnobFinder', () => {
     expect(results.slice(0, 4).every((r) => r === undefined)).toBe(true)
   })
 
-  it('finds a knob whose contacts connect to supply or are crossings of a matrix', () => {
+  it('finds a knob whose contacts are crossings of a matrix', () => {
     const at = (driven: number, sensed: number): Contact => ({ Link: { driven, sensed } })
-    for (const [a, b] of [[{ Supply: 10 }, { Supply: 11 }], [at(5, 0), at(4, 0)], [at(0, 5), at(0, 4)]] as [Contact, Contact][]) {
+    for (const [a, b] of [[at(5, 0), at(4, 0)], [at(0, 5), at(0, 4)]] as [Contact, Contact][]) {
       const finder = new KnobFinder()
       const click = [[a], [a, b], [b], []]
       expect([...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)).toEqual([a, b])
@@ -345,6 +345,37 @@ describe('KnobFinder', () => {
       const found = [...click, ...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)
       expect(found).toEqual([a, b])
     })
+  })
+
+  it.each([
+    ['lower', { Ground: 10 }, { Ground: 11 }],
+    ['higher', { Ground: 11 }, { Ground: 10 }],
+  ] as [string, Contact, Contact][])('does not guess a direction from contacts that only closed together (leading pin: %s)', (_, a, b) => {
+    const both: Contact[] = [{ Ground: 10 }, { Ground: 11 }]
+    const finder = new KnobFinder()
+    // Turned too quickly to see either lead: both close in the same pass, often enough to count.
+    const quick = Array.from({ length: 4 }, () => [[], both]).flat()
+    expect(quick.map((contacts) => finder.update(contacts)).find((found) => found)).toBeUndefined()
+    // Turned on from rest so that one leads, it tells.
+    const click = [[], [a], both, [b]]
+    expect([...click, ...click].map((contacts) => finder.update(contacts)).find((found) => found)).toEqual([a, b])
+  })
+
+  it('still tells the direction after a long wait and many turns', () => {
+    const [a, b]: Contact[] = [{ Ground: 10 }, { Ground: 11 }]
+    const finder = new KnobFinder()
+    // The keyboard reports every pass, also while nothing changes.
+    expect(Array.from({ length: 5000 }, () => finder.update([])).find((found) => found)).toBeUndefined()
+    const click = [[a], [a, b], [b], []]
+    expect(Array.from({ length: 40 }, () => click).flat().map((contacts) => finder.update(contacts)).find((found) => found)).toEqual([a, b])
+  })
+
+  it('does not take contacts to supply for a knob: the firmware cannot read one wired that way', () => {
+    const finder = new KnobFinder()
+    const a: Contact = { Supply: 10 }
+    const b: Contact = { Supply: 11 }
+    const click = [[a], [a, b], [b], []]
+    expect([...click, ...click, ...click].map((contacts) => finder.update(contacts)).find((contacts) => contacts)).toBeUndefined()
   })
 
   it('leaves out the contacts of a knob found before, but not the keys on their pins', () => {
