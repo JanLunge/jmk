@@ -9,6 +9,7 @@ use jmk_device::display::{
     Frame,
     Screen,
 };
+use jmk_device::gesture::Movement;
 use jmk_device::{
     Board,
     Config,
@@ -276,7 +277,13 @@ impl VirtualKeyboard {
     /// Move the pointing device at `index` of its list by this many counts,
     /// in its own axes. It counts on the next millisecond.
     pub fn move_pointer(&mut self, index: usize, x: i32, y: i32) {
-        self.device.add_motion(index, x, y);
+        self.device.add_motion(index, Movement { x, y, scroll: false });
+    }
+
+    /// Two fingers on the trackpad at `index` scroll by this many counts, in
+    /// its own axes. It counts on the next millisecond.
+    pub fn scroll_pointer(&mut self, index: usize, x: i32, y: i32) {
+        self.device.add_motion(index, Movement { x, y, scroll: true });
     }
 
     /// A finger touches the pointing device at `index` (`Some(true)`), lifts
@@ -291,6 +298,11 @@ impl VirtualKeyboard {
     /// tap, one bit each as in a mouse report.
     pub fn set_sensor_buttons(&mut self, buttons: u8) {
         self.device.set_sensor_buttons(buttons);
+    }
+
+    /// The computer takes the wheels in steps of 1/120 of a notch, or not.
+    pub fn set_fine_wheel(&mut self, fine: bool) {
+        self.device.set_fine_wheel((fine, fine));
     }
 
     /// The computer says which lock keys are on (bit 0 num, 1 caps, 2 scroll).

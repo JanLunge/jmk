@@ -152,9 +152,16 @@ pub(crate) struct Motion {
     pub y: i16,
     /// The ball scrolls, by its own half's settings.
     pub scroll: bool,
+    /// Two fingers on a trackpad scroll, whatever the roles are.
+    pub fingers: bool,
     /// Sensor counts per step of the wheel.
     pub counts: u8,
 }
+
+/// `TYPE_MOTION`'s flags: it scrolls (also set with the next, for a half
+/// that does not know it), and two fingers scroll.
+const MOTION_SCROLLS: u8 = 0b01;
+const MOTION_FINGERS: u8 = 0b10;
 
 fn send(link: &mut impl Link, kind: u8, payload: &[u8]) {
     let mut frame = [0u8; MAX_BODY + 3];
@@ -267,7 +274,8 @@ impl Parser {
             (TYPE_MOTION, [flags, counts, x0, x1, y0, y1]) => Some(Message::Motion(Motion {
                 x: i16::from_le_bytes([*x0, *x1]),
                 y: i16::from_le_bytes([*y0, *y1]),
-                scroll: flags & 1 != 0,
+                fingers: flags & MOTION_FINGERS != 0,
+                scroll: flags & (MOTION_SCROLLS | MOTION_FINGERS) == MOTION_SCROLLS,
                 counts: *counts,
             })),
             (kind @ (TYPE_ASK | TYPE_ANSWER), [id, index, count, bytes @ ..])
@@ -353,10 +361,11 @@ pub(crate) struct Split {
     /// The typing half's layers and lock keys, as heard and as last sent.
     peer_shows: (u8, u8),
     sent_shows: (u8, u8),
-    /// This half's movement not sent yet, one total for the pointing
-    /// devices that point and one for those that scroll, and when it was
-    /// last sent.
-    motion: [Motion; 2],
+    /// This half's movement not sent yet, in three totals: what points,
+    /// what scrolls by its settings, and two fingers scrolling, which
+    /// scrolls even while the roles are swapped. `motion_sent` is when it
+    /// was last sent.
+    motion: [Motion; 3],
     motion_sent: Option<Millis>,
     /// The other half's battery as it last said.
     peer_battery: Option<BatteryLevel>,
@@ -385,7 +394,11 @@ impl Split {
             ahead: 0,
             peer_shows: (1, 0),
             sent_shows: (1, 0),
-            motion: [Motion { x: 0, y: 0, scroll: false, counts: 1 }, Motion { x: 0, y: 0, scroll: true, counts: 1 }],
+            motion: [
+                Motion { x: 0, y: 0, scroll: false, fingers: false, counts: 1 },
+                Motion { x: 0, y: 0, scroll: true, fingers: false, counts: 1 },
+                Motion { x: 0, y: 0, scroll: false, fingers: true, counts: 1 },
+            ],
             motion_sent: None,
             peer_battery: None,
         }
@@ -500,10 +513,10 @@ impl Split {
     }
 
     /// Add trackball movement to send to the typing half.
-    pub fn add_motion(&mut self, x: i32, y: i32, scroll: bool, counts: u8) {
-        let add = |sum: i16, more: i32| (sum as i32 + more).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        let sum = &mut self.motion[scroll as usize];
-        *sum = Motion { x: add(sum.x, x), y: add(sum.y, y), scroll, counts };
+    pub fn add_motion(&mut self, motion: Motion) {
+        let add = |sum: i16, more: i16| (sum as i32 + more as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let sum = &mut self.motion[if motion.fingers { 2 } else { motion.scroll as usize }];
+        *sum = Motion { x: add(sum.x, motion.x), y: add(sum.y, motion.y), ..motion };
     }
 
     /// Send an encoder click.
@@ -590,7 +603,14 @@ impl Split {
                 if (motion.x, motion.y) != (0, 0) {
                     let [x0, x1] = motion.x.to_le_bytes();
                     let [y0, y1] = motion.y.to_le_bytes();
-                    send(link, TYPE_MOTION, &[motion.scroll as u8, motion.counts, x0, x1, y0, y1]);
+                    let flags = if motion.fingers {
+                        MOTION_SCROLLS | MOTION_FINGERS
+                    } else if motion.scroll {
+                        MOTION_SCROLLS
+                    } else {
+                        0
+                    };
+                    send(link, TYPE_MOTION, &[flags, motion.counts, x0, x1, y0, y1]);
                     *motion = Motion { x: 0, y: 0, ..*motion };
                 }
             }

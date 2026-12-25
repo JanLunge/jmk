@@ -43,7 +43,9 @@ use crate::display::{
     Half,
     Screen,
 };
+use crate::gesture::Movement;
 use crate::glide::{
+    self,
     Glide,
     GlideConfig,
 };
@@ -101,6 +103,8 @@ const PEER_WATCH_MS: Millis = 1000;
 /// Time between two [`Event::Scroll`]s. Smooth enough for any screen, and
 /// leaves the settings channel room for replies.
 const SCROLL_EVENT_MS: Millis = 4;
+/// The longest a glide takes for a notch of a wheel that takes whole ones.
+const NOTCH_MS: Millis = 100;
 
 /// A keymap on its way from the other half.
 struct Fetch {
@@ -172,7 +176,7 @@ pub struct Device<'a, P, F> {
     peer_lost: Option<Millis>,
     /// Movement the port reported since the last pass, as each pointing
     /// device counts it, by its place in `config.pointers`.
-    motion: [(i32, i32); MAX_POINTERS],
+    motion: [Movement; MAX_POINTERS],
     /// Which pointing devices answer, by their place in `config.pointers`.
     found: [bool; MAX_POINTERS],
     /// The display answers; the port says so.
@@ -277,7 +281,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer: Peer::new(),
             peer_watch: false,
             peer_lost: None,
-            motion: [(0, 0); MAX_POINTERS],
+            motion: [Movement::default(); MAX_POINTERS],
             found: [false; MAX_POINTERS],
             display_found: false,
             shown: (1, 0),
@@ -353,10 +357,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     }
 
     /// Movement the pointing device at `index` of [`Device::pointers`]
-    /// reported, in its own counts and axes.
-    pub fn add_motion(&mut self, index: usize, x: i32, y: i32) {
+    /// reported.
+    pub fn add_motion(&mut self, index: usize, movement: Movement) {
         if let Some(sum) = self.motion.get_mut(index) {
-            *sum = (sum.0.saturating_add(x), sum.1.saturating_add(y));
+            sum.add(movement);
         }
     }
 
@@ -493,19 +497,26 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         // This board's pointing devices, with their axes as the user sees them.
         let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = Vec::new();
         for (index, (pointer, motion)) in config.pointers.iter().zip(core::mem::take(&mut self.motion)).enumerate() {
-            let (x, y) = if pointer.swap_xy { (motion.1, motion.0) } else { motion };
+            let (x, y) = if pointer.swap_xy { (motion.y, motion.x) } else { (motion.x, motion.y) };
             let x = if pointer.invert_x { -x } else { x };
             let y = if pointer.invert_y { -y } else { y };
+            let finger = &mut self.fingers[index];
+            // Fingers that may still tap or scroll say so before they move.
+            if (!motion.is_none() || motion.scroll) && finger.scrolls != motion.scroll {
+                finger.scrolls = motion.scroll;
+                self.glides[index].forget();
+            }
             // Inertia, before the movement goes to the pointer or the wheel,
             // so a pointer that scrolls glides as scrolling.
-            let (glide_x, glide_y) = glide_on(
-                &mut self.glides[index],
-                &mut self.fingers[index],
-                self.touching[index],
-                self.sensor_buttons != 0,
-                (x, y),
-                now,
-            );
+            // Two fingers always scroll; the roles swap only what the settings say.
+            let scrolls =
+                finger.scrolls || pointer.scroll != *swapped || *pointing_held & PointingKey::Scroll.bit() != 0;
+            // The half that does not type cannot tell how the wheel turns.
+            let smooth = *leading && (host_scrolls || cursor.is_fine());
+            let slowest = if scrolls && !smooth { slowest_in_notches(pointer.scroll_counts) } else { glide::SLOWEST };
+            let held = self.sensor_buttons != 0;
+            let (glide_x, glide_y) =
+                glide_on(&mut self.glides[index], finger, self.touching[index], held, (x, y), slowest, now);
             let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
             if (x, y) != (0, 0) {
                 let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -513,6 +524,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     x: clamp(x),
                     y: clamp(y),
                     scroll: pointer.scroll,
+                    fingers: finger.scrolls,
                     counts: pointer.scroll_counts,
                 });
             }
@@ -663,7 +675,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                         move_cursor(cursor, motion, keys, *swapped, crate::cursor::SPEEDS[*speed], to_host);
                     } else if is_half {
                         // The other half types and moves the pointer.
-                        split.add_motion(motion.x as i32, motion.y as i32, motion.scroll, motion.counts);
+                        split.add_motion(motion);
                     }
                 }
                 // Sensor buttons, like movement, count on the typing half:
@@ -915,6 +927,13 @@ pub(crate) fn glides_for(pointers: &[Pointer]) -> [Glide; MAX_POINTERS] {
     })
 }
 
+/// The slowest a glide may turn a wheel that takes whole notches, one per
+/// `counts` of movement: slower, its last notches would come as single jumps.
+/// In 1/256 counts per step, as [`Glide::step`] takes it.
+fn slowest_in_notches(counts: u8) -> u16 {
+    (counts.max(1) as Millis * 256 * glide::STEP_MS / NOTCH_MS) as u16
+}
+
 /// What a finger on a pointing device did up to the pass before.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Finger {
@@ -923,6 +942,8 @@ pub(crate) struct Finger {
     /// A sensor button was held while it was: it dragged (tap, then touch and
     /// move), so its lift does not glide on after the button let go.
     dragged: bool,
+    /// The last movement scrolled by itself (two fingers), so its glide does.
+    scrolls: bool,
 }
 
 /// Tell a pointing device's [`Glide`] what the finger did this pass, and
@@ -934,6 +955,7 @@ fn glide_on(
     touching: Option<bool>,
     button_held: bool,
     moved: (i32, i32),
+    slowest: u16,
     now: Millis,
 ) -> (i32, i32) {
     let Some(touching) = touching else { return (0, 0) };
@@ -960,7 +982,7 @@ fn glide_on(
     if touching {
         (0, 0)
     } else {
-        glide.step(now)
+        glide.step(slowest, now)
     }
 }
 
@@ -1014,7 +1036,7 @@ fn move_cursor(
 ) {
     let held = |key: PointingKey| keys.pointing & key.bit() != 0;
     let (x, y) = (motion.x as i32, motion.y as i32);
-    if motion.scroll != swapped || held(PointingKey::Scroll) {
+    if motion.fingers || motion.scroll != swapped || held(PointingKey::Scroll) {
         match to_host {
             Some(sum) => *sum = (sum.0.saturating_add(x), sum.1.saturating_add(y)),
             None => cursor.scroll(x, y, motion.counts),

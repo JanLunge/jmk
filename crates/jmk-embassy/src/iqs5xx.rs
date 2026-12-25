@@ -1,8 +1,8 @@
 //! An Azoteq IQS5xx trackpad (IQS550 on the TPS65 module, IQS572 on the
 //! TPS43), on I2C. The chip reports how far the finger moved since its last
-//! cycle and how many fingers touch; this module hands the movement to its
-//! [`Report`], like a trackball's, and turns taps into clicks
-//! ([`jmk_device::tap`]), as for a Cirque. The chip's own gestures are off.
+//! cycle, how many fingers touch and where they are;
+//! [`jmk_device::gesture`] turns that into pointing, scrolling and clicks for
+//! this module's [`Report`]. The chip's own gestures are off.
 //!
 //! The chip talks only in a window that opens once a cycle (every 10 ms
 //! here) and closes with a write to [`END_COMMS`]. Its RDY pin shows the
@@ -26,10 +26,13 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
-use jmk_device::tap::{
-    Tap,
-    TapConfig,
+use jmk_device::gesture::{
+    Fingers,
+    Gestures,
+    Places,
+    MOST_FINGERS,
 };
+use jmk_device::tap::TapConfig;
 
 use crate::pointers::{
     BusStuck,
@@ -43,15 +46,23 @@ const ADDRESS: u8 = 0x74;
 /// Two bytes: which chip it is.
 const PRODUCT_NUMBER: u16 = 0x0000;
 /// What a cycle found: system info 0 and 1, the number of fingers, then
-/// relative X and Y (two bytes each, signed).
+/// relative X and Y (two bytes each, signed), then the five places for
+/// fingers, [`FINGER_LEN`] bytes each: X, Y and strength (two bytes each),
+/// and area. A finger keeps its place among them until it lifts, also when
+/// one before it lifts.
 const CYCLE: u16 = 0x000F;
+const FINGER_LEN: usize = 7;
+/// The X or Y of no place on the pad.
+const NOWHERE: u16 = 0xFFFF;
+const CYCLE_LEN: usize = 7 + MOST_FINGERS * FINGER_LEN;
 const SYSTEM_CONTROL_0: u16 = 0x0431;
 const SYSTEM_CONTROL_1: u16 = 0x0432;
 /// How often the chip runs a cycle, in ms, two bytes each: while a finger
-/// moves (active), while one rests (idle touch), and with none (idle).
+/// moves (active), while one rests (idle touch), with none (idle), and in the
+/// two low-power modes that follow.
 const REPORT_RATES: u16 = 0x057A;
-/// Seconds without a touch before the chip slows down to its low-power
-/// rates; 255 never does.
+/// Seconds without a touch before the chip goes to its low-power modes; 255
+/// never does. A finger wakes it.
 const IDLE_MODE_TIMEOUT: u16 = 0x0586;
 const SYSTEM_CONFIG_0: u16 = 0x058E;
 const SYSTEM_CONFIG_1: u16 = 0x058F;
@@ -84,6 +95,8 @@ const IQS572: u16 = 58;
 
 /// Milliseconds a cycle takes, in every mode it uses.
 const CYCLE_MS: u8 = 10;
+/// Seconds without a touch until the chip goes to its low-power modes.
+const IDLE_SECONDS: u8 = 5;
 /// Counts of movement per inch, as a Cirque's: about 12 per millimetre, so
 /// pads feel the same and taps' travel means the same.
 const COUNTS_PER_INCH: u32 = 300;
@@ -217,8 +230,12 @@ async fn start<B: I2c>(bus: &mut B) -> Result<Module, Problem<B::Error>> {
     Timer::after(RESTART).await;
     identify(bus).await?;
     write(bus, SYSTEM_CONTROL_0, &[ACK_RESET]).await?;
-    write(bus, REPORT_RATES, &[0, CYCLE_MS, 0, CYCLE_MS, 0, CYCLE_MS]).await?;
-    write(bus, IDLE_MODE_TIMEOUT, &[255]).await?;
+    // As fast in the low-power modes, so the first touch is not late.
+    write(bus, REPORT_RATES, &[0, CYCLE_MS, 0, CYCLE_MS, 0, CYCLE_MS, 0, CYCLE_MS, 0, CYCLE_MS]).await?;
+    // Only in its low-power modes does the chip learn anew what the pad reads
+    // with no finger on it. Kept out of them, as QMK does, that drifts until
+    // the pad misses fingers or feels some that are not there.
+    write(bus, IDLE_MODE_TIMEOUT, &[IDLE_SECONDS]).await?;
     let config = read_byte(bus, SYSTEM_CONFIG_0).await?;
     write(bus, SYSTEM_CONFIG_0, &[config | REATI]).await?;
     let config = read_byte(bus, SYSTEM_CONFIG_1).await?;
@@ -260,18 +277,44 @@ async fn identify<B: I2c>(bus: &mut B) -> Result<Module, Problem<B::Error>> {
 #[derive(Debug, PartialEq, Eq)]
 struct Cycle {
     restarted: bool,
-    fingers: u8,
-    /// Movement since the cycle before; Y grows downwards.
-    moved: (i32, i32),
+    /// Upwards counts positive, as on the other trackpads, for the invert
+    /// settings to mean the same; the chip's Y grows downwards. `None` when
+    /// what the chip says cannot be: in its low-power modes it now and then
+    /// reports three fingers that are nowhere.
+    fingers: Option<Fingers>,
 }
 
 impl Cycle {
-    fn from(bytes: &[u8; 7]) -> Self {
-        let [info_0, _info_1, fingers, x_high, x_low, y_high, y_low] = *bytes;
-        let x = i16::from_be_bytes([x_high, x_low]) as i32;
-        let y = i16::from_be_bytes([y_high, y_low]) as i32;
-        Self { restarted: info_0 & SHOW_RESET != 0, fingers, moved: (x, y) }
+    fn from(bytes: &[u8; CYCLE_LEN]) -> Self {
+        let [info_0, _info_1, count, x_high, x_low, y_high, y_low, list @ ..] = bytes;
+        let (list, _) = list.as_chunks::<FINGER_LEN>();
+        let places: Places = core::array::from_fn(|at| list.get(at).and_then(|finger| position(finger)));
+        let fingers = match count {
+            0 => Fingers::None,
+            1 => Fingers::One {
+                x: i16::from_be_bytes([*x_high, *x_low]) as i32,
+                y: -(i16::from_be_bytes([*y_high, *y_low]) as i32),
+            },
+            count => Fingers::Several { count: *count, places },
+        };
+        let fingers = (!list.iter().any(|finger| is_nowhere(finger))).then_some(fingers);
+        Self { restarted: info_0 & SHOW_RESET != 0, fingers }
     }
+}
+
+/// Where the finger in one place of the chip's list is; `None` without one
+/// there, which has no strength.
+fn position(finger: &[u8]) -> Option<(i32, i32)> {
+    let &[x_high, x_low, y_high, y_low, strength_high, strength_low, _area] = finger else { return None };
+    let x = u16::from_be_bytes([x_high, x_low]) as i32;
+    let y = u16::from_be_bytes([y_high, y_low]) as i32;
+    ((strength_high, strength_low) != (0, 0)).then_some((x, -y))
+}
+
+/// Whether the chip feels a finger in this place of its list, but at no place
+/// on the pad.
+fn is_nowhere(finger: &[u8]) -> bool {
+    position(finger).is_some_and(|(x, y)| x == NOWHERE as i32 || -y == NOWHERE as i32)
 }
 
 /// Hand every cycle's movement to `report` until something goes wrong.
@@ -282,12 +325,11 @@ async fn track<B: I2c>(
 ) -> Result<core::convert::Infallible, Problem<B::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut heard = Instant::now();
-    let mut touching = false;
-    let mut tap = Tap::new(tap);
+    let mut gestures = Gestures::new(tap);
     loop {
         ticker.next().await;
         let now = Instant::now();
-        report.set_buttons(tap.buttons(now.as_millis()));
+        report.set_buttons(gestures.buttons(now.as_millis()));
         let Some(cycle) = poll(bus).await? else {
             if heard.elapsed() >= WINDOW {
                 return Err(Problem::NoWindow);
@@ -298,32 +340,20 @@ async fn track<B: I2c>(
         if cycle.restarted {
             return Err(Problem::Restarted);
         }
-        let now = now.as_millis();
-        if cycle.fingers == 0 {
-            report.set_touching(false);
-            if touching {
-                tap.lifted(now);
-            }
-            touching = false;
+        let Some(fingers) = cycle.fingers else {
+            gestures.unclear(now.as_millis());
+            report.set_touching(gestures.is_steering());
             continue;
-        }
-        report.set_touching(true);
-        touching = true;
-        // Only one finger moves the pointer; two or more hold still.
-        let (x, y) = if cycle.fingers == 1 { cycle.moved } else { (0, 0) };
-        // Upwards counts positive, as on the other trackpads, for the invert
-        // settings to mean the same.
-        let (x, y) = tap.touching(x, -y, now);
-        if (x, y) != (0, 0) {
-            report.moved(x, y);
-        }
+        };
+        report.add(gestures.update(fingers, now.as_millis()));
+        report.set_touching(gestures.is_steering());
     }
 }
 
 /// What the last cycle found, or `None` outside a window (or with no chip
 /// there).
 async fn poll<B: I2c>(bus: &mut B) -> Result<Option<Cycle>, Problem<B::Error>> {
-    let mut bytes = [0u8; 7];
+    let mut bytes = [0u8; CYCLE_LEN];
     match read(bus, CYCLE, &mut bytes).await {
         Ok(()) => {}
         Err(Problem::Bus(_)) => return Ok(None),
@@ -344,9 +374,9 @@ async fn read<B: I2c>(bus: &mut B, register: u16, into: &mut [u8]) -> Result<(),
     transfer(bus.write_read(ADDRESS, &register.to_be_bytes(), into)).await
 }
 
-/// Write `values`, at most six, from `register` on.
+/// Write `values`, at most ten, from `register` on.
 async fn write<B: I2c>(bus: &mut B, register: u16, values: &[u8]) -> Result<(), Problem<B::Error>> {
-    let mut bytes = [0u8; 8];
+    let mut bytes = [0u8; 12];
     let [high, low] = register.to_be_bytes();
     bytes[0] = high;
     bytes[1] = low;
@@ -367,11 +397,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cycle_is_the_restart_flag_the_fingers_and_signed_movement() {
-        let cycle = Cycle::from(&[0b1000_0000, 0, 1, 0xFF, 0xFE, 0, 3]);
-        assert_eq!(cycle, Cycle { restarted: true, fingers: 1, moved: (-2, 3) });
-        let cycle = Cycle::from(&[0b0000_0001, 0b1, 0, 0, 0, 0, 0]);
-        assert_eq!(cycle, Cycle { restarted: false, fingers: 0, moved: (0, 0) });
+    fn a_cycle_is_the_restart_flag_and_one_fingers_signed_movement() {
+        let cycle = |start: [u8; 7]| {
+            let mut bytes = [0u8; CYCLE_LEN];
+            bytes[..7].copy_from_slice(&start);
+            Cycle::from(&bytes)
+        };
+        let moved = cycle([0b1000_0000, 0, 1, 0xFF, 0xFE, 0, 3]);
+        assert_eq!(moved, Cycle { restarted: true, fingers: Some(Fingers::One { x: -2, y: -3 }) });
+        let empty = cycle([0b0000_0001, 0b1, 0, 0, 0, 0, 0]);
+        assert_eq!(empty, Cycle { restarted: false, fingers: Some(Fingers::None) });
+    }
+
+    #[test]
+    fn fingers_are_where_the_chip_lists_them() {
+        let first = [1, 0x2C, 0, 100, 0, 9, 4];
+        let second = [0, 50, 2, 0, 1, 0, 4];
+        let nobody = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0];
+        let cycle = |count: u8, list: [[u8; FINGER_LEN]; MOST_FINGERS]| {
+            let mut bytes = [0u8; CYCLE_LEN];
+            bytes[2] = count;
+            bytes[7..].copy_from_slice(list.as_flattened());
+            Cycle::from(&bytes).fingers
+        };
+        let (a, b) = (Some((300, -100)), Some((50, -512)));
+        let both = [a, b, None, None, None];
+        let list = [first, second, nobody, nobody, nobody];
+        assert_eq!(cycle(2, list), Some(Fingers::Several { count: 2, places: both }));
+        // Of three, the first lifted: the two left keep their places.
+        let list = [nobody, second, first, nobody, nobody];
+        assert_eq!(cycle(2, list), Some(Fingers::Several { count: 2, places: [None, b, a, None, None] }));
+        // As read from a TPS65 in low power, with nothing on it.
+        let nowhere = [0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0];
+        assert_eq!(cycle(3, [nowhere, nowhere, nobody, nobody, nobody]), None);
+        assert_eq!(cycle(3, [first, second, nowhere, nobody, nobody]), None);
     }
 
     #[test]
