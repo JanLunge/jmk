@@ -1,0 +1,87 @@
+# Attached devices
+
+## Problem
+
+- Boot and configuration changes set up devices with different code
+- One change restarts every sensor and the display
+- The main loop has to know which settings need a restart
+- New devices need changes in several places
+
+## Goal
+
+- One path for boot and for changes
+- A device knows how to create, recognize and configure itself
+- A new device: its own file, and one entry in a list
+
+## Interface
+
+```rust
+trait AttachedDevice {
+    type Settings; // of one device, e.g. `Pointer`
+    fn create(settings: &Self::Settings, buses: &Buses) -> Created<Self>;
+    fn matches(&self, settings: &Self::Settings) -> bool;
+    fn configure(&self, settings: &Self::Settings);
+    async fn run(&self, report: Report<'_>) -> BusStuck;
+}
+
+enum Created<D> {
+    Device(D),
+    NotMine,       // ask the next kind
+    Failed(Error), // log it
+}
+```
+
+- `matches`: same chip and wiring, for now
+- `configure`: no restart for taps
+- Stopping: drop the device
+
+## Update
+
+At boot, nothing is running yet. Otherwise the same:
+
+1. `clear_removed`: stop devices that match no settings, in every category
+2. `buses.close_unused()`: close I2C buses without devices
+3. `ensure_configured`, in every category:
+   - a device matches: `configure` it
+   - none does: `create` one
+   - every kind says `NotMine`: log it
+4. `claim_pins()`: keys can use the freed pins
+
+## Categories
+
+- Pointers: trackpads, trackballs
+- Display
+
+## Stays separate
+
+- Finding devices: only changes the configuration
+- Saving: only when the app asks
+- Keymap: read when used
+- Glide: per pointer, but added by `Device`, not by the driver
+
+## Steps
+
+A commit each, with tests:
+
+1. Interface and update, with pretend devices
+   - added, removed, rewired, reordered
+   - two devices swap pins
+   - two devices share a bus, one is removed
+2. Trackpads and trackballs
+3. Display
+4. Boot and changes both use it; remove `drivers_need_restart()` and
+   `display_moved()`
+5. One struct per sensor in `Device`: movement, found, touching, finger, glide
+   - loading from flash updates it too
+
+## To prove
+
+- One device stops while others on its bus keep running
+- `configure` works while `run` is running
+- It fits without a heap
+
+## Future extracts
+
+- Keyboard matrix
+- LED strings
+- Cable between the halves
