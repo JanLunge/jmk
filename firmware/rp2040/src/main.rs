@@ -47,6 +47,8 @@ use jmk_device::{
     Storage,
     STORAGE_SIZE,
 };
+use jmk_embassy::buses::Buses;
+use jmk_embassy::pointers::PointingDevices;
 use jmk_embassy::queue::{
     ConfigQueues,
     HidQueues,
@@ -97,6 +99,8 @@ async fn main(_spawner: Spawner) {
     let board = Board { mcu, firmware: jmk_proto::FIRMWARE_VERSION, uid };
     let mut device = Device::new(board, pins::RpPins::new(), storage, CONFIG.take());
     let wiring = jmk_embassy::wiring::Wiring::new();
+    let buses = Buses::new(i2c::Pointers);
+    let pointing_devices = PointingDevices::new(&buses);
 
     // Saving to flash blocks for a few hundred milliseconds.
     const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(3);
@@ -109,6 +113,7 @@ async fn main(_spawner: Spawner) {
         &link_queues,
         &config_queues,
         &wiring,
+        &pointing_devices,
         jmk_embassy::run::Chip {
             feed_watchdog: || watchdog.feed(WATCHDOG_TIMEOUT),
             host: jmk_embassy::usb::host,
@@ -120,8 +125,7 @@ async fn main(_spawner: Spawner) {
     let usb = Usb::new(Driver::new(p.USB, Irqs), uid);
     let cable = link::run(&wiring, &link_queues, p.PIO1);
     let lights = lights::run(p.PIO0, p.DMA_CH0, &wiring);
-    let mut port = i2c::Pointers;
-    let pointers = jmk_embassy::pointers::run(&wiring, &mut port);
+    let pointers = jmk_embassy::pointers::run(&wiring, &buses, &pointing_devices);
     join(join4(run, usb.run(&hid_queues, &config_queues, Some(wake_computer)), cable, lights), pointers).await;
 }
 

@@ -2318,22 +2318,30 @@ fn mouse_buttons(rig: &mut Rig) -> Vec<u8> {
 #[test]
 fn the_other_halfs_sensor_buttons_click_on_the_typing_half() {
     let (mut left, mut right) = split_pair();
+    right.ok(pointers(&[pad(false)]));
     run_both(&mut left, &mut right, 400);
     left.kb.take_host_events();
     right.kb.take_host_events();
-    right.kb.set_sensor_buttons(1);
-    run_both(&mut left, &mut right, 5);
-    right.kb.set_sensor_buttons(0);
-    run_both(&mut left, &mut right, 5);
+    let touch = |left: &mut Rig, right: &mut Rig, touching: bool, ms: u64| {
+        right.kb.touch_pointer(0, touching);
+        run_both(left, right, ms);
+    };
+    // A tap.
+    touch(&mut left, &mut right, true, 50);
+    touch(&mut left, &mut right, false, 500);
     assert_eq!(mouse_buttons(&mut left), [1, 0]);
     assert!(mouse_buttons(&mut right).is_empty(), "nothing is clicked twice");
 
-    // A button held when the cable is pulled is let go.
-    right.kb.set_sensor_buttons(1);
-    run_both(&mut left, &mut right, 5);
+    // A tap, then a touch that stays, holds the button. It is let go when the
+    // cable is pulled.
+    touch(&mut left, &mut right, true, 50);
+    touch(&mut left, &mut right, false, 50);
+    touch(&mut left, &mut right, true, 300);
+    touch(&mut left, &mut right, true, 5);
+    assert_eq!(mouse_buttons(&mut left), [1]);
     right.kb.set_cable(false);
     run_both(&mut left, &mut right, 1000);
-    assert_eq!(mouse_buttons(&mut left), [1, 0]);
+    assert_eq!(mouse_buttons(&mut left), [0]);
 }
 
 #[test]
@@ -2426,12 +2434,12 @@ fn a_trackpad_scrolls_while_the_trackball_beside_it_points() {
 /// A finger on the pointing device at `index` moving `(x, y)` every 10 ms
 /// for `reports` reports, then lifting.
 fn flick(rig: &mut Rig, index: usize, (x, y): (i32, i32), reports: usize) {
-    rig.kb.touch_pointer(index, Some(true));
+    rig.kb.touch_pointer(index, true);
     for _ in 0..reports {
         rig.kb.move_pointer(index, x, y);
         rig.run(10);
     }
-    rig.kb.touch_pointer(index, Some(false));
+    rig.kb.touch_pointer(index, false);
     rig.run(1);
 }
 
@@ -2468,7 +2476,7 @@ fn without_friction_a_glide_cruises_on_until_a_touch() {
     // Ten seconds on, still at the flick's speed: 20 counts every 10 ms.
     rig.run(10_000);
     assert_eq!(mouse_total(&mut rig), (20_000, 0, 0, 0));
-    rig.kb.touch_pointer(0, Some(true));
+    rig.kb.touch_pointer(0, true);
     rig.run(1);
     mouse_total(&mut rig);
     rig.run(500);
@@ -2507,35 +2515,41 @@ fn more_friction_glides_less_far() {
 
 #[test]
 fn a_drag_does_not_glide_on_after_its_lift() {
-    // A fast drag, the button held (tap, then touch and move); the button
-    // lets go with the lift, or the pass before it.
-    for release_first in [false, true] {
-        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
-        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
-        rig.ok(pointers(&[pad(false)]));
-        rig.run(10);
-        rig.kb.touch_pointer(0, Some(true));
-        rig.kb.set_sensor_buttons(1);
-        for _ in 0..5 {
-            rig.kb.move_pointer(0, 20, 0);
-            rig.run(10);
-        }
-        if release_first {
-            rig.kb.set_sensor_buttons(0);
-            rig.run(1);
-        }
-        rig.kb.touch_pointer(0, Some(false));
-        rig.kb.set_sensor_buttons(0);
-        rig.run(1);
-        mouse_total(&mut rig);
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    // A tap, then a fast drag with the button held.
+    rig.kb.touch_pointer(0, true);
+    rig.run(50);
+    rig.kb.touch_pointer(0, false);
+    rig.run(50);
+    flick(&mut rig, 0, (20, 0), 5);
+    assert_eq!(mouse_buttons(&mut rig).last(), Some(&0));
+    rig.run(500);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+    // The next flick, without a button, glides as usual.
+    flick(&mut rig, 0, (20, 0), 5);
+    mouse_total(&mut rig);
+    rig.run(500);
+    assert!(mouse_total(&mut rig).0 > 100);
+}
+
+#[test]
+fn changed_tap_settings_count_from_the_next_tap() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let taps = |rig: &mut Rig, setting| {
+        rig.ok(pointers(&[tuned_pad(&[setting])]));
+        rig.kb.touch_pointer(0, true);
+        rig.run(50);
+        rig.kb.touch_pointer(0, false);
         rig.run(500);
-        assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0), "released first: {release_first}");
-        // The next flick, without a button, glides as usual.
-        flick(&mut rig, 0, (20, 0), 5);
-        mouse_total(&mut rig);
-        rig.run(500);
-        assert!(mouse_total(&mut rig).0 > 100);
-    }
+        !mouse_buttons(rig).is_empty()
+    };
+    assert!(!taps(&mut rig, PointerSetting::TapMs(0)));
+    assert!(taps(&mut rig, PointerSetting::TapMs(200)));
+    assert!(!taps(&mut rig, PointerSetting::TapMs(40)));
 }
 
 #[test]
@@ -2547,7 +2561,7 @@ fn touching_the_trackpad_again_stops_its_glide() {
     flick(&mut rig, 0, (20, 0), 5);
     rig.run(50);
     mouse_total(&mut rig);
-    rig.kb.touch_pointer(0, Some(true));
+    rig.kb.touch_pointer(0, true);
     rig.run(500);
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
 }
@@ -2619,7 +2633,7 @@ fn two_fingers_scroll_and_glide_on_a_trackpad_that_points() {
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     rig.ok(pointers(&[pad(false)]));
     rig.run(10);
-    rig.kb.touch_pointer(0, Some(true));
+    rig.kb.touch_pointer(0, true);
     // One finger lands first and moves fast; that is no part of the scroll.
     rig.kb.move_pointer(0, 30, 0);
     rig.run(10);
@@ -2629,7 +2643,7 @@ fn two_fingers_scroll_and_glide_on_a_trackpad_that_points() {
         rig.run(10);
     }
     assert_eq!(mouse_total(&mut rig), (0, 0, 10, 0));
-    rig.kb.touch_pointer(0, Some(false));
+    rig.kb.touch_pointer(0, false);
     rig.run(1000);
     let (x, y, glided, pan) = mouse_total(&mut rig);
     assert_eq!((x, y, pan), (0, 0, 0));
@@ -2650,7 +2664,7 @@ fn a_second_finger_that_lands_and_lifts_does_not_glide_the_pointer() {
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     rig.ok(pointers(&[pad(false)]));
     rig.run(10);
-    rig.kb.touch_pointer(0, Some(true));
+    rig.kb.touch_pointer(0, true);
     for _ in 0..5 {
         rig.kb.move_pointer(0, 20, 0);
         rig.run(10);
@@ -2659,7 +2673,7 @@ fn a_second_finger_that_lands_and_lifts_does_not_glide_the_pointer() {
     // Two fingers, not moved far enough to tell a tap from a scroll.
     rig.kb.scroll_pointer(0, 0, 0);
     rig.run(10);
-    rig.kb.touch_pointer(0, Some(false));
+    rig.kb.touch_pointer(0, false);
     rig.run(1000);
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
 }

@@ -171,11 +171,38 @@ bus (`PointerWiring`):
 
 Each may have a ready pin, which counts as used but which the drivers do
 not read yet.
+
+From the configuration to a running device, and from the chip to the pointer:
+
+```
+configuration
+     │  clear_removed, ensure_configured
+     ▼
+ Category ────► PointingDevice ────► driver ────► bus ────► chip
+ attached.rs    pointers.rs          iqs5xx.rs    buses.rs
+                                     cirque.rs
+                                     pmw33xx.rs
+                                       │  writes what the chip saw
+                                       ▼
+                                     Report
+                                     pointers.rs
+                                       │  the main loop takes it (run.rs)
+                                       ▼
+                                     Device ────► pointer or wheel
+                                     jmk-device: gestures, glide
+```
+
+The files are in `crates/jmk-embassy/src`, except for `Device`, which is in
+`crates/jmk-device/src`.
+
 What fingers mean is worked out on the keyboard, not by the chips' own
-gestures. Every trackpad driver tells `jmk-device/src/gesture.rs` what fingers
-it sees, and gets back pointing, two-finger scrolling and clicks (one-finger
-taps are in `tap.rs`); a Cirque sees one finger only. Inertia, for both
-pointing and scrolling, is in `glide.rs`. None of them knows which chip it is.
+gestures. A driver only says what its chip saw: a trackball how far it turned
+(`MovementReport`), a trackpad which fingers are where (`GestureReport`).
+`jmk-device/src/pointing.rs` makes movement of both. Fingers go through
+`gesture.rs` first, which makes pointing, two-finger scrolling and clicks of
+them (one-finger taps are in `tap.rs`; a Cirque sees one finger only), and
+`glide.rs` adds inertia, for both pointing and scrolling.
+None of them knows which chip it is.
 A glide loses the same share of its speed every step, so it fades out. On a
 wheel that takes whole notches it stops once a notch would take over 100 ms, as
 the last ones would come as single jumps. The half of a split that does not
@@ -190,9 +217,10 @@ read and set the first trackball, so that an app from before the list opens
 the keyboard. Protocol 27 to 30 kept chip and bus in one enum; protocol 31
 changed `SetPointers` in place, so an app for 27 to 30 must not set pointers
 on newer firmware. Its saves carry over (`storage/jmk2.rs`). Each kind has a
-driver of its own behind one trait, `PointingDevice`
-(`crates/jmk-embassy/src/pointers.rs`), which runs every pointer of the list
-and shares an I2C bus between the devices on the same two pins. The app finds
+driver of its own, and `PointingDevice` in `crates/jmk-embassy/src/pointers.rs`
+lists them behind one trait, `AttachedDevice` (`attached.rs`). A change
+to the list of pointers stops and starts only the devices it adds, removes or
+rewires. Devices on the same two pins share an I2C bus (`buses.rs`). The app finds
 trackpads with `Request::FindSensors` (the setup does that by itself) and
 shows a card per kind in the Hardware tab; what every kind can be set to is
 one component, `PointerSettings.vue`.

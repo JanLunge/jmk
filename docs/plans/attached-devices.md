@@ -11,7 +11,7 @@
 
 - One path for boot and for changes
 - A device knows how to create, recognize and configure itself
-- A new device: its own file, and one entry in a list
+- A new device: its own file, and a few lines in its category's enum
 
 ## Interface
 
@@ -27,13 +27,15 @@ trait AttachedDevice {
 
 enum Created<D> {
     Device(D),
-    NotMine,       // ask the next kind
+    NotMine,       // log it: no driver for this chip on this bus
     Failed(NoBus), // log it
 }
 ```
 
 - `matches`: same chip and wiring, for now
-- `configure`: no restart for taps
+- `configure`: without a restart, where the chip allows it
+- `Channel`: what the hardware saw, not what it means; each kind of device
+  chooses its own type
 - `Channel`: comes and goes with its device; the main loop asks the category for
   it, with `channel_for`
 - Stopping: drop the device
@@ -47,7 +49,7 @@ At boot, nothing is running yet. Otherwise the same:
 3. `ensure_configured`, in every category:
    - a device matches: `configure` it
    - none does: `create` one
-   - every kind says `NotMine`: log it
+   - `NotMine`: log it
 4. `claim_pins()`: keys can use the freed pins
 
 ## Categories
@@ -55,12 +57,43 @@ At boot, nothing is running yet. Otherwise the same:
 - Pointers: trackpads, trackballs
 - Display
 
-## Stays separate
+A new pointing device needs three lines in `pointers.rs`: in `Driver`, `create`
+and `run`.
+
+## Delineation of responsibility
 
 - Finding devices: only changes the configuration
 - Saving: only when the app asks
 - Keymap: read when used
-- Glide: per pointer, but added by `Device`, not by the driver
+
+## Gesture management is collapsed
+
+All touchpad processing in one place, as it all needs the same short history:
+when a finger landed, how far and how fast it moved, whether it lifted.
+
+```
+     GestureReport                 MovementReport
+fingers ──► gestures ──► glide ──► movement ──► pointer or wheel
+                                      ▲
+trackball ────────────────────────────┘
+```
+
+- Driver: reads the chip, says where the fingers are
+- `GestureReport`: keeps the history; taps, scrolling, glide and their settings
+- `MovementReport`: gets movement and buttons, from a trackball or from
+  `GestureReport`; knows nothing about fingers
+
+Steps:
+
+1. Move it all behind `GestureReport`; taps and glide work as before
+2. Merge the separate bits of history, where that is simpler
+
+Open:
+
+- How and where to cancel a glide, such as when a key swaps pointing and
+  scrolling
+- How `GestureReport` learns whether the computer takes high-resolution
+  scrolling; without it, a scroll glide has to stop earlier
 
 ## Steps
 
@@ -76,8 +109,7 @@ A commit each, with tests:
    `display_moved()`
    - `run()` keeps going during an update
    - stuck buses and changes: one place, one after the other
-5. One struct per sensor in `Device`: movement, found, touching, finger, glide
-   - loading from flash updates it too
+5. Loading from flash updates `Pointing` too, which has one struct per sensor
 
 ## To prove
 

@@ -28,7 +28,10 @@ use jmk_proto::{
 };
 
 use crate::pointers::PointerPort;
-use crate::spi::Mode;
+use crate::spi::{
+    Mode,
+    Spi,
+};
 
 /// Every pointing device and the display on a bus of its own.
 const MAX_BUSES: usize = MAX_POINTERS + 1;
@@ -63,8 +66,8 @@ impl<P: PointerPort> Buses<P> {
     }
 
     /// The four wires of an SPI device. Dropping it lets the pins go.
-    pub fn spi(&self, pins: SpiPins, mode: Mode) -> P::SpiDevice {
-        self.port.borrow_mut().open_spi(pins, mode)
+    pub fn spi(&self, pins: SpiPins, mode: Mode) -> OwnSpi<P> {
+        OwnSpi(self.port.borrow_mut().open_spi(pins, mode))
     }
 
     /// The I2C bus on these two pins, opened if no device has it yet.
@@ -105,6 +108,20 @@ pub struct NoBus {
 impl fmt::Display for NoBus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "no I2C block reaches SDA {} and SCL {}", self.sda, self.scl)
+    }
+}
+
+/// SPI on four pins that only one device uses. SPI devices could share all
+/// but their chip select, which the firmware does not support yet.
+pub struct OwnSpi<P: PointerPort>(P::SpiDevice);
+
+impl<P: PointerPort> Spi for OwnSpi<P> {
+    fn select(&mut self, on: bool) {
+        self.0.select(on);
+    }
+
+    fn exchange(&mut self, byte: u8) -> u8 {
+        self.0.exchange(byte)
     }
 }
 

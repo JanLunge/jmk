@@ -1,43 +1,71 @@
-//! Runs every pointing device of the configuration: trackballs and
-//! trackpads, each with its own driver, side by side, and the display, which
-//! may share an I2C bus with a trackpad.
+//! The pointing devices of the configuration, trackballs and trackpads, and
+//! the task that runs them, along with the display, which may share an I2C
+//! bus with a trackpad.
 //!
-//! Every kind of pointing device is a [`PointingDevice`]: a struct in a file
-//! of its own that holds its bus and settings, and runs by reading the bus
-//! and handing what it reads to its [`Report`]. [`Pmw33xx`] is a trackball,
-//! [`Cirque`] a trackpad. A new kind gets its file, a place in
-//! [`jmk_proto::Chip`], and a line in each `match` below for each bus it
-//! talks over.
+//! Each kind has a driver in a file of its own:
+//! - trackballs
+//!   - [`Pmw33xx`]
+//! - trackpads
+//!   - [`Cirque`]
+//!   - [`Iqs5xx`]
 //!
-//! I2C buses are opened when the first device on their two pins needs one,
-//! and shared by every other device on the same pins; each transfer takes
-//! the bus for itself, so the devices take turns. When the configuration
-//! changes, every driver and bus is dropped, which lets their pins go, and
-//! all of it is set up again from the new list. The same happens when a
-//! driver finds its bus stuck: opening a bus again is what frees it.
+//! A new kind gets:
+//! - its file
+//! - a place in [`jmk_proto::Chip`]
+//! - a line in [`Driver`], and in `create` and `run` of [`PointingDevice`]
+//!
+//! What a device sees goes into its [`Report`], where the main loop finds it:
+//! see [`Reports`]. `docs/internals.md` has a diagram, under "Trackballs and
+//! trackpads".
 
-use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
+use core::cell::{
+    Cell,
+    Ref,
+    RefCell,
+};
+
 use embassy_futures::select::{
     select,
-    select_array,
+    select3,
     Either,
+    Either3,
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_sync::mutex::Mutex;
+use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
-use heapless::Vec;
-use jmk_device::tap::TapConfig;
+use embedded_storage::nor_flash::NorFlash;
+use heapless::Deque;
+use jmk_core::Millis;
+use jmk_device::gesture::{
+    Fingers,
+    Movement,
+};
+use jmk_device::{
+    Device,
+    Pins,
+};
 use jmk_proto::{
     Bus,
     Chip,
-    DisplayConfig,
     I2cPins,
     Pin,
+    Pointer,
+    PointerWiring,
     SpiPins,
     MAX_POINTERS,
 };
 
+use crate::attached::{
+    AttachedDevice,
+    Category,
+    Created,
+};
+use crate::buses::{
+    Buses,
+    OwnSpi,
+    SharedI2c,
+};
 use crate::cirque::{
     self,
     Cirque,
@@ -56,47 +84,80 @@ use crate::spi::{
 };
 use crate::wiring::{
     Parts,
-    Report,
     Wiring,
 };
 
-/// What every pointing device does: read its bus, and hand what it reads
-/// to `report`, for as long as the bus works.
-// Only one thread runs the keyboard, so `run` need not promise its future
-// can move between threads (`Send`), which the lint asks a public trait to
-// say.
-#[allow(async_fn_in_trait)]
-pub trait PointingDevice {
-    async fn run(&mut self, report: Report<'_>) -> BusStuck;
+/// A pointing device and how it is wired.
+pub struct PointingDevice<'a, P: PointerPort> {
+    wiring: PointerWiring,
+    driver: Driver<'a, P>,
 }
 
-/// A driver's bus stopped working in a way only opening it again fixes: a
-/// transfer that never ends.
-pub struct BusStuck;
-
-/// One pointing device of any kind, with `S` an SPI device and `B` an I2C
-/// bus.
-///
-/// Without a heap there is no list of "any `PointingDevice`" as in other
-/// languages: each kind is listed here, and the `match` in `run` hands over
-/// to it.
-enum Driver<S, B> {
-    Pmw33xx(Pmw33xx<S>),
-    CirqueI2c(Cirque<OnI2c<B>>),
-    CirqueSpi(Cirque<OnSpi<S>>),
-    Iqs5xx(Iqs5xx<B>),
+/// Every kind of pointing device, and the bus it is on.
+enum Driver<'a, P: PointerPort> {
+    TrackballOnSpi(Pmw33xx<OwnSpi<P>>),
+    CirqueOnSpi(Cirque<OnSpi<OwnSpi<P>>>),
+    CirqueOnI2c(Cirque<OnI2c<SharedI2c<'a, P>>>),
+    AzoteqOnI2c(Iqs5xx<SharedI2c<'a, P>>),
+    // NOTE: new driver added here (1 of 4)
 }
 
-impl<S: Spi, B: I2c> PointingDevice for Driver<S, B> {
-    async fn run(&mut self, report: Report<'_>) -> BusStuck {
-        match self {
-            Driver::Pmw33xx(ball) => ball.run(report).await,
-            Driver::CirqueI2c(pad) => pad.run(report).await,
-            Driver::CirqueSpi(pad) => pad.run(report).await,
-            Driver::Iqs5xx(pad) => pad.run(report).await,
+impl<'a, P: PointerPort> AttachedDevice<'a, P> for PointingDevice<'a, P> {
+    type Settings = Pointer;
+    type Channel = Report;
+
+    fn create(pointer: &Pointer, buses: &'a Buses<P>) -> Created<Self> {
+        let driver = match (pointer.wiring.chip, pointer.wiring.bus) {
+            (Chip::Pmw33xx, Bus::Spi(pins)) => {
+                Driver::TrackballOnSpi(Pmw33xx::new(buses.spi(pins, pmw33xx::MODE), pointer.cpi))
+            }
+            (Chip::Cirque, Bus::Spi(pins)) => {
+                Driver::CirqueOnSpi(Cirque::new(OnSpi(buses.spi(pins, cirque::SPI_MODE))))
+            }
+            (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => match buses.i2c(sda, scl) {
+                Ok(bus) => Driver::CirqueOnI2c(Cirque::new(OnI2c(bus))),
+                Err(why) => return Created::Failed(why),
+            },
+            (Chip::Iqs5xx, Bus::I2c(I2cPins { sda, scl })) => match buses.i2c(sda, scl) {
+                Ok(bus) => Driver::AzoteqOnI2c(Iqs5xx::new(bus)),
+                Err(why) => return Created::Failed(why),
+            },
+            // These chips do not talk these buses.
+            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Iqs5xx, Bus::Spi(_)) => return Created::NotMine,
+            // NOTE: new driver added here (2 of 4)
+        };
+        Created::Device(Self { wiring: pointer.wiring, driver })
+    }
+
+    fn matches(&self, pointer: &Pointer) -> bool {
+        self.wiring == pointer.wiring
+    }
+
+    fn configure(&self, pointer: &Pointer) {
+        // Only a trackball's chip has settings of its own.
+        if let Driver::TrackballOnSpi(trackball) = &self.driver {
+            trackball.set_cpi(pointer.cpi);
+        }
+        // NOTE: new driver added here (3 of 4)
+    }
+
+    async fn run(&self, report: &Report) -> BusStuck {
+        match &self.driver {
+            Driver::TrackballOnSpi(trackball) => trackball.run(&report.movement).await,
+            Driver::CirqueOnSpi(trackpad) => trackpad.run(&report.gestures).await,
+            Driver::CirqueOnI2c(trackpad) => trackpad.run(&report.gestures).await,
+            Driver::AzoteqOnI2c(trackpad) => trackpad.run(&report.gestures).await,
+            // NOTE: new driver added here (4 of 4)
         }
     }
 }
+
+/// The pointing devices that run.
+pub type PointingDevices<'a, P> = Category<'a, P, PointingDevice<'a, P>, MAX_POINTERS>;
+
+/// A device's bus stopped working in a way only opening it again fixes: a
+/// transfer that never ends.
+pub struct BusStuck;
 
 /// What the port opens for the pointing devices. Dropping what it returns
 /// lets the pins go again.
@@ -110,91 +171,186 @@ pub trait PointerPort {
     fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<Self::I2c>;
 }
 
-/// Run the pointing devices and the display of the configuration, forever.
-pub async fn run(wiring: &Wiring, port: &mut impl PointerPort) -> ! {
-    let mut parts = wiring.parts().await;
-    loop {
-        // Ends with a new list, or with a stuck bus. Dropping the drivers and
-        // buses lets the old pins go at once.
-        match select(drive_all(wiring, port, &parts), wiring.parts()).await {
-            Either::First(BusStuck) => {
-                log::warn!("a bus is stuck: opening the buses again");
-                // A new list meanwhile waits in `wiring` until it is asked for.
-                Timer::after_secs(1).await;
-            }
-            Either::Second(new) => parts = new,
+/// What a pointing device has for the main loop. It uses one of the two, and
+/// the other stays empty.
+// FIXME: Collapse gestures down, see `Gesture management is collapsed`
+#[derive(Default)]
+pub struct Report {
+    movement: MovementReport,
+    gestures: GestureReport,
+}
+
+impl Report {
+    /// Whether the device answers on its pins.
+    pub(crate) fn found(&self) -> bool {
+        self.movement.found() || self.gestures.found()
+    }
+
+    /// Hand over what came since the last time, from the pointing device at
+    /// `index` of the keyboard's list.
+    pub(crate) fn hand_over<P: Pins, F: NorFlash>(&self, keyboard: &mut Device<'_, P, F>, index: usize, now: Millis) {
+        keyboard.add_movement(index, self.movement.take());
+        while let Some(fingers) = self.gestures.next() {
+            keyboard.add_fingers(index, fingers, now);
         }
     }
 }
 
-/// One I2C bus and the two pins it is on.
-type I2cBus<P> = ((Pin, Pin), Mutex<NoopRawMutex, <P as PointerPort>::I2c>);
+/// How far a device moved that knows no fingers, such as a trackball.
+#[derive(Default)]
+pub struct MovementReport {
+    found: Cell<bool>,
+    movement: Cell<Movement>,
+}
 
-/// Ends when a driver finds its bus stuck.
-async fn drive_all<P: PointerPort>(wiring: &Wiring, port: &mut P, parts: &Parts) -> BusStuck {
-    let pointers = &parts.pointers;
-    wiring.forget_reports();
-    wiring.set_display_found(false);
-    // The I2C buses first: the devices on them borrow them.
-    let mut buses: Vec<I2cBus<P>, { MAX_POINTERS + 1 }> = Vec::new();
-    let display_bus = parts.display.as_ref().and_then(DisplayConfig::i2c);
-    for (sda, scl) in pointers.iter().filter_map(|pointer| pointer.wiring.i2c()).chain(display_bus) {
-        if buses.iter().any(|(pins, _)| *pins == (sda, scl)) {
-            continue;
-        }
-        match port.open_i2c(sda, scl) {
-            Some(bus) => {
-                let _ = buses.push(((sda, scl), Mutex::new(bus)));
-            }
-            None => log::warn!("no I2C block reaches SDA {sda} and SCL {scl}"),
-        }
+impl MovementReport {
+    pub fn set_found(&self, found: bool) {
+        self.found.set(found);
     }
-    let shared =
-        |sda: Pin, scl: Pin| buses.iter().find(|(pins, _)| *pins == (sda, scl)).map(|(_, bus)| I2cDevice::new(bus));
-    let mut drivers: [Option<Driver<P::SpiDevice, _>>; MAX_POINTERS] = core::array::from_fn(|index| {
-        let pointer = pointers.get(index)?;
-        // A chip on a bus it does not talk over was refused with the configuration.
-        match (pointer.wiring.chip, pointer.wiring.bus) {
-            (Chip::Pmw33xx, Bus::Spi(pins)) => {
-                Some(Driver::Pmw33xx(Pmw33xx::new(port.open_spi(pins, pmw33xx::MODE), pointer.cpi)))
+
+    /// It moved this far, in its own counts and axes.
+    pub fn moved(&self, x: i32, y: i32) {
+        let mut movement = self.movement.get();
+        movement.add(Movement { x, y, scroll: false });
+        self.movement.set(movement);
+    }
+
+    fn found(&self) -> bool {
+        self.found.get()
+    }
+
+    /// The movement since the last time.
+    fn take(&self) -> Movement {
+        self.movement.take()
+    }
+}
+
+/// Reports of fingers that wait for the main loop. It takes them every
+/// millisecond, and a chip has one about every ten, so this is plenty.
+const WAITING: usize = 8;
+
+/// The fingers a trackpad saw. What they mean is worked out by the keyboard:
+/// see [`jmk_device::gesture`].
+#[derive(Default)]
+pub struct GestureReport {
+    found: Cell<bool>,
+    /// Oldest first: a finger that lands and lifts before the main loop
+    /// looks is a tap.
+    fingers: RefCell<Deque<Fingers, WAITING>>,
+}
+
+impl GestureReport {
+    pub fn set_found(&self, found: bool) {
+        self.found.set(found);
+    }
+
+    /// The fingers on it now.
+    pub fn fingers(&self, now: Fingers) {
+        let mut fingers = self.fingers.borrow_mut();
+        if let Some(last) = fingers.back_mut() {
+            if let Some(joined) = last.joined(now) {
+                *last = joined;
+                return;
             }
-            (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => {
-                Some(Driver::CirqueI2c(Cirque::new(OnI2c(shared(sda, scl)?), TapConfig::of(pointer))))
-            }
-            (Chip::Cirque, Bus::Spi(pins)) => {
-                let spi = OnSpi(port.open_spi(pins, cirque::SPI_MODE));
-                Some(Driver::CirqueSpi(Cirque::new(spi, TapConfig::of(pointer))))
-            }
-            (Chip::Iqs5xx, Bus::I2c(I2cPins { sda, scl })) => {
-                Some(Driver::Iqs5xx(Iqs5xx::new(shared(sda, scl)?, TapConfig::of(pointer))))
-            }
-            (Chip::Pmw33xx, Bus::I2c(_)) | (Chip::Iqs5xx, Bus::Spi(_)) => None,
         }
-    });
-    let runs: [_; MAX_POINTERS] = core::array::from_fn(|index| run_one(drivers[index].take(), wiring.report(index)));
-    let display = parts.display.as_ref().and_then(|display| {
-        let (sda, scl) = display.i2c()?;
-        Some(Oled::new(shared(sda, scl)?, display))
-    });
-    match select(select_array(runs), run_display(display, wiring)).await {
-        Either::First((stuck, _)) | Either::Second(stuck) => stuck,
+        if fingers.is_full() {
+            fingers.pop_front();
+        }
+        let _ = fingers.push_back(now);
+    }
+
+    /// The oldest that the main loop has not taken yet.
+    pub(crate) fn next(&self) -> Option<Fingers> {
+        self.fingers.borrow_mut().pop_front()
+    }
+
+    pub(crate) fn found(&self) -> bool {
+        self.found.get()
+    }
+}
+
+/// Where the main loop finds the reports of the pointing devices. A port that
+/// runs none gives it `()`.
+pub trait Reports {
+    /// The report of the device this pointer is, if it runs.
+    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>>;
+}
+
+impl<P: PointerPort> Reports for PointingDevices<'_, P> {
+    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>> {
+        self.channel_for(pointer)
+    }
+}
+
+impl Reports for () {
+    fn report_for(&self, _: &Pointer) -> Option<Ref<'_, Report>> {
+        None
+    }
+}
+
+/// Run the pointing devices and the display of the configuration, forever.
+pub async fn run<'a, P: PointerPort>(wiring: &Wiring, buses: &'a Buses<P>, devices: &PointingDevices<'a, P>) -> ! {
+    let stuck = Signal::new();
+    let opened_again = Signal::new();
+    let driving = drive(devices, &stuck, &opened_again);
+    match select(driving, follow(wiring, buses, devices, &stuck, &opened_again)).await {
+        Either::First(never) | Either::Second(never) => never,
+    }
+}
+
+type Told = Signal<NoopRawMutex, ()>;
+
+/// Run the pointing devices. After a stuck bus they wait until the buses
+/// were opened again.
+async fn drive<'a, P: PointerPort>(devices: &PointingDevices<'a, P>, stuck: &Told, opened_again: &Told) -> ! {
+    loop {
+        let BusStuck = devices.run().await;
+        opened_again.reset();
+        stuck.signal(());
+        opened_again.wait().await;
+    }
+}
+
+/// Keep what runs the same as what is configured.
+async fn follow<'a, P: PointerPort>(
+    wiring: &Wiring,
+    buses: &'a Buses<P>,
+    devices: &PointingDevices<'a, P>,
+    stuck: &Told,
+    opened_again: &Told,
+) -> ! {
+    let mut parts = wiring.parts().await;
+    loop {
+        devices.clear_removed(&parts.pointers).await;
+        buses.close_unused();
+        wiring.set_pins_freed();
+        devices.ensure_configured(&parts.pointers);
+        // The display is set up afresh each time. It is dropped, and its bus
+        // let go, before the next time.
+        match select3(run_display(&parts, buses, wiring), stuck.wait(), wiring.parts()).await {
+            Either3::First(BusStuck) | Either3::Second(()) => {
+                log::warn!("a bus is stuck: opening the buses again");
+                devices.clear_removed(&[]).await;
+                buses.close_unused();
+                // A new list meanwhile waits in `wiring` until it is asked for.
+                Timer::after_secs(1).await;
+                stuck.reset();
+                opened_again.signal(());
+            }
+            Either3::Third(new) => parts = new,
+        }
     }
 }
 
 /// Run the display, or nothing without one or when its bus could not be
 /// opened.
-async fn run_display(display: Option<Oled<impl I2c>>, wiring: &Wiring) -> BusStuck {
-    match display {
-        Some(mut display) => display.run(wiring).await,
-        None => core::future::pending().await,
+async fn run_display<P: PointerPort>(parts: &Parts, buses: &Buses<P>, wiring: &Wiring) -> BusStuck {
+    wiring.set_display_found(false);
+    if let Some((display, (sda, scl))) = parts.display.as_ref().and_then(|display| Some((display, display.i2c()?))) {
+        match buses.i2c(sda, scl) {
+            Ok(bus) => return Oled::new(bus, display).run(wiring).await,
+            Err(why) => log::warn!("display: {why}"),
+        }
     }
-}
-
-/// Run one pointing device, or nothing for an empty place in the list or a
-/// device whose bus could not be opened.
-async fn run_one(driver: Option<impl PointingDevice>, report: Report<'_>) -> BusStuck {
-    match driver {
-        Some(mut driver) => driver.run(report).await,
-        None => core::future::pending().await,
-    }
+    core::future::pending().await
 }

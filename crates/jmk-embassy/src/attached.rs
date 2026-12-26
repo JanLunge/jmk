@@ -1,9 +1,10 @@
 //! Keeps the devices that run the same as the ones that are configured.
 //!
-//! Each kind of device is an [`AttachedDevice`], in a file of its own. The
-//! kinds that are set up with the same settings make a [`Category`], such as
-//! the pointing devices. A category has a list of its kinds, which
-//! [`OneOf`] writes; a new kind takes its place there.
+//! The devices that are set up with the same settings make a [`Category`],
+//! such as the pointing devices. What it runs is an [`AttachedDevice`], such
+//! as a [`PointingDevice`](crate::pointers::PointingDevice). Its kinds have a
+//! driver each, in a file of its own. `docs/internals.md` has a diagram, under
+//! "Trackballs and trackpads".
 //!
 //! When the configuration changes, and at boot, when nothing runs yet:
 //! 1. [`Category::clear_removed`], for every category
@@ -46,7 +47,9 @@ use crate::pointers::{
 ///
 /// The methods take `&self`, because a device is asked and configured while
 /// it runs: settings that can change are kept in a `Cell`.
-// Only one thread runs the keyboard; see `PointingDevice`.
+// Only one thread runs the keyboard, so `run` need not promise its future
+// can move between threads (`Send`), which the lint asks a public trait to
+// say.
 #[allow(async_fn_in_trait)]
 pub trait AttachedDevice<'a, P: PointerPort>: Sized {
     /// What one such device is configured with.
@@ -55,7 +58,7 @@ pub trait AttachedDevice<'a, P: PointerPort>: Sized {
     /// a picture to show the other. A new device gets a new one.
     type Channel: Default;
 
-    /// Make the device these settings are for, if it is of this kind.
+    /// Make the device these settings are for.
     fn create(settings: &Self::Settings, buses: &'a Buses<P>) -> Created<Self>;
     /// Whether these settings are for this very device.
     fn matches(&self, settings: &Self::Settings) -> bool;
@@ -65,67 +68,12 @@ pub trait AttachedDevice<'a, P: PointerPort>: Sized {
     async fn run(&self, channel: &Self::Channel) -> BusStuck;
 }
 
-/// What came of asking a kind of device to make one.
+/// The result of [`AttachedDevice::create`].
 pub enum Created<D> {
     Device(D),
-    /// The settings are for another kind.
+    /// There is no driver for these settings.
     NotMine,
     Failed(NoBus),
-}
-
-impl<D> Created<D> {
-    fn map<E>(self, wrap: impl FnOnce(D) -> E) -> Created<E> {
-        match self {
-            Created::Device(device) => Created::Device(wrap(device)),
-            Created::NotMine => Created::NotMine,
-            Created::Failed(why) => Created::Failed(why),
-        }
-    }
-}
-
-/// A device of one of two kinds. Either may be a `OneOf` again, which makes
-/// a list: `OneOf<Trackball, OneOf<Cirque, Azoteq>>`.
-pub enum OneOf<A, B> {
-    A(A),
-    B(B),
-}
-
-impl<'a, P, A, B> AttachedDevice<'a, P> for OneOf<A, B>
-where
-    P: PointerPort,
-    A: AttachedDevice<'a, P>,
-    B: AttachedDevice<'a, P, Settings = A::Settings, Channel = A::Channel>,
-{
-    type Settings = A::Settings;
-    type Channel = A::Channel;
-
-    fn create(settings: &Self::Settings, buses: &'a Buses<P>) -> Created<Self> {
-        match A::create(settings, buses) {
-            Created::NotMine => B::create(settings, buses).map(OneOf::B),
-            created => created.map(OneOf::A),
-        }
-    }
-
-    fn matches(&self, settings: &Self::Settings) -> bool {
-        match self {
-            OneOf::A(device) => device.matches(settings),
-            OneOf::B(device) => device.matches(settings),
-        }
-    }
-
-    fn configure(&self, settings: &Self::Settings) {
-        match self {
-            OneOf::A(device) => device.configure(settings),
-            OneOf::B(device) => device.configure(settings),
-        }
-    }
-
-    async fn run(&self, channel: &Self::Channel) -> BusStuck {
-        match self {
-            OneOf::A(device) => device.run(channel).await,
-            OneOf::B(device) => device.run(channel).await,
-        }
-    }
 }
 
 /// The running devices of one category, at most `N`.
@@ -390,24 +338,28 @@ mod tests {
     #[derive(Default)]
     struct Moved(Cell<u32>);
 
-    /// A pretend device of the kind `KIND`. It moves by its speed with every
-    /// transfer.
-    struct Pretend<'a, const KIND: char> {
+    /// The kinds there are pretend devices of.
+    const KINDS: [char; 4] = ['A', 'B', 'C', 'D'];
+
+    /// A pretend device. It moves by its speed with every transfer.
+    struct Pretend<'a> {
+        kind: char,
         bus: RefCell<SharedI2c<'a, Board>>,
         wires: Wires,
         speed: Cell<u32>,
     }
 
-    impl<'a, const KIND: char> AttachedDevice<'a, Board> for Pretend<'a, KIND> {
+    impl<'a> AttachedDevice<'a, Board> for Pretend<'a> {
         type Settings = Settings;
         type Channel = Moved;
 
         fn create(settings: &Settings, buses: &'a Buses<Board>) -> Created<Self> {
-            if settings.kind != KIND {
+            if !KINDS.contains(&settings.kind) {
                 return Created::NotMine;
             }
             match buses.i2c(settings.wires.0, settings.wires.1) {
                 Ok(bus) => Created::Device(Self {
+                    kind: settings.kind,
                     bus: RefCell::new(bus),
                     wires: settings.wires,
                     speed: Cell::new(settings.speed),
@@ -417,7 +369,7 @@ mod tests {
         }
 
         fn matches(&self, settings: &Settings) -> bool {
-            settings.kind == KIND && settings.wires == self.wires
+            settings.kind == self.kind && settings.wires == self.wires
         }
 
         fn configure(&self, settings: &Settings) {
@@ -426,12 +378,12 @@ mod tests {
 
         #[allow(clippy::await_holding_refcell_ref)]
         async fn run(&self, Moved(moved): &Moved) -> BusStuck {
-            note(format!("{KIND} starts"));
-            let _stops = Stops { kind: KIND };
+            note(format!("{} starts", self.kind));
+            let _stops = Stops { kind: self.kind };
             loop {
                 self.bus.borrow_mut().write(0, &[0]).await.unwrap();
                 moved.set(moved.get() + self.speed.get());
-                if STUCK.get() == Some(KIND) {
+                if STUCK.get() == Some(self.kind) {
                     return BusStuck;
                 }
                 yield_now().await;
@@ -449,15 +401,11 @@ mod tests {
         }
     }
 
-    /// Another kind takes its place in this list, and nothing else.
-    type Pointer<'a> = OneOf<Pretend<'a, 'A'>, OneOf<Pretend<'a, 'B'>, Pretend<'a, 'C'>>>;
-    type Display<'a> = Pretend<'a, 'D'>;
-
     /// The categories of the pretend keyboard.
     struct Attached<'a> {
         buses: &'a Buses<Board>,
-        pointers: Category<'a, Board, Pointer<'a>, 3>,
-        display: Category<'a, Board, Display<'a>, 1>,
+        pointers: Category<'a, Board, Pretend<'a>, 3>,
+        display: Category<'a, Board, Pretend<'a>, 1>,
     }
 
     impl Attached<'_> {

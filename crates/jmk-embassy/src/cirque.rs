@@ -1,22 +1,23 @@
 //! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules), in
-//! absolute mode. The chip reports where the finger is and how
-//! firmly it touches, and when it lifts; [`jmk_device::gesture`] turns that
-//! into pointing and clicks for this module's [`Report`]. The chip sees one
-//! finger only, so it never scrolls or taps with two. Knowing when a finger
-//! lifts is what inertia needs; relative mode, where the chip taps by itself,
-//! does not say.
+//! absolute mode. The chip reports where the finger is and how firmly it
+//! touches, and when it lifts, which goes into this module's [`GestureReport`];
+//! [`jmk_device::gesture`] turns it into pointing and clicks. The chip sees
+//! one finger only, so it never scrolls or taps with two. Knowing when a
+//! finger lifts is what inertia needs; relative mode, where the chip taps by
+//! itself, does not say.
 //!
 //! The module talks I2C or SPI, as its R1 resistor sets it; the chip and its
 //! registers are the same either way. The driver reaches them through
 //! [`Registers`]: [`OnI2c`] for any `embedded-hal-async` I2C, which other
 //! devices may share, or [`OnSpi`] for four pins of its own. See
-//! [`crate::pointers`].
+//! [`crate::attached`] for how it is set up.
 //!
 //! Registers and values as in Cirque's application notes and QMK's
 //! `cirque_pinnacle` driver. Each register access starts with a command byte
 //! (0xA0 | register to read, 0x80 | register to write): over I2C one transfer
 //! with the data, over SPI the data after it, a read after two filler bytes.
 
+use core::cell::RefCell;
 use core::future::Future;
 
 use embassy_time::{
@@ -27,21 +28,16 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
-use jmk_device::gesture::{
-    Fingers,
-    Gestures,
-};
-use jmk_device::tap::TapConfig;
+use jmk_device::gesture::Fingers;
 
 use crate::pointers::{
     BusStuck,
-    PointingDevice,
+    GestureReport,
 };
 use crate::spi::{
     Mode,
     Spi,
 };
-use crate::wiring::Report;
 
 /// The chip's 7-bit address on I2C.
 const ADDRESS: u8 = 0x2A;
@@ -113,7 +109,7 @@ const TRANSFER: Duration = Duration::from_millis(20);
 const CHECK: Duration = Duration::from_secs(1);
 
 /// How the driver reaches the chip's registers: the bus the module is set for.
-// Only one thread runs the keyboard; see [`PointingDevice`].
+// Only one thread runs the keyboard; see [`crate::attached::AttachedDevice`].
 #[allow(async_fn_in_trait)]
 pub trait Registers {
     type Error: core::fmt::Debug;
@@ -174,47 +170,48 @@ impl<S: Spi> Registers for OnSpi<S> {
     }
 }
 
-/// A Cirque trackpad, on I2C or SPI.
-pub struct Cirque<R> {
-    bus: R,
-    /// What counts as a tap, from the pointer's settings.
-    tap: TapConfig,
+/// A Cirque trackpad. `B` is the bus its module is set for: [`OnI2c`] or
+/// [`OnSpi`].
+pub struct Cirque<B> {
+    /// Used by `run` alone.
+    bus: RefCell<B>,
 }
 
-impl<R: Registers> Cirque<R> {
-    pub fn new(bus: R, tap: TapConfig) -> Self {
-        Self { bus, tap }
+impl<B: Registers> Cirque<B> {
+    pub fn new(bus: B) -> Self {
+        Self { bus: RefCell::new(bus) }
+    }
+
+    #[allow(clippy::await_holding_refcell_ref)]
+    pub async fn run(&self, report: &GestureReport) -> BusStuck {
+        drive(&mut *self.bus.borrow_mut(), report).await
     }
 }
 
-impl<R: Registers> PointingDevice for Cirque<R> {
-    /// A chip that does not answer is tried again every second. Ends only
-    /// when a transfer does not end: retrying on that bus would not help.
-    async fn run(&mut self, report: Report<'_>) -> BusStuck {
-        // The chip needs a moment after power-up before it talks.
-        Timer::after_millis(50).await;
-        loop {
-            let problem = match start(&mut self.bus).await {
-                Ok(()) => {
-                    log::info!("trackpad found");
-                    report.set_found(true);
-                    let Err(problem) = read(report, &mut self.bus, self.tap).await;
-                    log::warn!("lost the trackpad: {}", Described(&problem));
-                    problem
-                }
-                Err(problem) => {
-                    log::warn!("trackpad not set up: {}", Described(&problem));
-                    problem
-                }
-            };
-            // Nothing stays held while the chip is away.
-            report.set_found(false);
-            report.set_buttons(0);
-            if let Problem::Timeout = problem {
-                return BusStuck;
+/// A chip that does not answer is tried again every second. Ends only when a
+/// transfer does not end: retrying on that bus would not help.
+async fn drive(bus: &mut impl Registers, report: &GestureReport) -> BusStuck {
+    // The chip needs a moment after power-up before it talks.
+    Timer::after_millis(50).await;
+    loop {
+        let problem = match start(bus).await {
+            Ok(()) => {
+                log::info!("trackpad found");
+                report.set_found(true);
+                let Err(problem) = read(report, bus).await;
+                log::warn!("lost the trackpad: {}", Described(&problem));
+                problem
             }
-            Timer::after(RETRY).await;
+            Err(problem) => {
+                log::warn!("trackpad not set up: {}", Described(&problem));
+                problem
+            }
+        };
+        report.set_found(false);
+        if let Problem::Timeout = problem {
+            return BusStuck;
         }
+        Timer::after(RETRY).await;
     }
 }
 
@@ -321,9 +318,8 @@ const GIVE_UP: u32 = 10;
 
 /// Hand every packet to `report` until something goes wrong.
 async fn read<R: Registers>(
-    report: Report<'_>,
+    report: &GestureReport,
     bus: &mut R,
-    tap: TapConfig,
 ) -> Result<core::convert::Infallible, Problem<R::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut failed = 0;
@@ -338,10 +334,8 @@ async fn read<R: Registers>(
     // for a whole count yet.
     let mut finger: Option<(i32, i32)> = None;
     let mut rest = (0i32, 0i32);
-    let mut gestures = Gestures::new(tap);
     loop {
         ticker.next().await;
-        report.set_buttons(gestures.buttons(Instant::now().as_millis()));
         if second.elapsed() >= Duration::from_secs(1) {
             if packets > 0 {
                 log::debug!("{packets} packets a second, largest step {largest}");
@@ -368,7 +362,7 @@ async fn read<R: Registers>(
                     // A "no finger" packet: the finger lifted.
                     (_, None) => {
                         rest = (0, 0);
-                        Fingers::None
+                        Fingers::Lifted
                     }
                     (None, Some(_)) => Fingers::One { x: 0, y: 0 },
                     (Some(was), Some(at)) => {
@@ -382,8 +376,7 @@ async fn read<R: Registers>(
                         Fingers::One { x, y }
                     }
                 };
-                report.add(gestures.update(fingers, heard.as_millis()));
-                report.set_touching(gestures.is_steering());
+                report.fingers(fingers);
             }
             Err(problem) => {
                 failed += 1;

@@ -16,7 +16,6 @@ use jmk_core::{
     Millis,
     Output,
 };
-use jmk_device::tap::TapConfig;
 use jmk_device::{
     Device,
     HostState,
@@ -39,6 +38,7 @@ use jmk_proto::{
     MAX_POINTERS,
 };
 
+use crate::pointers::Reports;
 use crate::queue::ConfigQueues;
 use crate::wiring::{
     Parts,
@@ -84,6 +84,7 @@ pub async fn run<P: Pins, F: NorFlash>(
     mut link: impl Link,
     config: &ConfigQueues,
     wiring: &Wiring,
+    reports: &impl Reports,
     chip: Chip<impl FnMut(), impl Fn() -> HostState>,
 ) -> ! {
     let Chip { mut feed_watchdog, host, reboot, sleep } = chip;
@@ -122,18 +123,19 @@ pub async fn run<P: Pins, F: NorFlash>(
         // A waiting request goes first: with a slow scan (sensor keys that
         // need long to settle) the ticker is always ready, and the
         // configurator would never get an answer.
-        match select(config.from_host.receive(), ticker.next()).await {
+        let next = select(config.from_host.receive(), ticker.next()).await;
+        // Before the next request: it may wire one of them to a key, or
+        // search them for a trackpad.
+        if wiring.take_pins_freed() {
+            device.claim_pins();
+        }
+        match next {
             Either::Second(()) => {
                 let now = Instant::now();
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
-                for index in 0..MAX_POINTERS {
-                    device.add_motion(index, wiring.take_motion(index));
-                }
-                device.set_touching(wiring.touching());
-                device.set_sensor_buttons(wiring.buttons());
-                device.set_found(wiring.found());
+                take_reports(device, reports, now.as_millis());
                 device.set_display_found(wiring.display_found());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
                 wiring.set_screen(device.screen());
@@ -216,11 +218,6 @@ pub async fn run<P: Pins, F: NorFlash>(
             || display_moved(running.display.as_ref(), current.display.as_ref())
         {
             wiring.set_parts(current.clone());
-            // Here too the drivers let go of their old pins during a pause.
-            // One of them may be wired to a key now, or be searched for a
-            // trackpad.
-            yield_now().await;
-            device.claim_pins();
         }
         running = current;
         if let Some(bootloader) = device.take_reboot() {
@@ -228,6 +225,19 @@ pub async fn run<P: Pins, F: NorFlash>(
             reboot_at = Some((Instant::now() + Duration::from_millis(100), bootloader));
         }
     }
+}
+
+/// Hand the device what its pointing devices saw since the last time.
+fn take_reports<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, reports: &impl Reports, now: Millis) {
+    let mut found = [false; MAX_POINTERS];
+    for (index, found) in found.iter_mut().enumerate() {
+        let Some(report) = device.pointers().get(index).and_then(|pointer| reports.report_for(pointer)) else {
+            continue;
+        };
+        *found = report.found();
+        report.hand_over(device, index, now);
+    }
+    device.set_found(found);
 }
 
 /// Whether the display needs its driver set up again: on other pins, at
@@ -238,11 +248,9 @@ fn display_moved(before: Option<&DisplayConfig>, after: Option<&DisplayConfig>) 
 }
 
 /// Whether the pointers' drivers use a setting that differs between `before`
-/// and `after`, and so have to start again.
+/// and `after`, and so have to hear of it.
 fn drivers_need_restart(before: &[Pointer], after: &[Pointer]) -> bool {
-    let differs = |(old, new): (&Pointer, &Pointer)| {
-        old.wiring != new.wiring || old.cpi != new.cpi || TapConfig::of(old) != TapConfig::of(new)
-    };
+    let differs = |(old, new): (&Pointer, &Pointer)| old.wiring != new.wiring || old.cpi != new.cpi;
     before.len() != after.len() || before.iter().zip(after).any(differs)
 }
 
@@ -286,9 +294,11 @@ mod tests {
     };
 
     use super::*;
+    use crate::buses::Buses;
     use crate::pointers::{
         self,
         PointerPort,
+        PointingDevices,
     };
     use crate::spi::{
         Mode,
@@ -310,7 +320,8 @@ mod tests {
     /// The pins of a chip, as the main loop and the drivers share them.
     struct ChipPins {
         connected: RefCell<[Connected; PINS]>,
-        /// How often a driver opened an I2C bus: once each time it starts.
+        /// How often an I2C bus was opened: once each time a trackpad alone
+        /// on it starts.
         buses_opened: Cell<usize>,
     }
 
@@ -444,16 +455,19 @@ mod tests {
             reboot: |_| unreachable!("no test restarts the chip"),
             sleep: None,
         };
-        let mut port = chip;
+        let buses = Buses::new(chip);
+        let devices = PointingDevices::new(&buses);
         block_on(select3(
-            run(&mut device, NoComputer, (), config, &wiring, around),
-            pointers::run(&wiring, &mut port),
+            run(&mut device, NoComputer, (), config, &wiring, &devices, around),
+            pointers::run(&wiring, &buses, &devices),
             test,
         ));
     }
 
     /// Send a request as the app does, and wait for the answer.
     async fn ask(config: &ConfigQueues, request: Request) -> Response {
+        // A frame takes at least this long over USB.
+        Timer::after_millis(1).await;
         let mut frames = Vec::new();
         frame::encode(&request, |frame| frames.push(*frame)).unwrap();
         for frame in frames {
@@ -506,10 +520,29 @@ mod tests {
     }
 
     #[test]
-    fn changed_tap_settings_reach_the_trackpads_driver() {
-        assert_eq!(starts_when_changing(PointerSetting::TapMs(0)), 2);
-        assert_eq!(starts_when_changing(PointerSetting::TapTravel(20)), 2);
-        assert_eq!(starts_when_changing(PointerSetting::TapDragMs(0)), 2);
+    fn changed_tap_settings_leave_the_trackpads_driver_running() {
+        assert_eq!(starts_when_changing(PointerSetting::TapMs(0)), 1);
+        assert_eq!(starts_when_changing(PointerSetting::TapTravel(20)), 1);
+        assert_eq!(starts_when_changing(PointerSetting::TapDragMs(0)), 1);
+    }
+
+    #[test]
+    fn a_removed_trackpad_leaves_the_other_one_running() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let trackpad =
+                |sda, scl| Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, Bus::I2c(I2cPins { sda, scl })));
+            let (first, second) = (trackpad(2, 3), trackpad(4, 5));
+            for pointers in [vec![first, second.clone()], vec![second]] {
+                let pointers = pointers.into_iter().collect();
+                assert_eq!(ask(&config, Request::SetPointers(pointers)).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+            assert_eq!(chip.of(I2cPins { sda: 2, scl: 3 }), [Connected::ToKeys; 2]);
+            assert_eq!(chip.of(I2cPins { sda: 4, scl: 5 }), [Connected::ToI2c; 2]);
+        });
+        assert_eq!(chip.buses_opened.get(), 2);
     }
 
     /// The main loop applies these itself. Starting the driver again would

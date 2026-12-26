@@ -2,7 +2,7 @@
 //! TPS43), on I2C. The chip reports how far the finger moved since its last
 //! cycle, how many fingers touch and where they are;
 //! [`jmk_device::gesture`] turns that into pointing, scrolling and clicks for
-//! this module's [`Report`]. The chip's own gestures are off.
+//! this module's [`GestureReport`]. The chip's own gestures are off.
 //!
 //! The chip talks only in a window that opens once a cycle (every 10 ms
 //! here) and closes with a write to [`END_COMMS`]. Its RDY pin shows the
@@ -16,6 +16,7 @@
 //! `azoteq_iqs5xx` driver and Linux's `iqs5xx`. Register addresses are 16
 //! bits and values big-endian.
 
+use core::cell::RefCell;
 use core::future::Future;
 
 use embassy_time::{
@@ -28,17 +29,14 @@ use embassy_time::{
 use embedded_hal_async::i2c::I2c;
 use jmk_device::gesture::{
     Fingers,
-    Gestures,
     Places,
     MOST_FINGERS,
 };
-use jmk_device::tap::TapConfig;
 
 use crate::pointers::{
     BusStuck,
-    PointingDevice,
+    GestureReport,
 };
-use crate::wiring::Report;
 
 /// The chip's 7-bit address on I2C.
 const ADDRESS: u8 = 0x74;
@@ -151,27 +149,26 @@ impl Module {
 
 /// An Azoteq trackpad on an I2C bus it may share.
 pub struct Iqs5xx<B> {
-    bus: B,
-    /// What counts as a tap, from the pointer's settings.
-    tap: TapConfig,
+    /// Used by `run` alone.
+    bus: RefCell<B>,
 }
 
 impl<B: I2c> Iqs5xx<B> {
-    pub fn new(bus: B, tap: TapConfig) -> Self {
-        Self { bus, tap }
+    pub fn new(bus: B) -> Self {
+        Self { bus: RefCell::new(bus) }
     }
-}
 
-impl<B: I2c> PointingDevice for Iqs5xx<B> {
     /// A chip that does not answer is tried again every second. Ends only
     /// when a transfer does not end: retrying on that bus would not help.
-    async fn run(&mut self, report: Report<'_>) -> BusStuck {
+    #[allow(clippy::await_holding_refcell_ref)]
+    pub async fn run(&self, report: &GestureReport) -> BusStuck {
+        let bus = &mut *self.bus.borrow_mut();
         loop {
-            let problem = match start(&mut self.bus).await {
+            let problem = match start(bus).await {
                 Ok(module) => {
                     log::info!("trackpad found: {module:?}");
                     report.set_found(true);
-                    let Err(problem) = track(report, &mut self.bus, self.tap).await;
+                    let Err(problem) = track(report, bus).await;
                     log::warn!("lost the trackpad: {}", Described(&problem));
                     problem
                 }
@@ -180,9 +177,7 @@ impl<B: I2c> PointingDevice for Iqs5xx<B> {
                     problem
                 }
             };
-            // Nothing stays held while the chip is away.
             report.set_found(false);
-            report.set_buttons(0);
             if let Problem::Timeout = problem {
                 return BusStuck;
             }
@@ -278,10 +273,10 @@ async fn identify<B: I2c>(bus: &mut B) -> Result<Module, Problem<B::Error>> {
 struct Cycle {
     restarted: bool,
     /// Upwards counts positive, as on the other trackpads, for the invert
-    /// settings to mean the same; the chip's Y grows downwards. `None` when
+    /// settings to mean the same; the chip's Y grows downwards. Unclear when
     /// what the chip says cannot be: in its low-power modes it now and then
     /// reports three fingers that are nowhere.
-    fingers: Option<Fingers>,
+    fingers: Fingers,
 }
 
 impl Cycle {
@@ -290,15 +285,15 @@ impl Cycle {
         let (list, _) = list.as_chunks::<FINGER_LEN>();
         let places: Places = core::array::from_fn(|at| list.get(at).and_then(|finger| position(finger)));
         let fingers = match count {
-            0 => Fingers::None,
+            0 => Fingers::Lifted,
             1 => Fingers::One {
                 x: i16::from_be_bytes([*x_high, *x_low]) as i32,
                 y: -(i16::from_be_bytes([*y_high, *y_low]) as i32),
             },
             count => Fingers::Several { count: *count, places },
         };
-        let fingers = (!list.iter().any(|finger| is_nowhere(finger))).then_some(fingers);
-        Self { restarted: info_0 & SHOW_RESET != 0, fingers }
+        let nowhere = list.iter().any(|finger| is_nowhere(finger));
+        Self { restarted: info_0 & SHOW_RESET != 0, fingers: if nowhere { Fingers::Unclear } else { fingers } }
     }
 }
 
@@ -317,19 +312,13 @@ fn is_nowhere(finger: &[u8]) -> bool {
     position(finger).is_some_and(|(x, y)| x == NOWHERE as i32 || -y == NOWHERE as i32)
 }
 
-/// Hand every cycle's movement to `report` until something goes wrong.
-async fn track<B: I2c>(
-    report: Report<'_>,
-    bus: &mut B,
-    tap: TapConfig,
-) -> Result<core::convert::Infallible, Problem<B::Error>> {
+/// Hand every cycle's fingers to `report` until something goes wrong.
+async fn track<B: I2c>(report: &GestureReport, bus: &mut B) -> Result<core::convert::Infallible, Problem<B::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut heard = Instant::now();
-    let mut gestures = Gestures::new(tap);
     loop {
         ticker.next().await;
         let now = Instant::now();
-        report.set_buttons(gestures.buttons(now.as_millis()));
         let Some(cycle) = poll(bus).await? else {
             if heard.elapsed() >= WINDOW {
                 return Err(Problem::NoWindow);
@@ -340,13 +329,7 @@ async fn track<B: I2c>(
         if cycle.restarted {
             return Err(Problem::Restarted);
         }
-        let Some(fingers) = cycle.fingers else {
-            gestures.unclear(now.as_millis());
-            report.set_touching(gestures.is_steering());
-            continue;
-        };
-        report.add(gestures.update(fingers, now.as_millis()));
-        report.set_touching(gestures.is_steering());
+        report.fingers(cycle.fingers);
     }
 }
 
@@ -394,7 +377,89 @@ async fn transfer<E>(bus: impl Future<Output = Result<(), E>>) -> Result<(), Pro
 
 #[cfg(test)]
 mod tests {
+    use core::cell::Cell;
+
+    use embassy_futures::block_on;
+    use embassy_futures::select::select;
+    use embedded_hal_async::i2c::{
+        ErrorKind,
+        ErrorType,
+        Operation,
+    };
+    use jmk_proto::{
+        Pin,
+        SpiPins,
+    };
+
     use super::*;
+    use crate::buses::Buses;
+    use crate::pointers::PointerPort;
+    use crate::spi::{
+        Mode,
+        Spi,
+    };
+
+    /// A TPS65 on the only bus: how many fingers are on it.
+    #[derive(Clone, Copy)]
+    struct Tps65<'a>(&'a Cell<u8>);
+
+    impl ErrorType for Tps65<'_> {
+        type Error = ErrorKind;
+    }
+
+    impl I2c for Tps65<'_> {
+        async fn transaction(&mut self, _: u8, operations: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
+            if let [Operation::Write(register), Operation::Read(into)] = operations {
+                into.fill(0);
+                if **register == PRODUCT_NUMBER.to_be_bytes() {
+                    into.copy_from_slice(&IQS550.to_be_bytes());
+                }
+                if **register == CYCLE.to_be_bytes() {
+                    into[2] = self.0.get();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    struct NoSpi;
+
+    impl Spi for NoSpi {
+        fn select(&mut self, _: bool) {}
+        fn exchange(&mut self, _: u8) -> u8 {
+            0
+        }
+    }
+
+    impl PointerPort for Tps65<'_> {
+        type SpiDevice = NoSpi;
+        type I2c = Self;
+        fn open_spi(&mut self, _: SpiPins, _: Mode) -> NoSpi {
+            unreachable!("it is on I2C")
+        }
+        fn open_i2c(&mut self, _: Pin, _: Pin) -> Option<Self> {
+            Some(*self)
+        }
+    }
+
+    #[test]
+    fn a_finger_that_lands_and_lifts_is_reported_in_that_order() {
+        let count = Cell::new(0);
+        let buses = Buses::new(Tps65(&count));
+        let trackpad = Iqs5xx::new(buses.i2c(2, 3).unwrap());
+        let report = GestureReport::default();
+        block_on(select(trackpad.run(&report), async {
+            while !report.found() {
+                Timer::after_millis(1).await;
+            }
+            for fingers in [0, 1, 0] {
+                count.set(fingers);
+                Timer::after_millis(10).await;
+            }
+        }));
+        let (none, one) = (Fingers::Lifted, Fingers::One { x: 0, y: 0 });
+        assert_eq!([(); 4].map(|()| report.next()), [Some(none), Some(one), Some(none), None]);
+    }
 
     #[test]
     fn a_cycle_is_the_restart_flag_and_one_fingers_signed_movement() {
@@ -404,9 +469,9 @@ mod tests {
             Cycle::from(&bytes)
         };
         let moved = cycle([0b1000_0000, 0, 1, 0xFF, 0xFE, 0, 3]);
-        assert_eq!(moved, Cycle { restarted: true, fingers: Some(Fingers::One { x: -2, y: -3 }) });
+        assert_eq!(moved, Cycle { restarted: true, fingers: Fingers::One { x: -2, y: -3 } });
         let empty = cycle([0b0000_0001, 0b1, 0, 0, 0, 0, 0]);
-        assert_eq!(empty, Cycle { restarted: false, fingers: Some(Fingers::None) });
+        assert_eq!(empty, Cycle { restarted: false, fingers: Fingers::Lifted });
     }
 
     #[test]
@@ -423,14 +488,14 @@ mod tests {
         let (a, b) = (Some((300, -100)), Some((50, -512)));
         let both = [a, b, None, None, None];
         let list = [first, second, nobody, nobody, nobody];
-        assert_eq!(cycle(2, list), Some(Fingers::Several { count: 2, places: both }));
+        assert_eq!(cycle(2, list), Fingers::Several { count: 2, places: both });
         // Of three, the first lifted: the two left keep their places.
         let list = [nobody, second, first, nobody, nobody];
-        assert_eq!(cycle(2, list), Some(Fingers::Several { count: 2, places: [None, b, a, None, None] }));
+        assert_eq!(cycle(2, list), Fingers::Several { count: 2, places: [None, b, a, None, None] });
         // As read from a TPS65 in low power, with nothing on it.
         let nowhere = [0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0];
-        assert_eq!(cycle(3, [nowhere, nowhere, nobody, nobody, nobody]), None);
-        assert_eq!(cycle(3, [first, second, nowhere, nobody, nobody]), None);
+        assert_eq!(cycle(3, [nowhere, nowhere, nobody, nobody, nobody]), Fingers::Unclear);
+        assert_eq!(cycle(3, [first, second, nowhere, nobody, nobody]), Fingers::Unclear);
     }
 
     #[test]
