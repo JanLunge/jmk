@@ -31,7 +31,6 @@ use jmk_proto::{
     DeviceMessage,
     Error,
     Event,
-    Pointer,
     Request,
     Response,
     MAX_POINTERS,
@@ -202,7 +201,7 @@ pub async fn run<P: Pins, F: NorFlash>(
             device.claim_pins();
         }
         let current = parts(device);
-        if drivers_need_restart(&running.pointers, &current.pointers) || running.display != current.display {
+        if running != current {
             wiring.set_parts(current.clone());
         }
         running = current;
@@ -234,13 +233,6 @@ fn update_display<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, reports: 
         channel.set_picture(device.picture_revision(), device.display_picture());
     }
     device.set_display_found(channel.is_some_and(|channel| channel.found()));
-}
-
-/// Whether the pointers' drivers use a setting that differs between `before`
-/// and `after`, and so have to hear of it.
-fn drivers_need_restart(before: &[Pointer], after: &[Pointer]) -> bool {
-    let differs = |(old, new): (&Pointer, &Pointer)| old.wiring != new.wiring || old.cpi != new.cpi;
-    before.len() != after.len() || before.iter().zip(after).any(differs)
 }
 
 #[cfg(test)]
@@ -278,6 +270,7 @@ mod tests {
         I2cPins,
         Mcu,
         Pin,
+        Pointer,
         PointerSetting,
         PointerWiring,
         SpiPins,
