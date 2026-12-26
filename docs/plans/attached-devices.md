@@ -18,21 +18,24 @@
 ```rust
 trait AttachedDevice {
     type Settings; // of one device, e.g. `Pointer`
+    type Channel;  // how it and the main loop exchange data
     fn create(settings: &Self::Settings, buses: &Buses) -> Created<Self>;
     fn matches(&self, settings: &Self::Settings) -> bool;
     fn configure(&self, settings: &Self::Settings);
-    async fn run(&self, report: Report<'_>) -> BusStuck;
+    async fn run(&self, channel: &Self::Channel) -> BusStuck;
 }
 
 enum Created<D> {
     Device(D),
     NotMine,       // ask the next kind
-    Failed(Error), // log it
+    Failed(NoBus), // log it
 }
 ```
 
 - `matches`: same chip and wiring, for now
 - `configure`: no restart for taps
+- `Channel`: comes and goes with its device; the main loop asks the category for
+  it, with `channel_for`
 - Stopping: drop the device
 
 ## Update
@@ -71,10 +74,14 @@ A commit each, with tests:
 3. Display
 4. Boot and changes both use it; remove `drivers_need_restart()` and
    `display_moved()`
+   - `run()` keeps going during an update
+   - stuck buses and changes: one place, one after the other
 5. One struct per sensor in `Device`: movement, found, touching, finger, glide
    - loading from flash updates it too
 
 ## To prove
+
+Shown with pretend devices, not yet on hardware:
 
 - One device stops while others on its bus keep running
 - `configure` works while `run` is running
