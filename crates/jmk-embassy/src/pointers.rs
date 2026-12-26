@@ -1,6 +1,4 @@
-//! The pointing devices of the configuration, trackballs and trackpads, and
-//! the task that runs them, along with the display, which may share an I2C
-//! bus with a trackpad.
+//! The pointing devices of the configuration: trackballs and trackpads.
 //!
 //! Each kind has a driver in a file of its own:
 //! - trackballs
@@ -14,25 +12,14 @@
 //! - a place in [`jmk_proto::Chip`]
 //! - a line in [`Driver`], and in `create` and `run` of [`PointingDevice`]
 //!
-//! What a device sees goes into its [`Report`], where the main loop finds it:
-//! see [`Reports`]. `docs/internals.md` has a diagram, under "Trackballs and
-//! trackpads".
+//! What a device sees goes into its [`Report`], where the main loop finds it.
+//! `docs/internals.md` has a diagram, under "Attached devices".
 
 use core::cell::{
     Cell,
-    Ref,
     RefCell,
 };
 
-use embassy_futures::select::{
-    select,
-    select3,
-    Either,
-    Either3,
-};
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_sync::signal::Signal;
-use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Deque;
@@ -72,7 +59,6 @@ use crate::cirque::{
     OnI2c,
     OnSpi,
 };
-use crate::display::Oled;
 use crate::iqs5xx::Iqs5xx;
 use crate::pmw33xx::{
     self,
@@ -81,10 +67,6 @@ use crate::pmw33xx::{
 use crate::spi::{
     Mode,
     Spi,
-};
-use crate::wiring::{
-    Parts,
-    Wiring,
 };
 
 /// A pointing device and how it is wired.
@@ -102,6 +84,7 @@ enum Driver<'a, P: PointerPort> {
     // NOTE: new driver added here (1 of 4)
 }
 
+// NOTE: it would be nice if we could simplify drivers so that they were each AttachedDevices
 impl<'a, P: PointerPort> AttachedDevice<'a, P> for PointingDevice<'a, P> {
     type Settings = Pointer;
     type Channel = Report;
@@ -267,90 +250,4 @@ impl GestureReport {
     pub(crate) fn found(&self) -> bool {
         self.found.get()
     }
-}
-
-/// Where the main loop finds the reports of the pointing devices. A port that
-/// runs none gives it `()`.
-pub trait Reports {
-    /// The report of the device this pointer is, if it runs.
-    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>>;
-}
-
-impl<P: PointerPort> Reports for PointingDevices<'_, P> {
-    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>> {
-        self.channel_for(pointer)
-    }
-}
-
-impl Reports for () {
-    fn report_for(&self, _: &Pointer) -> Option<Ref<'_, Report>> {
-        None
-    }
-}
-
-/// Run the pointing devices and the display of the configuration, forever.
-pub async fn run<'a, P: PointerPort>(wiring: &Wiring, buses: &'a Buses<P>, devices: &PointingDevices<'a, P>) -> ! {
-    let stuck = Signal::new();
-    let opened_again = Signal::new();
-    let driving = drive(devices, &stuck, &opened_again);
-    match select(driving, follow(wiring, buses, devices, &stuck, &opened_again)).await {
-        Either::First(never) | Either::Second(never) => never,
-    }
-}
-
-type Told = Signal<NoopRawMutex, ()>;
-
-/// Run the pointing devices. After a stuck bus they wait until the buses
-/// were opened again.
-async fn drive<'a, P: PointerPort>(devices: &PointingDevices<'a, P>, stuck: &Told, opened_again: &Told) -> ! {
-    loop {
-        let BusStuck = devices.run().await;
-        opened_again.reset();
-        stuck.signal(());
-        opened_again.wait().await;
-    }
-}
-
-/// Keep what runs the same as what is configured.
-async fn follow<'a, P: PointerPort>(
-    wiring: &Wiring,
-    buses: &'a Buses<P>,
-    devices: &PointingDevices<'a, P>,
-    stuck: &Told,
-    opened_again: &Told,
-) -> ! {
-    let mut parts = wiring.parts().await;
-    loop {
-        devices.clear_removed(&parts.pointers).await;
-        buses.close_unused();
-        wiring.set_pins_freed();
-        devices.ensure_configured(&parts.pointers);
-        // The display is set up afresh each time. It is dropped, and its bus
-        // let go, before the next time.
-        match select3(run_display(&parts, buses, wiring), stuck.wait(), wiring.parts()).await {
-            Either3::First(BusStuck) | Either3::Second(()) => {
-                log::warn!("a bus is stuck: opening the buses again");
-                devices.clear_removed(&[]).await;
-                buses.close_unused();
-                // A new list meanwhile waits in `wiring` until it is asked for.
-                Timer::after_secs(1).await;
-                stuck.reset();
-                opened_again.signal(());
-            }
-            Either3::Third(new) => parts = new,
-        }
-    }
-}
-
-/// Run the display, or nothing without one or when its bus could not be
-/// opened.
-async fn run_display<P: PointerPort>(parts: &Parts, buses: &Buses<P>, wiring: &Wiring) -> BusStuck {
-    wiring.set_display_found(false);
-    if let Some((display, (sda, scl))) = parts.display.as_ref().and_then(|display| Some((display, display.i2c()?))) {
-        match buses.i2c(sda, scl) {
-            Ok(bus) => return Oled::new(bus, display).run(wiring).await,
-            Err(why) => log::warn!("display: {why}"),
-        }
-    }
-    core::future::pending().await
 }

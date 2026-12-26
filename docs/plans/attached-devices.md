@@ -106,7 +106,7 @@ A commit each, with tests:
 2. Trackpads and trackballs
 3. Display
 4. Boot and changes both use it; remove `drivers_need_restart()` and
-   `display_moved()`
+   `display_moved()` (gone since step 3)
    - `run()` keeps going during an update
    - stuck buses and changes: one place, one after the other
 5. Loading from flash updates `Pointing` too, which has one struct per sensor

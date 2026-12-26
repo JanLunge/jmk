@@ -4,7 +4,7 @@
 //! such as the pointing devices. What it runs is an [`AttachedDevice`], such
 //! as a [`PointingDevice`](crate::pointers::PointingDevice). Its kinds have a
 //! driver each, in a file of its own. `docs/internals.md` has a diagram, under
-//! "Trackballs and trackpads".
+//! "Attached devices".
 //!
 //! When the configuration changes, and at boot, when nothing runs yet:
 //! 1. [`Category::clear_removed`], for every category

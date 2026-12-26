@@ -1,0 +1,145 @@
+//! Every attached device of the keyboard, and the task that runs them. They
+//! are run together because devices of any category may share an I2C bus.
+//!
+//! A new [`Category`] gets a place in [`AttachedDevices`] and in each of its
+//! methods.
+
+use core::cell::Ref;
+
+use embassy_futures::select::{
+    select,
+    Either,
+};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::Timer;
+use jmk_proto::{
+    DisplayConfig,
+    Pointer,
+};
+
+use crate::attached::Category;
+use crate::buses::Buses;
+use crate::display::{
+    DisplayChannel,
+    Displays,
+};
+use crate::pointers::{
+    BusStuck,
+    PointerPort,
+    PointingDevices,
+    Report,
+};
+use crate::wiring::{
+    Parts,
+    Wiring,
+};
+
+pub struct AttachedDevices<'a, P: PointerPort> {
+    buses: &'a Buses<P>,
+    pointing_devices: PointingDevices<'a, P>,
+    displays: Displays<'a, P>,
+}
+
+impl<'a, P: PointerPort> AttachedDevices<'a, P> {
+    pub fn new(buses: &'a Buses<P>) -> Self {
+        Self { buses, pointing_devices: Category::new(buses), displays: Category::new(buses) }
+    }
+
+    /// Stop the devices that are not among the `wanted` parts, and let go of
+    /// their pins.
+    async fn clear_removed(&self, wanted: &Parts) {
+        self.pointing_devices.clear_removed(&wanted.pointers).await;
+        self.displays.clear_removed(wanted.display.as_slice()).await;
+        self.buses.close_unused();
+    }
+
+    /// Have a device running for each of the `wanted` parts.
+    fn ensure_configured(&self, wanted: &Parts) {
+        self.pointing_devices.ensure_configured(&wanted.pointers);
+        self.displays.ensure_configured(wanted.display.as_slice());
+    }
+
+    /// Run the devices, also those that come later, until a bus is stuck.
+    async fn run(&self) -> BusStuck {
+        match select(self.pointing_devices.run(), self.displays.run()).await {
+            Either::First(stuck) | Either::Second(stuck) => stuck,
+        }
+    }
+}
+
+/// Where the main loop finds the channels of the devices that run. A port that
+/// runs none gives it `()`.
+pub trait Reports {
+    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>>;
+    fn display(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>>;
+}
+
+impl<P: PointerPort> Reports for AttachedDevices<'_, P> {
+    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>> {
+        self.pointing_devices.channel_for(pointer)
+    }
+
+    fn display(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>> {
+        self.displays.channel_for(display)
+    }
+}
+
+impl Reports for () {
+    fn report_for(&self, _: &Pointer) -> Option<Ref<'_, Report>> {
+        None
+    }
+
+    fn display(&self, _: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>> {
+        None
+    }
+}
+
+/// Run the attached devices of the configuration, forever.
+pub async fn run<P: PointerPort>(wiring: &Wiring, devices: &AttachedDevices<'_, P>) -> ! {
+    let stuck = Signal::new();
+    let opened_again = Signal::new();
+    let driving = drive(devices, &stuck, &opened_again);
+    match select(driving, follow(wiring, devices, &stuck, &opened_again)).await {
+        Either::First(never) | Either::Second(never) => never,
+    }
+}
+
+type Told = Signal<NoopRawMutex, ()>;
+
+/// Run the devices. After a stuck bus they wait until the buses were opened
+/// again.
+async fn drive<P: PointerPort>(devices: &AttachedDevices<'_, P>, stuck: &Told, opened_again: &Told) -> ! {
+    loop {
+        let BusStuck = devices.run().await;
+        opened_again.reset();
+        stuck.signal(());
+        opened_again.wait().await;
+    }
+}
+
+/// Keep what runs the same as what is configured.
+async fn follow<P: PointerPort>(
+    wiring: &Wiring,
+    devices: &AttachedDevices<'_, P>,
+    stuck: &Told,
+    opened_again: &Told,
+) -> ! {
+    let mut parts = wiring.parts().await;
+    loop {
+        devices.clear_removed(&parts).await;
+        wiring.set_pins_freed();
+        devices.ensure_configured(&parts);
+        match select(stuck.wait(), wiring.parts()).await {
+            Either::First(()) => {
+                log::warn!("a bus is stuck: opening the buses again");
+                devices.clear_removed(&Parts::default()).await;
+                // A new list meanwhile waits in `wiring` until it is asked for.
+                Timer::after_secs(1).await;
+                stuck.reset();
+                opened_again.signal(());
+            }
+            Either::Second(new) => parts = new,
+        }
+    }
+}

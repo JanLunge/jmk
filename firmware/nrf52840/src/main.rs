@@ -227,7 +227,7 @@ async fn main(_spawner: Spawner) {
         &link_queues,
         &config_queues,
         &wiring,
-        // No pointing devices yet.
+        // No pointing devices or display yet.
         &(),
         jmk_embassy::run::Chip {
             feed_watchdog: || {

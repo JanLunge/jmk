@@ -1,7 +1,7 @@
 //! A small OLED display (SSD1306 or SH1106, 128 pixels wide) on I2C.
 //!
 //! What it shows is drawn by `jmk_device::display` from the keyboard's state,
-//! which the main loop hands over through [`Wiring`]. This driver only sends
+//! which the main loop hands over through [`DisplayChannel`]. This driver only sends
 //! the picture: after a change, at most every [`FRAME`], and only the rows of
 //! eight pixels (pages) that changed, a quarter of a page per transfer so
 //! that a trackpad on the same bus never waits long. The key scan, which runs
@@ -10,8 +10,15 @@
 //! Commands as in the SSD1306 and SH1106 datasheets. Every transfer starts
 //! with a control byte: 0x00 for commands, 0x40 for pixels.
 
+use core::cell::{
+    Cell,
+    RefCell,
+};
 use core::future::Future;
 
+use embassy_futures::select::select;
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{
     with_timeout,
     Duration,
@@ -23,14 +30,27 @@ use heapless::Vec;
 use jmk_device::display::{
     draw,
     Frame,
+    Screen,
 };
 use jmk_proto::{
     DisplayConfig,
     DisplayController,
+    DisplayPicture,
 };
 
-use crate::pointers::BusStuck;
-use crate::wiring::Wiring;
+use crate::attached::{
+    AttachedDevice,
+    Category,
+    Created,
+};
+use crate::buses::{
+    Buses,
+    SharedI2c,
+};
+use crate::pointers::{
+    BusStuck,
+    PointerPort,
+};
 
 /// Shortest time between two pictures: at most 20 a second.
 const FRAME: Duration = Duration::from_millis(50);
@@ -114,48 +134,127 @@ pub fn go_to(controller: DisplayController, page: u8) -> [u8; 3] {
     [0xB0 | page, column & 0x0F, 0x10 | column >> 4]
 }
 
-/// A display on its I2C bus, which it may share.
-pub struct Oled<B> {
-    bus: B,
-    address: u8,
-    controller: DisplayController,
-    pages: usize,
-    setup: Vec<u8, 32>,
+/// The display that runs, if there is one.
+pub type Displays<'a, P> = Category<'a, P, Oled<SharedI2c<'a, P>>, 1>;
+
+/// What a display is to show, from the main loop, and whether it answers.
+pub struct DisplayChannel {
+    found: Cell<bool>,
+    screen: Cell<Screen>,
+    picture: RefCell<DisplayPicture>,
+    /// Which picture that is; `None` before the first.
+    picture_revision: Cell<Option<u32>>,
+    /// Wakes the driver when any of what it shows changed.
+    changed: Signal<NoopRawMutex, ()>,
 }
 
-impl<B: I2c> Oled<B> {
-    pub fn new(bus: B, config: &DisplayConfig) -> Self {
+impl Default for DisplayChannel {
+    fn default() -> Self {
         Self {
-            bus,
-            address: config.address,
-            controller: config.controller,
-            pages: config.height as usize / 8,
-            setup: setup(config),
+            found: Cell::new(false),
+            screen: Cell::new(Screen::DARK),
+            picture: RefCell::new(DisplayPicture::NONE),
+            picture_revision: Cell::new(None),
+            changed: Signal::new(),
+        }
+    }
+}
+
+impl DisplayChannel {
+    /// Whether the display answers.
+    pub(crate) fn found(&self) -> bool {
+        self.found.get()
+    }
+
+    /// Show this from now on.
+    pub(crate) fn set_screen(&self, screen: Screen) {
+        if self.screen.replace(screen) != screen {
+            self.changed.signal(());
         }
     }
 
-    /// Keep the display showing what `wiring` says. A display that does
-    /// not answer is tried again every second. Ends only when a transfer
-    /// does not end: retrying on that bus would not help.
-    pub async fn run(&mut self, wiring: &Wiring) -> BusStuck {
+    /// Have this picture from now on. One of the same revision is the same.
+    pub(crate) fn set_picture(&self, revision: u32, picture: &DisplayPicture) {
+        if self.picture_revision.replace(Some(revision)) != Some(revision) {
+            self.picture.borrow_mut().clone_from(picture);
+            self.changed.signal(());
+        }
+    }
+}
+
+/// A display on its I2C bus, which it may share.
+pub struct Oled<B> {
+    /// Used by `run` alone.
+    bus: RefCell<B>,
+    config: RefCell<DisplayConfig>,
+    /// Wakes `run` when the configuration changed, e.g. which widgets it shows.
+    configured: Signal<NoopRawMutex, ()>,
+}
+
+impl<'a, P: PointerPort> AttachedDevice<'a, P> for Oled<SharedI2c<'a, P>> {
+    type Settings = DisplayConfig;
+    type Channel = DisplayChannel;
+
+    fn create(config: &DisplayConfig, buses: &'a Buses<P>) -> Created<Self> {
+        let Some((sda, scl)) = config.i2c() else { return Created::NotMine };
+        match buses.i2c(sda, scl) {
+            Ok(bus) => Created::Device(Self {
+                bus: RefCell::new(bus),
+                config: RefCell::new(config.clone()),
+                configured: Signal::new(),
+            }),
+            Err(why) => Created::Failed(why),
+        }
+    }
+
+    /// On the same pins at the same address, and set up the same way. What it
+    /// shows may differ.
+    fn matches(&self, config: &DisplayConfig) -> bool {
+        let own = self.config.borrow();
+        own.bus == config.bus
+            && own.address == config.address
+            && own.controller == config.controller
+            && own.height == config.height
+            && own.flip == config.flip
+    }
+
+    fn configure(&self, config: &DisplayConfig) {
+        if *self.config.borrow() != *config {
+            self.config.borrow_mut().clone_from(config);
+            self.configured.signal(());
+        }
+    }
+
+    /// Keep the display showing what `channel` says. A display that does not
+    /// answer is tried again every second. Ends only when a transfer does not
+    /// end: retrying on that bus would not help.
+    #[allow(clippy::await_holding_refcell_ref)]
+    async fn run(&self, channel: &DisplayChannel) -> BusStuck {
+        let bus = &mut *self.bus.borrow_mut();
         // A display needs a moment after power-up before it listens.
         Timer::after(POWER_UP).await;
         loop {
-            let Err(problem) = self.show(wiring).await;
-            wiring.set_display_found(false);
+            let Err(problem) = self.show(bus, channel).await;
+            channel.found.set(false);
             match problem {
                 Problem::Timeout => return BusStuck,
-                Problem::Bus => log::warn!("no display answers at 0x{:02x}", self.address),
+                Problem::Bus => log::warn!("no display answers at 0x{:02x}", self.config.borrow().address),
             }
             Timer::after(RETRY).await;
         }
     }
+}
 
-    async fn show(&mut self, wiring: &Wiring) -> Result<core::convert::Infallible, Problem> {
-        let setup = self.setup.clone();
-        self.commands(&setup).await?;
-        log::info!("display found at 0x{:02x}", self.address);
-        wiring.set_display_found(true);
+impl<B: I2c> Oled<B> {
+    async fn show(&self, bus: &mut B, channel: &DisplayChannel) -> Result<core::convert::Infallible, Problem> {
+        // These stay the same while it runs: see `matches`.
+        let (address, controller, pages, setup) = {
+            let config = self.config.borrow();
+            (config.address, config.controller, config.height as usize / 8, setup(&config))
+        };
+        send_commands(bus, address, &setup).await?;
+        log::info!("display found at 0x{address:02x}");
+        channel.found.set(true);
         // What the display holds: unknown at first, so every page is sent.
         let mut shown: Option<Frame> = None;
         let mut lit = false;
@@ -164,50 +263,49 @@ impl<B: I2c> Oled<B> {
         let mut frame = Frame::new();
         let mut set_up = Instant::now();
         loop {
-            let screen = wiring.screen();
+            let screen = channel.screen.get();
             if lit && set_up.elapsed() >= REFRESH {
                 // Everything but turning it off first, so that nothing flickers.
-                let again = setup[1..].iter().copied().collect::<Vec<u8, 32>>();
-                self.commands(&again).await?;
+                send_commands(bus, address, &setup[1..]).await?;
                 (shown, brightness, lit) = (None, None, false);
                 set_up = Instant::now();
             }
-            wiring.with_display(|config, picture| draw(config, &screen, picture, &mut frame));
-            for page in 0..self.pages {
+            draw(&self.config.borrow(), &screen, &channel.picture.borrow(), &mut frame);
+            for page in 0..pages {
                 if shown.as_ref().is_some_and(|shown| shown.0[page] == frame.0[page]) {
                     continue;
                 }
-                self.commands(&go_to(self.controller, page as u8)).await?;
+                send_commands(bus, address, &go_to(controller, page as u8)).await?;
                 // The display moves on to the next column by itself.
                 for part in frame.0[page].chunks(CHUNK) {
                     let mut bytes = [PIXELS; CHUNK + 1];
                     bytes[1..].copy_from_slice(part);
-                    transfer(self.bus.write(self.address, &bytes)).await?;
+                    transfer(bus.write(address, &bytes)).await?;
                 }
             }
             shown = Some(frame.clone());
             if brightness != Some(screen.brightness) {
                 brightness = Some(screen.brightness);
-                self.commands(&[CONTRAST, screen.brightness]).await?;
+                send_commands(bus, address, &[CONTRAST, screen.brightness]).await?;
             }
             // Dark while the keyboard sleeps: an OLED draws current for every
             // lit pixel, and pixels lit for long wear.
             if screen.on != lit {
                 lit = screen.on;
-                self.commands(&[if lit { DISPLAY_ON } else { DISPLAY_OFF }]).await?;
+                send_commands(bus, address, &[if lit { DISPLAY_ON } else { DISPLAY_OFF }]).await?;
             }
             Timer::after(FRAME).await;
             // Woken by a change, or in time to set it up again.
-            let _ = with_timeout(REFRESH, wiring.screen_changed()).await;
+            let _ = with_timeout(REFRESH, select(channel.changed.wait(), self.configured.wait())).await;
         }
     }
+}
 
-    async fn commands(&mut self, commands: &[u8]) -> Result<(), Problem> {
-        let mut bytes: Vec<u8, 33> = Vec::new();
-        let _ = bytes.push(COMMANDS);
-        let _ = bytes.extend_from_slice(commands);
-        transfer(self.bus.write(self.address, &bytes)).await
-    }
+async fn send_commands(bus: &mut impl I2c, address: u8, commands: &[u8]) -> Result<(), Problem> {
+    let mut bytes: Vec<u8, 33> = Vec::new();
+    let _ = bytes.push(COMMANDS);
+    let _ = bytes.extend_from_slice(commands);
+    transfer(bus.write(address, &bytes)).await
 }
 
 enum Problem {
@@ -226,7 +324,94 @@ async fn transfer<E>(bus: impl Future<Output = Result<(), E>>) -> Result<(), Pro
 
 #[cfg(test)]
 mod tests {
+    use embassy_futures::block_on;
+    use embedded_hal_async::i2c::{
+        ErrorKind,
+        ErrorType,
+        Operation,
+    };
+    use jmk_proto::{
+        Pin,
+        SpiPins,
+    };
+
     use super::*;
+    use crate::spi::{
+        Mode,
+        Spi,
+    };
+
+    /// A bus with a display that takes everything, and what it was sent.
+    #[derive(Clone, Copy)]
+    struct Recorder<'a>(&'a RefCell<std::vec::Vec<std::vec::Vec<u8>>>);
+
+    impl ErrorType for Recorder<'_> {
+        type Error = ErrorKind;
+    }
+
+    impl I2c for Recorder<'_> {
+        async fn transaction(&mut self, _: u8, operations: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
+            for operation in operations {
+                if let Operation::Write(bytes) = operation {
+                    self.0.borrow_mut().push(bytes.to_vec());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    struct NoSpi;
+
+    impl Spi for NoSpi {
+        fn select(&mut self, _: bool) {}
+        fn exchange(&mut self, _: u8) -> u8 {
+            0
+        }
+    }
+
+    impl PointerPort for Recorder<'_> {
+        type SpiDevice = NoSpi;
+        type I2c = Self;
+        fn open_spi(&mut self, _: SpiPins, _: Mode) -> NoSpi {
+            unreachable!("a display is on I2C")
+        }
+        fn open_i2c(&mut self, _: Pin, _: Pin) -> Option<Self> {
+            Some(*self)
+        }
+    }
+
+    #[test]
+    fn a_display_is_set_up_once_and_drawn_again_after_a_change() {
+        let sent = RefCell::new(vec![]);
+        let buses = Buses::new(Recorder(&sent));
+        let config = DisplayConfig::new(2, 3);
+        let Created::Device(display) = Oled::create(&config, &buses) else { panic!("not created") };
+        let channel = DisplayChannel::default();
+        let count = |kind: u8, command: Option<u8>| {
+            let sent = sent.borrow();
+            sent.iter().filter(|bytes| bytes[0] == kind && command.is_none_or(|command| bytes[1] == command)).count()
+        };
+        let lit = Screen { on: true, ..Screen::DARK };
+        block_on(select(display.run(&channel), async {
+            channel.set_screen(lit);
+            Timer::after(POWER_UP + FRAME * 2).await;
+            assert!(channel.found());
+            assert_eq!(count(COMMANDS, Some(DISPLAY_ON)), 1);
+            let drawn = count(PIXELS, None);
+
+            // The same again is no change.
+            channel.set_screen(lit);
+            display.configure(&config);
+            Timer::after(FRAME * 2).await;
+            assert_eq!(count(PIXELS, None), drawn);
+
+            display.configure(&DisplayConfig { widgets: 0, ..config.clone() });
+            Timer::after(FRAME * 2).await;
+            assert!(count(PIXELS, None) > drawn);
+            // The setup starts with this, and the screen stayed on.
+            assert_eq!(count(COMMANDS, Some(DISPLAY_OFF)), 1);
+        }));
+    }
 
     #[test]
     fn a_turned_display_scans_the_other_way() {
