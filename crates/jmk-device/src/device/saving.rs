@@ -28,10 +28,10 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
     }
 
     pub(super) fn factory_reset(&mut self, out: &mut impl Output) -> Result<Response, Error> {
+        // When adding to this list, consider if `load_saved` needs it too.
         self.lights.identify(None);
         self.stop_probe();
-        self.release_matrix_pins();
-        self.release_plain_light();
+        self.release_pins();
         self.config.reset();
         self.picture_revision = self.picture_revision.wrapping_add(1);
         self.restart_scanning(out);

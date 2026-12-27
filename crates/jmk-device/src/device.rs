@@ -790,6 +790,38 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
     }
 
+    /// Go back to the saved configuration, and set up again what follows from
+    /// it. The link to the other half stays as it is.
+    fn load_saved(&mut self, out: &mut impl Output) {
+        // When adding to this list, consider if `factory_reset` needs it too.
+        self.reset_engine(out);
+        self.release_pins();
+        self.storage.load(self.config);
+        self.lights.changed();
+        self.picture_revision = self.picture_revision.wrapping_add(1);
+        // The scanner will not know which keys were down, so it cannot report
+        // that they were let go.
+        self.split.forget_local_keys();
+        self.scanner.configure(
+            &self.config.hardware,
+            &self.config.more_wiring,
+            &self.config.doubles,
+            &self.config.encoders,
+            &self.config.scan,
+            &mut self.pins,
+        );
+        self.glides = glides_for(&self.config.pointers);
+        self.fingers = [Finger::default(); MAX_POINTERS];
+    }
+
+    /// Let go of the pins that `Device` drives itself. Call it before the
+    /// configuration is replaced, while it still names them.
+    fn release_pins(&mut self) {
+        self.release_matrix_pins();
+        self.release_plain_light();
+        self.lights.power_off(self.config.light_power, &mut self.pins);
+    }
+
     /// Bring the two halves' keymaps together; see [`crate::sync`].
     fn sync_keymap(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, post: Post) {
         let live = *self.digest.get_or_insert_with(|| self.config.shared_digest());
@@ -801,9 +833,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             if self.host == HostState::Listening { (live, saved) } else { (self.stored_digest, true) };
         if let Some((wanted, offset)) = post.fetch {
             if !saved && clean && wanted == digest {
-                self.reset_engine(out);
-                self.storage.load(self.config);
-                self.picture_revision = self.picture_revision.wrapping_add(1);
+                self.load_saved(out);
                 self.digest = None;
             } else if clean && wanted == digest {
                 let mut data = [0u8; CHUNK];
@@ -898,8 +928,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             }
         } else {
             // Damaged on the way: back to what was saved, and ask again.
-            self.storage.load(self.config);
-            self.picture_revision = self.picture_revision.wrapping_add(1);
+            self.load_saved(out);
         }
         self.digest = None;
         self.take = false;

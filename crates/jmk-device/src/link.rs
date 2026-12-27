@@ -524,6 +524,13 @@ impl Split {
         send(link, TYPE_TAP, &[pos as u8]);
     }
 
+    /// Forget which of this half's keys are down, for when the scanner starts
+    /// afresh. Those still held come back with its next scan.
+    pub fn forget_local_keys(&mut self) {
+        self.local = [0; BITMAP];
+        self.dirty = true;
+    }
+
     /// Forget what the other half holds down. Whatever it still holds comes
     /// back as fresh presses with its next message.
     pub fn forget_remote(&mut self) {
