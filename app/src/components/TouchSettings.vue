@@ -85,7 +85,7 @@ const drags = computed(() => dragMs.value > 0)
         Touch again within {{ dragMs }} ms to drag
         <input type="range" min="100" max="500" step="10" :value="dragMs" :data-test="id + '-drag-ms'" @change="set('TapDragMs', value($event))" />
       </label>
-      <p class="muted small">A tap's click waits this long for what comes next; two quick taps double-click.</p>
+      <p class="muted small">A tap holds the button this long, or until the next tap, in case you drag.</p>
     </template>
   </template>
 </template>

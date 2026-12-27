@@ -573,9 +573,8 @@ pub enum PointerSetting {
     /// Counts a finger may move during a tap. Default 10.
     TapTravel(u16),
     /// How long after a tap a touch that moves drags (the button held until
-    /// it lifts) and a second quick tap double-clicks, in ms. A tap's click
-    /// waits this long for them. Default 200. 0: no drags, and a tap clicks
-    /// at once.
+    /// it lifts), in ms. A tap holds the button this long, or until the next
+    /// tap. Default 200. 0: no drags, and a tap only clicks.
     TapDragMs(u16),
     /// Not used yet: the movement turned clockwise by this much, in tenths
     /// of a degree (-1800 to 1800), after `swap_xy` and the inverts; for a
