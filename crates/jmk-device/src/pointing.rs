@@ -3,9 +3,9 @@
 //! A driver says only what its chip saw: a trackball how far it turned, a
 //! trackpad which fingers are where. For each device a [`Sensor`] turns that
 //! into movement for the computer:
-//! 1. for a trackpad, what the fingers mean ([`crate::gesture`])
+//! 1. for a trackpad, what the fingers mean, and the glide after a flick
+//!    ([`crate::gesture`])
 //! 2. the axes as its settings say
-//! 3. for a trackpad, the glide after a flick ([`crate::glide`])
 //!
 //! What comes out ([`Motion`]) goes to the pointer or the wheel, here or on
 //! the other half.
@@ -24,7 +24,6 @@ use crate::gesture::{
 };
 use crate::glide::{
     self,
-    Glide,
     GlideConfig,
 };
 use crate::link::Motion;
@@ -88,9 +87,7 @@ impl Pointing {
     /// Fingers become movement, and clicks.
     pub fn add_fingers(&mut self, index: usize, fingers: Fingers, now: Millis) {
         if let Some(sensor) = self.sensors.get_mut(index) {
-            let movement = sensor.gestures.update(fingers, now);
-            sensor.touching = Some(sensor.gestures.is_steering());
-            self.add_movement(index, movement);
+            sensor.gestures.add_fingers(fingers, now);
         }
     }
 
@@ -101,7 +98,7 @@ impl Pointing {
     }
 
     pub fn stop_glides(&mut self) {
-        self.sensors.iter_mut().for_each(|sensor| sensor.glide.touched());
+        self.sensors.iter_mut().for_each(|sensor| sensor.gestures.stop_glide());
     }
 
     /// Call every millisecond. Returns what moved since the last call.
@@ -116,26 +113,10 @@ struct Sensor {
     /// It answers; its driver says so.
     found: bool,
     gestures: Gestures,
-    /// Movement since the last step, in the device's own counts and axes.
+    /// Movement of a trackball since the last step, in its own counts and
+    /// axes. That of a trackpad is in its gestures.
     motion: Movement,
-    /// Whether fingers steer it now. `None` for a trackball, which cannot
-    /// tell, and so does not glide.
-    touching: Option<bool>,
-    finger: Finger,
-    glide: Glide,
     buttons: u8,
-}
-
-/// What a finger on a pointing device did up to the step before.
-#[derive(Clone, Copy, Default)]
-struct Finger {
-    /// It was on the device.
-    down: bool,
-    /// A button was held while it was: it dragged (tap, then touch and move),
-    /// so its lift does not glide on after the button let go.
-    dragged: bool,
-    /// The last movement scrolled by itself (two fingers), so its glide does.
-    scrolls: bool,
 }
 
 impl Sensor {
@@ -143,34 +124,28 @@ impl Sensor {
     fn new(pointer: Option<&Pointer>) -> Self {
         Self {
             found: false,
-            gestures: Gestures::new(pointer.map(TapConfig::of).unwrap_or_default()),
+            gestures: Gestures::new(
+                pointer.map(TapConfig::of).unwrap_or_default(),
+                pointer.map(GlideConfig::of).unwrap_or_default(),
+            ),
             motion: Movement::default(),
-            touching: None,
-            finger: Finger::default(),
-            glide: Glide::new(pointer.map(GlideConfig::of).unwrap_or_default()),
             buttons: 0,
         }
     }
 
     fn step(&mut self, pointer: &Pointer, roles: Roles, now: Millis) -> Option<Motion> {
         self.buttons = self.gestures.buttons(now);
-        let motion = core::mem::take(&mut self.motion);
+        // A pointer that scrolls glides as scrolling. Two fingers always
+        // scroll; the roles swap only what the settings say.
+        let fingers_scroll = self.gestures.is_scrolling();
+        let scrolls = fingers_scroll || pointer.scroll != roles.swapped || roles.scroll_held;
+        let slowest = if scrolls && !roles.smooth { slowest_in_notches(pointer.scroll_counts) } else { glide::SLOWEST };
+        let mut motion = core::mem::take(&mut self.motion);
+        motion.add(self.gestures.step(slowest, now));
         // The axes as the user sees them.
         let (x, y) = if pointer.swap_xy { (motion.y, motion.x) } else { (motion.x, motion.y) };
         let x = if pointer.invert_x { -x } else { x };
         let y = if pointer.invert_y { -y } else { y };
-        // Fingers that may still tap or scroll say so before they move.
-        if (!motion.is_none() || motion.scroll) && self.finger.scrolls != motion.scroll {
-            self.finger.scrolls = motion.scroll;
-            self.glide.forget();
-        }
-        // Inertia, before the movement goes to the pointer or the wheel, so a
-        // pointer that scrolls glides as scrolling. Two fingers always
-        // scroll; the roles swap only what the settings say.
-        let scrolls = self.finger.scrolls || pointer.scroll != roles.swapped || roles.scroll_held;
-        let slowest = if scrolls && !roles.smooth { slowest_in_notches(pointer.scroll_counts) } else { glide::SLOWEST };
-        let (glide_x, glide_y) = self.glide_on((x, y), slowest, now);
-        let (x, y) = (x.saturating_add(glide_x), y.saturating_add(glide_y));
         if (x, y) == (0, 0) {
             return None;
         }
@@ -179,41 +154,9 @@ impl Sensor {
             x: clamp(x),
             y: clamp(y),
             scroll: pointer.scroll,
-            fingers: self.finger.scrolls,
+            fingers: fingers_scroll,
             counts: pointer.scroll_counts,
         })
-    }
-
-    /// Tell the glide what the finger did since the last step, and return the
-    /// glide's movement, if any.
-    fn glide_on(&mut self, moved: (i32, i32), slowest: u16, now: Millis) -> (i32, i32) {
-        let Some(touching) = self.touching else { return (0, 0) };
-        let (finger, glide) = (&mut self.finger, &mut self.glide);
-        if touching || finger.down {
-            // A lift is seen after the movement of the same step.
-            if moved != (0, 0) {
-                glide.moved(moved.0, moved.1, now);
-            } else if touching {
-                glide.touched();
-            }
-        }
-        if touching && self.buttons != 0 {
-            finger.dragged = true;
-        }
-        if finger.down && !touching {
-            if finger.dragged {
-                glide.touched();
-            } else {
-                glide.lifted(now);
-            }
-            finger.dragged = false;
-        }
-        finger.down = touching;
-        if touching {
-            (0, 0)
-        } else {
-            glide.step(slowest, now)
-        }
     }
 }
 

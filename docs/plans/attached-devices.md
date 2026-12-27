@@ -85,8 +85,10 @@ trackball ───────────────────────�
 
 Steps:
 
-1. Move it all behind `GestureChannel`; taps and glide work as before
-2. Merge the separate bits of history, where that is simpler
+1. Move the glide and finger state from `Sensor` into `Gestures`; taps and
+   glide work as before
+2. Move `Gestures` into `GestureChannel`, which feeds `MovementChannel`
+3. Potential normalization of structs and methods
 
 Open:
 
