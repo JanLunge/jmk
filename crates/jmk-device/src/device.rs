@@ -790,6 +790,27 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.engine.reset(&mut EngineOut { out, cursor: &mut self.cursor });
     }
 
+    /// Go back to the saved configuration, and set up again what follows from
+    /// it. The link to the other half stays as it is.
+    fn load_saved(&mut self, out: &mut impl Output) {
+        self.reset_engine(out);
+        self.release_matrix_pins();
+        self.release_plain_light();
+        self.storage.load(self.config);
+        self.lights.changed();
+        self.picture_revision = self.picture_revision.wrapping_add(1);
+        self.scanner.configure(
+            &self.config.hardware,
+            &self.config.more_wiring,
+            &self.config.doubles,
+            &self.config.encoders,
+            &self.config.scan,
+            &mut self.pins,
+        );
+        self.glides = glides_for(&self.config.pointers);
+        self.fingers = [Finger::default(); MAX_POINTERS];
+    }
+
     /// Bring the two halves' keymaps together; see [`crate::sync`].
     fn sync_keymap(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, post: Post) {
         let live = *self.digest.get_or_insert_with(|| self.config.shared_digest());
@@ -801,9 +822,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             if self.host == HostState::Listening { (live, saved) } else { (self.stored_digest, true) };
         if let Some((wanted, offset)) = post.fetch {
             if !saved && clean && wanted == digest {
-                self.reset_engine(out);
-                self.storage.load(self.config);
-                self.picture_revision = self.picture_revision.wrapping_add(1);
+                self.load_saved(out);
                 self.digest = None;
             } else if clean && wanted == digest {
                 let mut data = [0u8; CHUNK];
@@ -898,8 +917,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             }
         } else {
             // Damaged on the way: back to what was saved, and ask again.
-            self.storage.load(self.config);
-            self.picture_revision = self.picture_revision.wrapping_add(1);
+            self.load_saved(out);
         }
         self.digest = None;
         self.take = false;

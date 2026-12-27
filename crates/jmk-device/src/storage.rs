@@ -89,9 +89,13 @@ impl<F: NorFlash> Storage<F> {
             }
         }
         self.current = newest;
-        let Some((slot, _)) = newest else { return false };
+        let Some((slot, _)) = newest else {
+            config.reset();
+            return false;
+        };
         // The buffer holds whichever slot was checked last, so read again.
         if self.read_slot(slot).is_none() {
+            config.reset();
             return false;
         }
         let word = |i: usize| u32::from_le_bytes(bytes(&self.buf[..], i));
@@ -675,6 +679,16 @@ mod tests {
                 Encoder { a: Contact::Ground(13), b: Contact::Ground(12), steps_per_detent: 2 },
             ]
         );
+    }
+
+    #[test]
+    fn loading_with_nothing_saved_gives_the_defaults() {
+        let mut storage = storage();
+        let mut config = sample();
+        assert!(!storage.load(&mut config));
+        let defaults = Box::new(Config::new());
+        same(&config, &defaults);
+        assert_eq!(config.shared_digest(), defaults.shared_digest());
     }
 
     #[test]
