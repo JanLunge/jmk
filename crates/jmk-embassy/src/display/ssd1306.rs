@@ -14,6 +14,9 @@ pub const PIXELS: u8 = 0x40;
 pub const DISPLAY_OFF: u8 = 0xAE;
 pub const DISPLAY_ON: u8 = 0xAF;
 pub const CONTRAST: u8 = 0x81;
+/// Set in the status, the one byte that can be read, while the display is
+/// off. It is off after a restart.
+pub const STATUS_OFF: u8 = 0b100_0000;
 
 /// The commands that set the display up, dark; [`DISPLAY_ON`] follows once
 /// it holds a picture.
