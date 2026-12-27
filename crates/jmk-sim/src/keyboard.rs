@@ -9,7 +9,11 @@ use jmk_device::display::{
     Frame,
     Screen,
 };
-use jmk_device::gesture::Movement;
+use jmk_device::gesture::{
+    Fingers,
+    Movement,
+    Places,
+};
 use jmk_device::{
     Board,
     Config,
@@ -24,6 +28,7 @@ use jmk_proto::frame::{
     REPORT_SIZE,
 };
 use jmk_proto::{
+    Chip,
     DeviceMessage,
     DisplayConfig,
     Error,
@@ -135,8 +140,8 @@ pub struct VirtualKeyboard {
     /// and a change of main half that is still waiting, with when it lands.
     radio_part: Option<bool>,
     radio_change: Option<(Option<bool>, u64)>,
-    /// Whether a finger is on each pointing device, as its driver would say.
-    touching: [Option<bool>; MAX_POINTERS],
+    /// Where two fingers were last on each trackpad.
+    two_fingers: [(i32, i32); MAX_POINTERS],
 }
 
 impl VirtualKeyboard {
@@ -162,7 +167,7 @@ impl VirtualKeyboard {
             encoder_phase,
             radio_part: None,
             radio_change: None,
-            touching: [None; MAX_POINTERS],
+            two_fingers: [(0, 0); MAX_POINTERS],
         }
     }
 
@@ -278,28 +283,37 @@ impl VirtualKeyboard {
 
     /// Move the pointing device at `index` of its list by this many counts,
     /// in its own axes. It counts on the next millisecond.
+    /// On a trackpad it is one finger that moves.
     pub fn move_pointer(&mut self, index: usize, x: i32, y: i32) {
-        self.device.add_motion(index, Movement { x, y, scroll: false });
+        let is_ball = self.device.pointers().get(index).is_some_and(|pointer| pointer.wiring.chip == Chip::Pmw33xx);
+        if is_ball {
+            self.device.add_movement(index, Movement { x, y, scroll: false });
+        } else {
+            self.device.add_fingers(index, Fingers::One { x, y }, self.now);
+        }
     }
 
     /// Two fingers on the trackpad at `index` scroll by this many counts, in
     /// its own axes. It counts on the next millisecond.
     pub fn scroll_pointer(&mut self, index: usize, x: i32, y: i32) {
-        self.device.add_motion(index, Movement { x, y, scroll: true });
+        // Where they land or were, and where they are then: how far they move
+        // counts.
+        let from = self.two_fingers[index];
+        let to = (from.0 + x, from.1 + y);
+        self.two_fingers[index] = to;
+        for (x, y) in [from, to] {
+            let mut places = Places::default();
+            places[0] = Some((x, y));
+            places[1] = Some((x + 100, y));
+            self.device.add_fingers(index, Fingers::Several { count: 2, places }, self.now);
+        }
     }
 
-    /// A finger touches the pointing device at `index` (`Some(true)`), lifts
-    /// off it (`Some(false)`), or its driver cannot tell (`None`, as a
-    /// trackball's). Counts on the next millisecond.
-    pub fn touch_pointer(&mut self, index: usize, touching: Option<bool>) {
-        self.touching[index] = touching;
-        self.device.set_touching(self.touching);
-    }
-
-    /// The mouse buttons this board's sensor holds, such as a trackpad's
-    /// tap, one bit each as in a mouse report.
-    pub fn set_sensor_buttons(&mut self, buttons: u8) {
-        self.device.set_sensor_buttons(buttons);
+    /// A finger rests on the trackpad at `index`, or the last one lifts off
+    /// it. Counts on the next millisecond.
+    pub fn touch_pointer(&mut self, index: usize, touching: bool) {
+        let fingers = if touching { Fingers::One { x: 0, y: 0 } } else { Fingers::Lifted };
+        self.device.add_fingers(index, fingers, self.now);
     }
 
     /// The computer takes the wheels in steps of 1/120 of a notch, or not.

@@ -3,12 +3,17 @@
 //! The port supplies the four wires as an [`Spi`] in [`MODE`]; this module does
 //! the rest: it wakes the sensor, tells the two models apart by what they
 //! report, sets the sensitivity and reads the movement once a millisecond.
-//! A sensor that does not answer is tried again every second. A changed
-//! setting starts it over on the new pins; see [`crate::pointers`].
+//! A sensor that does not answer is tried again every second. See
+//! [`crate::attachment`] for how it is set up.
 //!
 //! The sensors take a firmware upload ("SROM") at power-up for their best
 //! tracking, but work without it, which is how QMK drives them too. None is
 //! uploaded here.
+
+use core::cell::{
+    Cell,
+    RefCell,
+};
 
 use embassy_time::{
     Duration,
@@ -20,13 +25,12 @@ use jmk_proto::SensorModel;
 
 use crate::pointers::{
     BusStuck,
-    PointingDevice,
+    MovementChannel,
 };
 use crate::spi::{
     Mode,
     Spi,
 };
-use crate::wiring::Report;
 
 /// How the sensor's clock runs. It takes at most 2 MHz.
 pub const MODE: Mode = Mode::Three;
@@ -44,34 +48,42 @@ const POWER_UP_RESET: u8 = 0x3A;
 const INVERSE_PRODUCT_ID: u8 = 0x3F;
 const MOTION_BURST: u8 = 0x50;
 
-/// A trackball's sensor on its four wires, set to `cpi` counts per inch.
+/// A trackball's sensor on its four wires.
 pub struct Pmw33xx<B> {
-    bus: B,
-    cpi: u16,
+    /// Used by `run` alone.
+    bus: RefCell<B>,
+    /// Counts per inch, from the pointer's settings. `run` has the bus, and
+    /// passes it on to the sensor.
+    wanted_cpi: Cell<u16>,
 }
 
 impl<B: Spi> Pmw33xx<B> {
     pub fn new(bus: B, cpi: u16) -> Self {
-        Self { bus, cpi }
+        Self { bus: RefCell::new(bus), wanted_cpi: Cell::new(cpi) }
     }
-}
 
-impl<B: Spi> PointingDevice for Pmw33xx<B> {
+    pub fn set_cpi(&self, cpi: u16) {
+        self.wanted_cpi.set(cpi);
+    }
+
     /// Never ends: the sensor's bus is driven pin by pin and cannot get stuck.
-    async fn run(&mut self, report: Report<'_>) -> BusStuck {
+    #[allow(clippy::await_holding_refcell_ref)]
+    pub async fn run(&self, channel: &MovementChannel) -> BusStuck {
+        let bus = &mut *self.bus.borrow_mut();
         loop {
-            let found = start(&mut self.bus, self.cpi).await;
-            report.set_found(found.is_some());
-            if found.is_some() {
-                follow(&mut self.bus, report, self.cpi).await;
+            let model = start(bus).await;
+            channel.set_found(model.is_some());
+            if let Some(model) = model {
+                follow(bus, channel, model, &self.wanted_cpi).await;
             }
             Timer::after_secs(1).await;
         }
     }
 }
 
-/// Wake the sensor and set it up. Returns which one answered.
-async fn start(bus: &mut impl Spi, cpi: u16) -> Option<SensorModel> {
+/// Wake the sensor. Returns which one answered. [`follow`] sets its
+/// sensitivity.
+async fn start(bus: &mut impl Spi) -> Option<SensorModel> {
     // Chip select high, then low, resets the sensor's serial port.
     bus.select(false);
     Timer::after_micros(40).await;
@@ -86,18 +98,24 @@ async fn start(bus: &mut impl Spi, cpi: u16) -> Option<SensorModel> {
         read(bus, register).await;
     }
     let model = model(read(bus, PRODUCT_ID).await, read(bus, INVERSE_PRODUCT_ID).await)?;
-    let (registers, count) = resolution(model, cpi);
-    for (register, value) in &registers[..count] {
-        write(bus, *register, *value).await;
-    }
     // No rest mode: it would add a delay when the ball starts moving.
     write(bus, CONFIG2, 0x00).await;
     Some(model)
 }
 
-/// Read the movement once a millisecond and hand it to the main loop.
-/// Returns if the sensor stops answering sensibly.
-async fn follow(bus: &mut impl Spi, report: Report<'_>, cpi: u16) {
+async fn set_resolution(bus: &mut impl Spi, model: SensorModel, cpi: u16) {
+    let (registers, count) = resolution(model, cpi);
+    for (register, value) in &registers[..count] {
+        write(bus, *register, *value).await;
+    }
+}
+
+/// Read the movement once a millisecond and hand it to the main loop, with
+/// the sensor set to the `wanted_cpi`, also when that changes. Returns if the
+/// sensor stops answering sensibly.
+async fn follow(bus: &mut impl Spi, channel: &MovementChannel, model: SensorModel, wanted_cpi: &Cell<u16>) {
+    // What the sensor is set to.
+    let mut set_to = None;
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut in_burst = false;
     let mut odd = 0u16;
@@ -106,6 +124,12 @@ async fn follow(bus: &mut impl Spi, report: Report<'_>, cpi: u16) {
         ticker.next().await;
         let since = last.elapsed().as_millis() as i32;
         last = Instant::now();
+        let cpi = wanted_cpi.get();
+        if set_to != Some(cpi) {
+            set_resolution(bus, model, cpi).await;
+            set_to = Some(cpi);
+            in_burst = false;
+        }
         if !in_burst {
             // Any value starts burst mode; it lasts until another register
             // is written.
@@ -122,7 +146,7 @@ async fn follow(bus: &mut impl Spi, report: Report<'_>, cpi: u16) {
         bus.select(false);
         Timer::after_micros(1).await;
         match read_burst(&burst) {
-            Burst::Moved(x, y) if plausible(x, y, cpi, since) => report.moved(x, y),
+            Burst::Moved(x, y) if plausible(x, y, cpi, since) => channel.moved(x, y),
             // A misread burst: one bad byte makes a leap, often the wrong way.
             Burst::Moved(..) => {
                 in_burst = false;
@@ -221,7 +245,44 @@ const _: () = assert!(DELTA_X_L == MOTION + 1);
 
 #[cfg(test)]
 mod tests {
+    use embassy_futures::block_on;
+    use embassy_futures::select::select;
+
     use super::*;
+
+    /// A sensor on which the ball lies still. It keeps what is written.
+    #[derive(Default)]
+    struct Still {
+        bytes: Vec<u8>,
+        written: Vec<(u8, u8)>,
+    }
+
+    impl Spi for Still {
+        fn select(&mut self, _: bool) {
+            if let [register, value] = self.bytes[..] {
+                self.written.push((register, value));
+            }
+            self.bytes.clear();
+        }
+        fn exchange(&mut self, byte: u8) -> u8 {
+            self.bytes.push(byte);
+            0
+        }
+    }
+
+    #[test]
+    fn the_sensitivity_reaches_the_sensor_at_the_start_and_when_it_changes() {
+        let (mut bus, channel, wanted_cpi) = (Still::default(), MovementChannel::default(), Cell::new(800));
+        block_on(select(follow(&mut bus, &channel, SensorModel::Pmw3360, &wanted_cpi), async {
+            Timer::after_millis(5).await;
+            wanted_cpi.set(1600);
+            Timer::after_millis(20).await;
+        }));
+        // Each once, and burst mode again after it.
+        let burst = (MOTION_BURST | 0x80, 0);
+        let sensitivity = |value| (RESOLUTION_H | 0x80, value);
+        assert_eq!(bus.written, [sensitivity(7), burst, sensitivity(15), burst]);
+    }
 
     #[test]
     fn the_two_models_are_told_apart_and_nothing_else_counts() {
