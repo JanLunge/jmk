@@ -208,23 +208,14 @@ impl<B: I2c> Oled<B> {
         // What the display holds: unknown at first, so every page is sent.
         let mut shown: Option<Frame> = None;
         let mut lit = false;
-        // The contrast the setup left it at differs by chip; set it once at least.
         let mut brightness: Option<u8> = None;
         let mut frame = Frame::new();
         let mut set_up = Instant::now();
-        // One that restarted between its setup and being switched on says that
-        // it is on, but shows nothing. So the first time it is not asked.
-        let mut refreshed = false;
         loop {
             let screen = channel.screen.get();
             if lit && set_up.elapsed() >= REFRESH {
-                // One that is on is left alone: some blink when they are set up.
-                if !refreshed || !is_on(bus, address).await {
-                    // Everything but turning it off first, so that nothing flickers.
-                    send_commands(bus, address, &setup[1..]).await?;
-                    (shown, brightness, lit) = (None, None, false);
-                }
-                refreshed = true;
+                // One that restarted is off, and is switched on again below.
+                lit = is_on(bus, address).await;
                 set_up = Instant::now();
             }
             draw(&self.config.borrow(), &screen, &channel.picture.borrow(), &mut frame);
@@ -241,19 +232,31 @@ impl<B: I2c> Oled<B> {
                 }
             }
             shown = Some(frame.clone());
-            if brightness != Some(screen.brightness) {
+            if lit && brightness != Some(screen.brightness) {
                 brightness = Some(screen.brightness);
                 send_commands(bus, address, &[CONTRAST, screen.brightness]).await?;
             }
             // Dark while the keyboard sleeps: an OLED draws current for every
             // lit pixel, and pixels lit for long wear.
-            if screen.on != lit {
-                lit = screen.on;
-                send_commands(bus, address, &[if lit { DISPLAY_ON } else { DISPLAY_OFF }]).await?;
+            if lit && !screen.on {
+                send_commands(bus, address, &[DISPLAY_OFF]).await?;
+                lit = false;
+            } else if screen.on && !lit {
+                // Together with its settings, in case it restarted since it
+                // got them. Without them it would be on, but show nothing.
+                let mut switch_on = setup.clone();
+                switch_on.remove(0); // turning it off
+                let _ = switch_on.extend_from_slice(&[CONTRAST, screen.brightness, DISPLAY_ON]);
+                send_commands(bus, address, &switch_on).await?;
+                (lit, brightness) = (true, Some(screen.brightness));
+                // A restart lost the picture, too: send it again.
+                shown = None;
             }
             Timer::after(FRAME).await;
-            // Woken by a change, or in time to set it up again.
-            let _ = with_timeout(REFRESH, select(channel.changed.wait(), self.configured.wait())).await;
+            if shown.is_some() {
+                // Woken by a change, or in time to ask whether it is still on.
+                let _ = with_timeout(REFRESH, select(channel.changed.wait(), self.configured.wait())).await;
+            }
         }
     }
 }
@@ -363,9 +366,9 @@ mod tests {
         let lit = Screen { on: true, ..Screen::DARK };
         block_on(select(display.run(&channel), async {
             channel.set_screen(lit);
-            Timer::after(POWER_UP + FRAME * 2).await;
+            Timer::after(POWER_UP + FRAME * 3).await;
             assert!(channel.found());
-            assert_eq!(count(COMMANDS, Some(DISPLAY_ON)), 1);
+            assert_eq!(sent.borrow().iter().filter(|bytes| bytes.ends_with(&[DISPLAY_ON])).count(), 1);
             let drawn = count(PIXELS, None);
 
             // The same again is no change.
@@ -394,8 +397,11 @@ mod tests {
         block_on(select(display.run(&channel), async {
             channel.set_screen(Screen { on: true, ..Screen::DARK });
             Timer::after(POWER_UP + REFRESH * 4).await;
-            // At the start, and once more to be sure.
+            // At the start, and when it was switched on.
             assert_eq!(setups(), 2);
+            let switched_on = |bytes: &std::vec::Vec<u8>| bytes[0] == COMMANDS && bytes.ends_with(&[DISPLAY_ON]);
+            // Never without its settings.
+            assert!(sent.borrow().iter().filter(|bytes| switched_on(bytes)).all(|bytes| bytes.contains(&0xD5)));
 
             // It restarted, and so it is off.
             status.set(Some(0x68));
