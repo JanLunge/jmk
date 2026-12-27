@@ -1419,6 +1419,134 @@ fn a_half_without_a_computer_hands_out_what_it_saved_not_what_it_left_unsaved() 
     assert_eq!(split_status(&mut right).sync, SplitSync::Same);
 }
 
+/// Loading the save again used to leave the scanner as it was: the knob was
+/// back in the configuration, but turning it typed nothing until a restart.
+#[test]
+fn a_half_that_goes_back_to_what_it_saved_scans_with_the_saved_wiring() {
+    let (mut left, mut right) = saved_pair();
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 400);
+    right.set_keys(0, &[kc::Z]);
+    right.ok(Request::Save);
+    // Not saved: another keymap, and the knob taken out.
+    right.set_keys(0, &[kc::N1]);
+    let saved = right.kb.request(Request::GetEncoders);
+    right.ok(Request::SetEncoders(Default::default()));
+    right.kb.set_usb(false);
+    right.kb.set_cable(true);
+    // The other half asks for the saved keymap, so this one loads it again.
+    run_both(&mut left, &mut right, 2000);
+    assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
+    assert_eq!(right.kb.request(Request::GetEncoders), saved);
+    left.out();
+    right.kb.turn_encoder(0, true);
+    run_both(&mut left, &mut right, 50);
+    assert_eq!(left.out(), [format!("00:{:02x}", kc::K), "00:".into()]);
+}
+
+/// The scanner starts over and never reports that the key was let go. If the
+/// half did not forget it too, it would go on telling the other one that the key
+/// is held, and that one would press it once the cable had been out for a moment.
+#[test]
+fn a_key_held_while_a_half_goes_back_to_what_it_saved_does_not_stay_held() {
+    let (mut left, mut right) = saved_pair();
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 400);
+    right.set_keys(0, &[kc::Z]);
+    right.ok(Request::Save);
+    // Not saved: another keymap, and the keys wired the other way round.
+    right.set_keys(0, &[kc::N1]);
+    let link = LinkConfig::Uart { tx: 0, rx: 1 };
+    right.ok(Request::SetHardware(HardwareConfig {
+        split: SplitConfig::Half { link, offset: 3 },
+        ..direct(&[4, 3, 2])
+    }));
+    right.kb.set_usb(false);
+    run_both(&mut left, &mut right, 400);
+    right.kb.set_key(0, true);
+    right.kb.set_cable(true);
+    // The other half asks for the saved keymap, so this one loads it again.
+    run_both(&mut left, &mut right, 2000);
+    assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
+    right.kb.set_key(0, false);
+    run_both(&mut left, &mut right, 50);
+    left.out();
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 400);
+    right.kb.set_cable(true);
+    run_both(&mut left, &mut right, 400);
+    assert!(left.out().is_empty(), "no key is held any more");
+}
+
+/// The unsaved light's pin used to stay driven, with nothing left in the
+/// configuration to let it go.
+#[test]
+fn a_half_that_goes_back_to_what_it_saved_lets_go_of_an_unsaved_lights_pin() {
+    let (mut left, mut right) = saved_pair();
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 400);
+    // Lit by a low pin, so the pin of a light that is off is high.
+    let on_caps = Indicator { led: Indicator::BOARD, shows: Shows::CapsLock, hue: 0, sat: 0 };
+    let light_on = |pin| Request::SetIndicators(Indicators { active_low: true, ..indicators(Some(pin), &[on_caps]) });
+    right.ok(light_on(20));
+    right.set_keys(0, &[kc::Z]);
+    right.ok(Request::Save);
+    // Not saved: another keymap, and the light on another pin.
+    right.set_keys(0, &[kc::N1]);
+    right.ok(light_on(21));
+    run_both(&mut left, &mut right, 40);
+    assert!(right.kb.pins().drives_high(21));
+    right.kb.set_usb(false);
+    right.kb.set_cable(true);
+    // The other half asks for the saved keymap, so this one loads it again.
+    run_both(&mut left, &mut right, 2000);
+    assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
+    assert!(!right.kb.pins().drives_high(21));
+    assert!(right.kb.pins().drives_high(20));
+}
+
+/// The unsaved pin used to stay driven, and the lights got no power from the
+/// saved one.
+#[test]
+fn a_half_that_goes_back_to_what_it_saved_powers_its_lights_from_the_saved_pin() {
+    let (mut left, mut right) = saved_pair();
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 400);
+    let mut always_lit = lighting(Effect::Solid, Effect::Solid);
+    always_lit.leds = [Led { key: 3, x: 0, y: 0 }].into_iter().collect();
+    right.ok(Request::SetLighting(always_lit));
+    right.ok(Request::SetLightPower(Some(20)));
+    right.set_keys(0, &[kc::Z]);
+    right.ok(Request::Save);
+    // Not saved: another keymap, and the lights' power on another pin.
+    right.set_keys(0, &[kc::N1]);
+    right.ok(Request::SetLightPower(Some(21)));
+    run_both(&mut left, &mut right, 40);
+    assert!(right.kb.pins().drives_high(21));
+    right.kb.set_usb(false);
+    right.kb.set_cable(true);
+    // The other half asks for the saved keymap, so this one loads it again.
+    run_both(&mut left, &mut right, 2000);
+    assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
+    assert!(!right.kb.pins().drives_high(21));
+    assert!(right.kb.pins().drives_high(20));
+}
+
+#[test]
+fn a_factory_reset_switches_the_lights_power_off() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    let mut always_lit = lighting(Effect::Solid, Effect::Solid);
+    always_lit.leds = [Led { key: 0, x: 0, y: 0 }].into_iter().collect();
+    rig.ok(Request::SetLighting(always_lit));
+    rig.ok(Request::SetLightPower(Some(20)));
+    rig.run(40);
+    assert!(rig.kb.pins().drives_high(20));
+    rig.ok(Request::FactoryReset);
+    rig.run(40);
+    assert!(!rig.kb.pins().drives_high(20));
+}
+
 #[test]
 fn a_change_that_is_not_saved_stays_on_its_half() {
     let (mut left, mut right) = saved_pair();
