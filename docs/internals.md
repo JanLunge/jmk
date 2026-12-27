@@ -298,9 +298,11 @@ own half turn (`DisplayConfig::flip`) makes the other two orientations. A
 picture of one bit per pixel (`Request::SetDisplayPicture`, sent in parts
 of 256 bytes, at most 128 by 64) shows in place of the widgets always or
 after `DisplayLook::picture_after_s` without a key. The driver waits half a
-second after power-up and sets the display up again every five seconds while
-it is on: one powered through the cable between the halves can miss its
-first setup and then answer on the bus while showing nothing. Only the RP2040
+second after power-up, and switches the display on together with its
+settings: one powered through the cable between the halves can restart and
+lose what it got before. Every five seconds the driver reads the display's
+status, and switches it on again in the same way unless that says it is on.
+Only the RP2040
 and RP2350 ports run it; the nRF52840 accepts the setting and shows nothing,
 and the app offers the card only for the RP chips.
 
