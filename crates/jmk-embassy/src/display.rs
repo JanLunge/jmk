@@ -45,6 +45,7 @@ use ssd1306::{
     DISPLAY_OFF,
     DISPLAY_ON,
     PIXELS,
+    STATUS_OFF,
 };
 
 use crate::attachment::{
@@ -68,10 +69,14 @@ const RETRY: Duration = Duration::from_secs(1);
 /// How long a display gets after power-up before it is set up. One powered
 /// through the cable between the halves can come up slower than its chip.
 const POWER_UP: Duration = Duration::from_millis(500);
-/// How often a display that is on is set up and sent its whole picture
-/// again, unasked. A display that was not ready for its setup still answers
-/// on the bus but shows nothing; nothing else would tell.
+/// How often a display that should be on is asked whether it is. One that
+/// does not say so is set up and sent its whole picture again: it was not
+/// ready for its setup, or restarted since, and is off. It still answers on
+/// the bus.
+#[cfg(not(test))]
 const REFRESH: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const REFRESH: Duration = Duration::from_millis(300);
 /// Longest wait for one transfer, the bus's other users' turns included.
 const TRANSFER: Duration = Duration::from_millis(100);
 
@@ -203,16 +208,14 @@ impl<B: I2c> Oled<B> {
         // What the display holds: unknown at first, so every page is sent.
         let mut shown: Option<Frame> = None;
         let mut lit = false;
-        // The contrast the setup left it at differs by chip; set it once at least.
         let mut brightness: Option<u8> = None;
         let mut frame = Frame::new();
         let mut set_up = Instant::now();
         loop {
             let screen = channel.screen.get();
             if lit && set_up.elapsed() >= REFRESH {
-                // Everything but turning it off first, so that nothing flickers.
-                send_commands(bus, address, &setup[1..]).await?;
-                (shown, brightness, lit) = (None, None, false);
+                // One that restarted is off, and is switched on again below.
+                lit = is_on(bus, address).await;
                 set_up = Instant::now();
             }
             draw(&self.config.borrow(), &screen, &channel.picture.borrow(), &mut frame);
@@ -229,19 +232,31 @@ impl<B: I2c> Oled<B> {
                 }
             }
             shown = Some(frame.clone());
-            if brightness != Some(screen.brightness) {
+            if lit && brightness != Some(screen.brightness) {
                 brightness = Some(screen.brightness);
                 send_commands(bus, address, &[CONTRAST, screen.brightness]).await?;
             }
             // Dark while the keyboard sleeps: an OLED draws current for every
             // lit pixel, and pixels lit for long wear.
-            if screen.on != lit {
-                lit = screen.on;
-                send_commands(bus, address, &[if lit { DISPLAY_ON } else { DISPLAY_OFF }]).await?;
+            if lit && !screen.on {
+                send_commands(bus, address, &[DISPLAY_OFF]).await?;
+                lit = false;
+            } else if screen.on && !lit {
+                // Together with its settings, in case it restarted since it
+                // got them. Without them it would be on, but show nothing.
+                let mut switch_on = setup.clone();
+                switch_on.remove(0); // turning it off
+                let _ = switch_on.extend_from_slice(&[CONTRAST, screen.brightness, DISPLAY_ON]);
+                send_commands(bus, address, &switch_on).await?;
+                (lit, brightness) = (true, Some(screen.brightness));
+                // A restart lost the picture, too: send it again.
+                shown = None;
             }
             Timer::after(FRAME).await;
-            // Woken by a change, or in time to set it up again.
-            let _ = with_timeout(REFRESH, select(channel.changed.wait(), self.configured.wait())).await;
+            if shown.is_some() {
+                // Woken by a change, or in time to ask whether it is still on.
+                let _ = with_timeout(REFRESH, select(channel.changed.wait(), self.configured.wait())).await;
+            }
         }
     }
 }
@@ -251,6 +266,12 @@ async fn send_commands(bus: &mut impl I2c, address: u8, commands: &[u8]) -> Resu
     let _ = bytes.push(COMMANDS);
     let _ = bytes.extend_from_slice(commands);
     transfer(bus.write(address, &bytes)).await
+}
+
+/// Whether the display says that it is on. One that cannot be read does not.
+async fn is_on(bus: &mut impl I2c, address: u8) -> bool {
+    let mut status = [0u8];
+    transfer(bus.read(address, &mut status)).await.is_ok() && status[0] & STATUS_OFF == 0
 }
 
 enum Problem {
@@ -286,9 +307,14 @@ mod tests {
         Spi,
     };
 
-    /// A bus with a display that takes everything, and what it was sent.
+    /// A bus with a display that takes everything.
     #[derive(Clone, Copy)]
-    struct Recorder<'a>(&'a RefCell<std::vec::Vec<std::vec::Vec<u8>>>);
+    struct Recorder<'a> {
+        /// What it was sent.
+        sent: &'a RefCell<std::vec::Vec<std::vec::Vec<u8>>>,
+        /// What its status reads; `None` if it cannot be read.
+        status: &'a Cell<Option<u8>>,
+    }
 
     impl ErrorType for Recorder<'_> {
         type Error = ErrorKind;
@@ -297,8 +323,9 @@ mod tests {
     impl I2c for Recorder<'_> {
         async fn transaction(&mut self, _: u8, operations: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
             for operation in operations {
-                if let Operation::Write(bytes) = operation {
-                    self.0.borrow_mut().push(bytes.to_vec());
+                match operation {
+                    Operation::Write(bytes) => self.sent.borrow_mut().push(bytes.to_vec()),
+                    Operation::Read(into) => into.fill(self.status.get().ok_or(ErrorKind::Other)?),
                 }
             }
             Ok(())
@@ -327,8 +354,8 @@ mod tests {
 
     #[test]
     fn a_display_is_set_up_once_and_drawn_again_after_a_change() {
-        let sent = RefCell::new(vec![]);
-        let buses = Buses::new(Recorder(&sent));
+        let (sent, status) = (RefCell::new(vec![]), Cell::new(Some(0x28)));
+        let buses = Buses::new(Recorder { sent: &sent, status: &status });
         let config = DisplayConfig::new(2, 3);
         let Created::Device(display) = Oled::create(&config, &buses) else { panic!("not created") };
         let channel = DisplayChannel::default();
@@ -339,9 +366,9 @@ mod tests {
         let lit = Screen { on: true, ..Screen::DARK };
         block_on(select(display.run(&channel), async {
             channel.set_screen(lit);
-            Timer::after(POWER_UP + FRAME * 2).await;
+            Timer::after(POWER_UP + FRAME * 3).await;
             assert!(channel.found());
-            assert_eq!(count(COMMANDS, Some(DISPLAY_ON)), 1);
+            assert_eq!(sent.borrow().iter().filter(|bytes| bytes.ends_with(&[DISPLAY_ON])).count(), 1);
             let drawn = count(PIXELS, None);
 
             // The same again is no change.
@@ -355,6 +382,37 @@ mod tests {
             assert!(count(PIXELS, None) > drawn);
             // The setup starts with this, and the screen stayed on.
             assert_eq!(count(COMMANDS, Some(DISPLAY_OFF)), 1);
+        }));
+    }
+
+    #[test]
+    fn a_display_is_set_up_again_unless_it_says_it_is_on() {
+        let (sent, status) = (RefCell::new(vec![]), Cell::new(Some(0x28)));
+        let buses = Buses::new(Recorder { sent: &sent, status: &status });
+        let config = DisplayConfig::new(2, 3);
+        let Created::Device(display) = Oled::create(&config, &buses) else { panic!("not created") };
+        let channel = DisplayChannel::default();
+        // Every setup sets the clock.
+        let setups = || sent.borrow().iter().filter(|bytes| bytes.contains(&0xD5)).count();
+        block_on(select(display.run(&channel), async {
+            channel.set_screen(Screen { on: true, ..Screen::DARK });
+            Timer::after(POWER_UP + REFRESH * 4).await;
+            // At the start, and when it was switched on.
+            assert_eq!(setups(), 2);
+            let switched_on = |bytes: &std::vec::Vec<u8>| bytes[0] == COMMANDS && bytes.ends_with(&[DISPLAY_ON]);
+            // Never without its settings.
+            assert!(sent.borrow().iter().filter(|bytes| switched_on(bytes)).all(|bytes| bytes.contains(&0xD5)));
+
+            // It restarted, and so it is off.
+            status.set(Some(0x68));
+            Timer::after(REFRESH * 2).await;
+            let after_restart = setups();
+            assert!(after_restart > 2);
+
+            // One that cannot be read may be off.
+            status.set(None);
+            Timer::after(REFRESH * 2).await;
+            assert!(setups() > after_restart);
         }));
     }
 }
