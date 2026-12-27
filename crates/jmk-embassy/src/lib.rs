@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod attachment;
+pub mod attachment_manager;
 pub mod buses;
 pub mod display;
 pub mod link;
