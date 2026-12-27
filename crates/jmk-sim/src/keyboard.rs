@@ -376,7 +376,6 @@ impl VirtualKeyboard {
                 let Some(pointer) = device.pointers().get(index) else {
                     // A removed trackpad takes its gestures along.
                     *gestures = Gestures::default();
-                    device.add_movement(index, Movement::default(), 0);
                     continue;
                 };
                 gestures.configure(pointer);

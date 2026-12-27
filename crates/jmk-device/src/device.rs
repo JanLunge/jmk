@@ -65,7 +65,7 @@ use crate::peer::{
 };
 use crate::pins::Pins;
 use crate::pointing::{
-    Pointing,
+    motion_of,
     Roles,
 };
 use crate::probe::Prober;
@@ -171,8 +171,15 @@ pub struct Device<'a, P, F> {
     peer_watch: bool,
     /// Since when the other half is not heard.
     peer_lost: Option<Millis>,
-    /// This board's trackballs and trackpads.
-    pointing: Pointing,
+    /// Which of this board's trackballs and trackpads answer, by their place in
+    /// the configuration; the port says so.
+    pointers_found: [bool; MAX_POINTERS],
+    /// How far each of them moved since the last poll, in its own counts and
+    /// axes.
+    pointers_moved: [Movement; MAX_POINTERS],
+    /// The mouse buttons any of them held since the last poll, one bit each as
+    /// in a mouse report.
+    pointer_buttons: u8,
     /// The display answers; the port says so.
     display_found: bool,
     /// What the indicator lights and the display go by: the active layers
@@ -230,7 +237,6 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         let stored_digest = config.shared_digest();
         // A half first listens for the other one; see `Split::leading`.
         let leading = config.hardware.split == SplitConfig::None;
-        let pointing = Pointing::new();
         Self {
             board,
             pins,
@@ -265,7 +271,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer: Peer::new(),
             peer_watch: false,
             peer_lost: None,
-            pointing,
+            pointers_found: [false; MAX_POINTERS],
+            pointers_moved: [Movement::default(); MAX_POINTERS],
+            pointer_buttons: 0,
             display_found: false,
             shown: (1, 0),
             swapped: false,
@@ -336,9 +344,13 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     }
 
     /// Movement of the pointing device at `index` of [`Device::pointers`], and
-    /// the mouse buttons it holds now, one bit each as in a mouse report.
+    /// the mouse buttons it holds now, one bit each as in a mouse report. They
+    /// count for the next [`poll`](Self::poll) only.
     pub fn add_movement(&mut self, index: usize, movement: Movement, buttons: u8) {
-        self.pointing.add_movement(index, movement, buttons);
+        if let Some(moved) = self.pointers_moved.get_mut(index) {
+            moved.add(movement);
+            self.pointer_buttons |= buttons;
+        }
     }
 
     /// What decides whether a trackpad scrolls, for its gestures.
@@ -359,7 +371,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 
     /// Which pointing devices answer, by their place in [`Device::pointers`].
     pub fn set_found(&mut self, found: [bool; MAX_POINTERS]) {
-        self.pointing.set_found(found);
+        self.pointers_found = found;
     }
 
     /// The display in force, for the port to drive.
@@ -465,12 +477,15 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             pointing_held,
             scrolled,
             scroll_sent,
-            pointing,
+            pointers_moved,
+            pointer_buttons,
             ..
         } = self;
         // This board's own; those of the other half join them below.
-        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = pointing.step(&config.pointers).into_iter().collect();
-        split.set_buttons(pointing.buttons());
+        let moved = core::mem::take(pointers_moved);
+        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> =
+            config.pointers.iter().zip(moved).filter_map(|(pointer, movement)| motion_of(pointer, movement)).collect();
+        split.set_buttons(core::mem::take(pointer_buttons));
         let (stored_digest, force) = (self.stored_digest, self.force);
         let (host, uid) = (self.host, self.board.uid);
         // What the indicator lights go by; on the half that does not type,
@@ -741,7 +756,6 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             &self.config.scan,
             &mut self.pins,
         );
-        self.pointing = Pointing::new();
     }
 
     /// Bring the two halves' keymaps together; see [`crate::sync`].
