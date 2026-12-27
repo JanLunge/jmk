@@ -8,14 +8,20 @@ use core::cell::Ref;
 
 use embassy_futures::select::{
     select,
+    select3,
     Either,
+    Either3,
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
+use heapless::Vec;
 use jmk_proto::{
+    Chip,
     DisplayConfig,
+    FoundSensor,
     Pointer,
+    MAX_FOUND_SENSORS,
 };
 
 use crate::attachment::Category;
@@ -65,6 +71,34 @@ impl<'a, P: PointerPort> AttachmentManager<'a, P> {
         match select(self.pointer_attachments.run(), self.display_attachments.run()).await {
             Either::First(stuck) | Either::Second(stuck) => stuck,
         }
+    }
+
+    /// Do the searches that the main loop asks for, forever.
+    async fn do_searches(&self, wiring: &Wiring) -> ! {
+        loop {
+            let configured = wiring.bus_search().await;
+            wiring.set_found_on_buses(self.find_on_buses_in_use(&configured).await);
+        }
+    }
+
+    /// The attachments on the I2C buses in use, besides the `configured` ones,
+    /// which are not asked: their drivers are talking to them. Asks only for
+    /// attachments that a category has a driver for.
+    async fn find_on_buses_in_use(&self, configured: &[FoundSensor]) -> Vec<FoundSensor, MAX_FOUND_SENSORS> {
+        let mut all_found = Vec::new();
+        for (sda, scl) in self.buses.i2c_in_use() {
+            let Ok(mut bus) = self.buses.i2c(sda, scl) else { continue };
+            let pointers = Chip::ALL.into_iter().filter_map(|chip| chip.address());
+            for address in pointers.chain(DisplayConfig::ADDRESSES) {
+                let attachment = FoundSensor { address, sda, scl };
+                if !configured.contains(&attachment) && bus.answers(address).await {
+                    // Has room for every address on two buses, which is as
+                    // many as a chip has.
+                    let _ = all_found.push(attachment);
+                }
+            }
+        }
+        all_found
     }
 }
 
@@ -130,8 +164,10 @@ async fn follow<P: PointerPort>(
         attachment_manager.clear_removed(&parts).await;
         wiring.set_pins_freed();
         attachment_manager.ensure_configured(&parts);
-        match select(stuck.wait(), wiring.parts()).await {
-            Either::First(()) => {
+        // A search has the buses open. New parts end it, so that the pins of a
+        // removed attachment are let go; the main loop then asks for it again.
+        match select3(stuck.wait(), wiring.parts(), attachment_manager.do_searches(wiring)).await {
+            Either3::First(()) => {
                 log::warn!("a bus is stuck: opening the buses again");
                 attachment_manager.clear_removed(&Parts::default()).await;
                 // A new list meanwhile waits in `wiring` until it is asked for.
@@ -139,7 +175,8 @@ async fn follow<P: PointerPort>(
                 stuck.reset();
                 opened_again.signal(());
             }
-            Either::Second(new) => parts = new,
+            Either3::Second(new) => parts = new,
+            Either3::Third(never) => never,
         }
     }
 }

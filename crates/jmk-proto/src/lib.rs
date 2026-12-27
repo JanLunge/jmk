@@ -1429,12 +1429,15 @@ pub enum Request {
     /// and the like): answered with each address that
     /// acknowledges and the pins it answered on. Firmware 0.13.0 asked
     /// every address and so may also list other devices.
+    /// On the I2C buses of trackpads and the display, it asks for others of
+    /// them, and leaves out those that are configured.
     /// Free pins are those not used in the configuration (keys, knobs, the
     /// cable, the lights, the battery, the trackball) and not reserved. The
     /// configurator reserves the pins of the board's own parts (its LED,
     /// power switches), which the firmware does not know otherwise.
     /// Every bus the chip's I2C hardware could run is tried at once, so it
-    /// takes about a tenth of a second, during which keys are not read.
+    /// takes a fraction of a second. Keys are read in between. The answer
+    /// comes within about a second, and the next request waits for it.
     /// Pins are only driven low or let go, as for wiring detection.
     /// Refused with [`Error::Unsupported`] by a chip without a rule for its
     /// I2C pins, and while wiring detection or [`Request::HoldLow`] is on.
