@@ -1419,6 +1419,31 @@ fn a_half_without_a_computer_hands_out_what_it_saved_not_what_it_left_unsaved() 
     assert_eq!(split_status(&mut right).sync, SplitSync::Same);
 }
 
+/// Loading the save again used to leave the scanner as it was: the knob was
+/// back in the configuration, but turning it typed nothing until a restart.
+#[test]
+fn a_half_that_goes_back_to_what_it_saved_scans_with_the_saved_wiring() {
+    let (mut left, mut right) = saved_pair();
+    right.kb.set_cable(false);
+    run_both(&mut left, &mut right, 400);
+    right.set_keys(0, &[kc::Z]);
+    right.ok(Request::Save);
+    // Not saved: another keymap, and the knob taken out.
+    right.set_keys(0, &[kc::N1]);
+    let saved = right.kb.request(Request::GetEncoders);
+    right.ok(Request::SetEncoders(Default::default()));
+    right.kb.set_usb(false);
+    right.kb.set_cable(true);
+    // The other half asks for the saved keymap, so this one loads it again.
+    run_both(&mut left, &mut right, 2000);
+    assert_eq!(right.first_actions(0)[0], Action::key(kc::Z));
+    assert_eq!(right.kb.request(Request::GetEncoders), saved);
+    left.out();
+    right.kb.turn_encoder(0, true);
+    run_both(&mut left, &mut right, 50);
+    assert_eq!(left.out(), [format!("00:{:02x}", kc::K), "00:".into()]);
+}
+
 #[test]
 fn a_change_that_is_not_saved_stays_on_its_half() {
     let (mut left, mut right) = saved_pair();
