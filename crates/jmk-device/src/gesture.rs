@@ -305,7 +305,7 @@ impl Gestures {
             travel: [0; MOST_FINGERS],
             alone: 0,
             // A finger that was moving already does not start a tap.
-            moving: !tap.cancel(now),
+            moving: !tap.cancel(),
             held: (0, 0),
         });
         several.most = several.most.max(count);
@@ -598,11 +598,11 @@ mod tests {
         let mut gestures = gestures();
         gestures.update(Fingers::One { x: 0, y: 0 }, 1000);
         gestures.update(Fingers::Lifted, 1050);
+        assert_eq!(gestures.buttons(1050), 1);
         gestures.update(Fingers::One { x: 0, y: 0 }, 1100);
+        assert_eq!(gestures.buttons(1100), 1);
         gestures.update(two([(100, 100), (300, 100)]), 1110);
-        assert_eq!(gestures.buttons(1110), 1);
-        assert_eq!(gestures.buttons(1110 + CLICK_MS), 0);
-        assert!(!clicks(&mut gestures, 1110 + CLICK_MS));
+        assert!(!clicks(&mut gestures, 1110));
     }
 
     #[test]
