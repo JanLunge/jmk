@@ -905,9 +905,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.take = false;
     }
 
-    /// Call once the port's drivers for the lights and the cable follow a
-    /// changed [`lighting`](Self::lighting) pin or split link: a pin they
-    /// let go of may be wired to a key now, and letting go undid its setup.
+    /// Call once the port's drivers follow a change to any of these:
+    /// - the [`lighting`](Self::lighting) pin
+    /// - the split link
+    /// - a pointing device
+    /// - the display
+    ///
+    /// A pin they let go of may be wired to a key now, and letting go undid
+    /// its setup.
     pub fn claim_pins(&mut self) {
         self.pins.reclaim();
         crate::scan::idle_pins(&self.config.hardware, &self.config.more_wiring, &self.config.encoders, &mut self.pins);
