@@ -4,7 +4,7 @@
 //! the rest: it wakes the sensor, tells the two models apart by what they
 //! report, sets the sensitivity and reads the movement once a millisecond.
 //! A sensor that does not answer is tried again every second. See
-//! [`crate::attached`] for how it is set up.
+//! [`crate::attachment`] for how it is set up.
 //!
 //! The sensors take a firmware upload ("SROM") at power-up for their best
 //! tracking, but work without it, which is how QMK drives them too. None is

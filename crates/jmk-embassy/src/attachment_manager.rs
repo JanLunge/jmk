@@ -1,7 +1,7 @@
 //! Every attachment of the keyboard, and the task that runs them. They
 //! are run together because devices of any category may share an I2C bus.
 //!
-//! A new [`Category`] gets a place in [`Attachments`] and in each of its
+//! A new [`Category`] gets a place in [`AttachmentManager`] and in each of its
 //! methods.
 
 use core::cell::Ref;
@@ -18,7 +18,7 @@ use jmk_proto::{
     Pointer,
 };
 
-use crate::attached::Category;
+use crate::attachment::Category;
 use crate::buses::Buses;
 use crate::display::{
     DisplayAttachments,
@@ -35,13 +35,13 @@ use crate::wiring::{
     Wiring,
 };
 
-pub struct Attachments<'a, P: PointerPort> {
+pub struct AttachmentManager<'a, P: PointerPort> {
     buses: &'a Buses<P>,
     pointer_attachments: PointerAttachments<'a, P>,
     display_attachments: DisplayAttachments<'a, P>,
 }
 
-impl<'a, P: PointerPort> Attachments<'a, P> {
+impl<'a, P: PointerPort> AttachmentManager<'a, P> {
     pub fn new(buses: &'a Buses<P>) -> Self {
         Self { buses, pointer_attachments: Category::new(buses), display_attachments: Category::new(buses) }
     }
@@ -75,7 +75,7 @@ pub trait Reports {
     fn display(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>>;
 }
 
-impl<P: PointerPort> Reports for Attachments<'_, P> {
+impl<P: PointerPort> Reports for AttachmentManager<'_, P> {
     fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>> {
         self.pointer_attachments.channel_for(pointer)
     }
@@ -96,11 +96,11 @@ impl Reports for () {
 }
 
 /// Run the attachments of the configuration, forever.
-pub async fn run<P: PointerPort>(wiring: &Wiring, attachments: &Attachments<'_, P>) -> ! {
+pub async fn run<P: PointerPort>(wiring: &Wiring, attachment_manager: &AttachmentManager<'_, P>) -> ! {
     let stuck = Signal::new();
     let opened_again = Signal::new();
-    let driving = drive(attachments, &stuck, &opened_again);
-    match select(driving, follow(wiring, attachments, &stuck, &opened_again)).await {
+    let driving = drive(attachment_manager, &stuck, &opened_again);
+    match select(driving, follow(wiring, attachment_manager, &stuck, &opened_again)).await {
         Either::First(never) | Either::Second(never) => never,
     }
 }
@@ -109,9 +109,9 @@ type Told = Signal<NoopRawMutex, ()>;
 
 /// Run the devices. After a stuck bus they wait until the buses were opened
 /// again.
-async fn drive<P: PointerPort>(attachments: &Attachments<'_, P>, stuck: &Told, opened_again: &Told) -> ! {
+async fn drive<P: PointerPort>(attachment_manager: &AttachmentManager<'_, P>, stuck: &Told, opened_again: &Told) -> ! {
     loop {
-        let BusStuck = attachments.run().await;
+        let BusStuck = attachment_manager.run().await;
         opened_again.reset();
         stuck.signal(());
         opened_again.wait().await;
@@ -121,19 +121,19 @@ async fn drive<P: PointerPort>(attachments: &Attachments<'_, P>, stuck: &Told, o
 /// Keep what runs the same as what is configured.
 async fn follow<P: PointerPort>(
     wiring: &Wiring,
-    attachments: &Attachments<'_, P>,
+    attachment_manager: &AttachmentManager<'_, P>,
     stuck: &Told,
     opened_again: &Told,
 ) -> ! {
     let mut parts = wiring.parts().await;
     loop {
-        attachments.clear_removed(&parts).await;
+        attachment_manager.clear_removed(&parts).await;
         wiring.set_pins_freed();
-        attachments.ensure_configured(&parts);
+        attachment_manager.ensure_configured(&parts);
         match select(stuck.wait(), wiring.parts()).await {
             Either::First(()) => {
                 log::warn!("a bus is stuck: opening the buses again");
-                attachments.clear_removed(&Parts::default()).await;
+                attachment_manager.clear_removed(&Parts::default()).await;
                 // A new list meanwhile waits in `wiring` until it is asked for.
                 Timer::after_secs(1).await;
                 stuck.reset();

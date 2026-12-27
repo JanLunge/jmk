@@ -1,6 +1,6 @@
 //! The buses the attachments talk over. A device asks for the pins it
 //! is wired to: an SPI device gets four of its own, and an I2C bus is shared
-//! by every device on its two pins. See [`crate::attached`].
+//! by every device on its two pins. See [`crate::attachment`].
 //!
 //! A device can be stopped in the middle of a transfer, which may leave its
 //! I2C bus stuck. The bus is then opened again before the next transfer, so

@@ -47,8 +47,8 @@ use jmk_device::{
     Storage,
     STORAGE_SIZE,
 };
+use jmk_embassy::attachment_manager::AttachmentManager;
 use jmk_embassy::buses::Buses;
-use jmk_embassy::devices::Attachments;
 use jmk_embassy::queue::{
     ConfigQueues,
     HidQueues,
@@ -100,7 +100,7 @@ async fn main(_spawner: Spawner) {
     let mut device = Device::new(board, pins::RpPins::new(), storage, CONFIG.take());
     let wiring = jmk_embassy::wiring::Wiring::new();
     let buses = Buses::new(i2c::Pointers);
-    let attachments = Attachments::new(&buses);
+    let attachment_manager = AttachmentManager::new(&buses);
 
     // Saving to flash blocks for a few hundred milliseconds.
     const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(3);
@@ -113,7 +113,7 @@ async fn main(_spawner: Spawner) {
         &link_queues,
         &config_queues,
         &wiring,
-        &attachments,
+        &attachment_manager,
         jmk_embassy::run::Chip {
             feed_watchdog: || watchdog.feed(WATCHDOG_TIMEOUT),
             host: jmk_embassy::usb::host,
@@ -125,7 +125,7 @@ async fn main(_spawner: Spawner) {
     let usb = Usb::new(Driver::new(p.USB, Irqs), uid);
     let cable = link::run(&wiring, &link_queues, p.PIO1);
     let lights = lights::run(p.PIO0, p.DMA_CH0, &wiring);
-    let devices = jmk_embassy::devices::run(&wiring, &attachments);
+    let devices = jmk_embassy::attachment_manager::run(&wiring, &attachment_manager);
     join(join4(run, usb.run(&hid_queues, &config_queues, Some(wake_computer)), cable, lights), devices).await;
 }
 

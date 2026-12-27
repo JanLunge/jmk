@@ -36,7 +36,7 @@ use jmk_proto::{
     MAX_POINTERS,
 };
 
-use crate::devices::Reports;
+use crate::attachment_manager::Reports;
 use crate::queue::ConfigQueues;
 use crate::wiring::{
     Parts,
@@ -277,11 +277,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::buses::Buses;
-    use crate::devices::{
+    use crate::attachment_manager::{
         self,
-        Attachments,
+        AttachmentManager,
     };
+    use crate::buses::Buses;
     use crate::pointers::PointerPort;
     use crate::spi::{
         Mode,
@@ -439,10 +439,10 @@ mod tests {
             sleep: None,
         };
         let buses = Buses::new(chip);
-        let attachments = Attachments::new(&buses);
+        let attachment_manager = AttachmentManager::new(&buses);
         block_on(select3(
-            run(&mut device, NoComputer, (), config, &wiring, &attachments, around),
-            devices::run(&wiring, &attachments),
+            run(&mut device, NoComputer, (), config, &wiring, &attachment_manager, around),
+            attachment_manager::run(&wiring, &attachment_manager),
             test,
         ));
     }

@@ -16,7 +16,7 @@
 ## Interface
 
 ```rust
-trait AttachedDevice {
+trait Attachment {
     type Settings; // of one device, e.g. `Pointer`
     type Channel;  // how it and the main loop exchange data
     fn create(settings: &Self::Settings, buses: &Buses) -> Created<Self>;
@@ -97,7 +97,7 @@ Open:
 
 ## Steps
 
-A commit each, with tests:
+All done. A commit each, with tests:
 
 1. Interface and update, with pretend devices
    - added, removed, rewired, reordered

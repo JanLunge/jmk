@@ -54,7 +54,7 @@ use jmk_proto::{
 };
 use pmw33xx::Pmw33xx;
 
-use crate::attached::{
+use crate::attachment::{
     Attachment,
     Category,
     Created,

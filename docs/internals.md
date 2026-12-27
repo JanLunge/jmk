@@ -166,15 +166,15 @@ which can be added, changed and removed while the keyboard runs.
 configuration
      │  clear_removed, ensure_configured
      ▼
- Attachments                                     devices.rs
+ AttachmentManager                               attachment_manager.rs
      │
-     ├──► Category ──► PointerAttachment ──► driver ──► bus ──► chip
-     │                 pointers.rs           iqs5xx.rs
-     │                                       cirque.rs
-     │                                       pmw33xx.rs
+     ├──► Category ────► PointerAttachment ──► driver ──► bus ──► chip
+     │                   pointers.rs           iqs5xx.rs
+     │                                         cirque.rs
+     │                                         pmw33xx.rs
      │
-     └──► Category ──► Oled ──────────────────────────► bus ──► chip
-          attached.rs  display.rs                       buses.rs
+     └──► Category ────► Oled ──────────────────────────► bus ──► chip
+          attachment.rs  display.rs                       buses.rs
 ```
 
 A `Category` keeps the devices that run the same as the ones that are

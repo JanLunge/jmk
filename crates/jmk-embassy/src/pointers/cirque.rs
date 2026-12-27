@@ -10,7 +10,7 @@
 //! registers are the same either way. The driver reaches them through
 //! [`Registers`]: [`OnI2c`] for any `embedded-hal-async` I2C, which other
 //! devices may share, or [`OnSpi`] for four pins of its own. See
-//! [`crate::attached`] for how it is set up.
+//! [`crate::attachment`] for how it is set up.
 //!
 //! Registers and values as in Cirque's application notes and QMK's
 //! `cirque_pinnacle` driver. Each register access starts with a command byte
@@ -109,7 +109,7 @@ const TRANSFER: Duration = Duration::from_millis(20);
 const CHECK: Duration = Duration::from_secs(1);
 
 /// How the driver reaches the chip's registers: the bus the module is set for.
-// Only one thread runs the keyboard; see [`crate::attached::Attachment`].
+// Only one thread runs the keyboard; see [`crate::attachment::Attachment`].
 #[allow(async_fn_in_trait)]
 pub trait Registers {
     type Error: core::fmt::Debug;

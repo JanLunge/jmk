@@ -47,7 +47,7 @@ use ssd1306::{
     PIXELS,
 };
 
-use crate::attached::{
+use crate::attachment::{
     Attachment,
     Category,
     Created,
