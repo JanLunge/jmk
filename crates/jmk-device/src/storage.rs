@@ -126,8 +126,10 @@ impl<F: NorFlash> Storage<F> {
         header[12..16].copy_from_slice(&crc32(&payload[..len]).to_le_bytes());
 
         let start = self.base + slot * SLOT_SIZE;
-        self.flash.erase(start, start + SLOT_SIZE).map_err(|_| StorageError)?;
         let total = (HEADER + len).next_multiple_of(F::WRITE_SIZE.max(4));
+        // Only what is written: the keyboard stands still while it erases.
+        let erased = total.next_multiple_of(F::ERASE_SIZE) as u32;
+        self.flash.erase(start, start + erased).map_err(|_| StorageError)?;
         self.flash.write(start, &self.buf[..total]).map_err(|_| StorageError)?;
         self.current = Some((slot, seq));
         Ok(())
@@ -503,7 +505,9 @@ mod tests {
             Ok(())
         }
         fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Never> {
-            self.0[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
+            let place = &mut self.0[offset as usize..offset as usize + bytes.len()];
+            assert!(place.iter().all(|byte| *byte == 0xFF), "written without being erased first");
+            place.copy_from_slice(bytes);
             Ok(())
         }
     }
@@ -675,6 +679,37 @@ mod tests {
                 Encoder { a: Contact::Ground(13), b: Contact::Ground(12), steps_per_detent: 2 },
             ]
         );
+    }
+
+    #[test]
+    fn a_save_erases_only_the_flash_it_writes() {
+        let mut storage = storage();
+        // Left over from something else.
+        storage.flash.0.fill(0);
+        let small = sample();
+        storage.save(&small).unwrap();
+        let (first, rest) = storage.flash.0[..SLOT_SIZE as usize].split_at(Memory::ERASE_SIZE);
+        assert!(first.contains(&0xFF));
+        assert!(rest.iter().all(|byte| *byte == 0));
+
+        // A larger one, in either slot, reads back whole, and so does a small one after it.
+        let mut large = sample();
+        let hold_tap = Action::HoldTap {
+            hold: jmk_core::Basic::ModKey { mods: 0xFF, key: 0xFF },
+            tap: jmk_core::Basic::ModKey { mods: 0xFF, key: 0xFF },
+            profile: 3,
+        };
+        large.actions.iter_mut().flatten().for_each(|action| *action = hold_tap);
+        large.layer_count = jmk_proto::MAX_LAYERS as u8;
+        assert!(encode(&large, &mut vec![0u8; SLOT_SIZE as usize]).unwrap() > Memory::ERASE_SIZE);
+        for config in [&large, &large, &small, &small] {
+            storage.save(config).unwrap();
+            let mut loaded = Box::new(Config::new());
+            assert!(storage.load(&mut loaded));
+            same(&loaded, config);
+            let layers = config.layer_count as usize;
+            assert!(loaded.actions[..layers] == config.actions[..layers]);
+        }
     }
 
     #[test]
