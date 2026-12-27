@@ -12,6 +12,7 @@ use core::cell::{
 };
 use core::fmt;
 
+use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embedded_hal_async::i2c::{
@@ -175,15 +176,81 @@ impl<P: PointerPort> ErrorType for SharedI2c<'_, P> {
 
 impl<P: PointerPort> I2c for SharedI2c<'_, P> {
     async fn transaction(&mut self, address: u8, operations: &mut [Operation<'_>]) -> Result<(), Self::Error> {
-        let mut bus = self.shared.bus.lock().await;
+        let mut shared = self.shared.bus.lock().await;
         if self.shared.unfinished.get() {
-            self.reopen(&mut bus);
+            self.reopen(&mut shared);
         }
-        let bus = bus.as_mut().ok_or(SharedError::Closed)?;
+        let bus = shared.as_mut().ok_or(SharedError::Closed)?;
         self.shared.unfinished.set(true);
         let result = bus.transaction(address, operations).await;
         // Not reached if the transfer is cut off.
         self.shared.unfinished.set(false);
+        // Whoever waits for the bus goes next, however soon this device wants
+        // it again.
+        drop(shared);
+        yield_now().await;
         result.map_err(SharedError::Bus)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_futures::block_on;
+    use embassy_futures::select::select3;
+    use embassy_time::Timer;
+
+    use super::*;
+
+    /// Opens I2C buses on which every transfer takes a while.
+    struct Slow;
+
+    struct NoSpi;
+
+    impl Spi for NoSpi {
+        fn select(&mut self, _: bool) {}
+        fn exchange(&mut self, _: u8) -> u8 {
+            0
+        }
+    }
+
+    impl ErrorType for Slow {
+        type Error = ErrorKind;
+    }
+
+    impl I2c for Slow {
+        async fn transaction(&mut self, _: u8, _: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
+            Timer::after_millis(1).await;
+            Ok(())
+        }
+    }
+
+    impl PointerPort for Slow {
+        type SpiDevice = NoSpi;
+        type I2c = Slow;
+        fn open_spi(&mut self, _: SpiPins, _: Mode) -> NoSpi {
+            unreachable!("only I2C is shared")
+        }
+        fn open_i2c(&mut self, _: Pin, _: Pin) -> Option<Slow> {
+            Some(Slow)
+        }
+    }
+
+    async fn keep_busy(mut bus: SharedI2c<'_, Slow>, turns: &Cell<u32>) {
+        loop {
+            bus.write(0x3C, &[0]).await.unwrap();
+            turns.set(turns.get() + 1);
+        }
+    }
+
+    /// A trackpad that is always behind and a display that sends a picture
+    /// used to keep the bus to themselves.
+    #[test]
+    fn two_busy_devices_on_a_bus_take_turns() {
+        let buses = Buses::new(Slow);
+        let (Ok(first), Ok(second)) = (buses.i2c(2, 3), buses.i2c(2, 3)) else { panic!("no bus") };
+        let turns = [Cell::new(0), Cell::new(0)];
+        block_on(select3(keep_busy(first, &turns[0]), keep_busy(second, &turns[1]), Timer::after_millis(50)));
+        let [first, second] = turns.map(|turns| turns.get());
+        assert!(first > 5 && first.abs_diff(second) <= 1, "{first} and {second} turns");
     }
 }
