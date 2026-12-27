@@ -19,6 +19,7 @@ mod lights;
 mod link;
 mod peer;
 mod pins;
+pub mod pointing;
 mod probe;
 mod scan;
 mod storage;
