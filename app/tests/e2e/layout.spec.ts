@@ -1,6 +1,6 @@
 // Arranging the picture of the keys: dragging, exact values, keys of two rectangles and keyboard-layout-editor.
 import { expect, test } from '@playwright/test'
-import { openDemo, runWizard, saved } from './helpers'
+import { openDemo, runWizard, saved, tap, typed } from './helpers'
 
 /** Forty keys as keyboard-layout-editor writes them, with an ISO Enter as the eleventh. */
 const WITH_ISO_ENTER = `["Q","W","E","R","T","Y","U","I","O","P",{x:0.25,w:1.25,h:2,w2:1.5,h2:1,x2:-0.25},"Enter"],
@@ -181,4 +181,23 @@ test('layout editor: a rectangle selects several keys to move and resize togethe
   const frame = (await canvas.boundingBox())!
   await page.mouse.click(frame.x + 6, frame.y + 6)
   await expect(canvas.locator('.key.selected')).toHaveCount(0)
+})
+
+test('layout editor: a key can be taken out of the picture and made do nothing', async ({ page }) => {
+  await openDemo(page, 'macropad')
+  await runWizard(page)
+  await tap(page, 0)
+  await expect(typed(page)).toHaveText('a')
+
+  await page.click('[data-test=edit-layout]')
+  await page.locator('[data-test=keymap-board] [data-pos="0"]').dispatchEvent('pointerdown')
+  await page.dispatchEvent('body', 'pointerup')
+  await expect(page.locator('[data-test=remove-key]')).toBeEnabled()
+  await page.click('[data-test=remove-key]')
+  await expect(page.locator('[data-test=keymap-board] .key')).toHaveCount(5)
+
+  // The position is still wired, but it has no action and is drawn nowhere.
+  await tap(page, 0)
+  await expect(typed(page)).toHaveText('a')
+  await saved(page)
 })

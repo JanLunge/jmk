@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { attempt, toast } from '../lib/app'
 import { bounds, gridLayout, hasKey, knobKey, NO_KEY, normalised, parseKle, SHAPES, tidySecond, UNIT } from '../lib/layout'
 import type { KeyGeometry, KeyRect } from '../lib/protocol'
-import { knobPositions, knobSpot, setLayout, type Session } from '../lib/session'
+import { knobPositions, knobSpot, removeKeys, setLayout, type Session } from '../lib/session'
 import { fitKeyboard } from '../lib/suggest'
 import BottomSheet from './BottomSheet.vue'
 
@@ -97,6 +97,14 @@ function placeKnob(pos: number) {
   draft.value[pos] = knobSpot(draft.value)
   selection.value = [pos]
   commit()
+}
+
+/** Take the selected keys out of the picture and give them no action. */
+async function removeSelected() {
+  const positions = picked.value.filter((pos) => !isKnob(pos))
+  if (!positions.length) return
+  await attempt(() => removeKeys(props.session, positions))
+  selection.value = []
 }
 
 // --- Dragging ----------------------------------------------------------------
@@ -443,6 +451,9 @@ defineExpose({
             Put {{ knobs.length > 1 ? `knob ${knobs.indexOf(pos) + 1}` : 'the knob' }} in the picture
           </button>
           <button class="btn small" data-test="mirror" @click="mirror">Mirror {{ chosen.length ? 'selection' : 'everything' }}</button>
+          <button class="btn small danger" data-test="remove-key" :disabled="!picked.length || picked.some(isKnob)" @click="removeSelected">
+            Remove {{ picked.length === 1 ? 'this key' : 'these keys' }}
+          </button>
           <button class="btn small" data-test="reset-grid" @click="resetGrid">Reset to a plain grid</button>
         </section>
 
