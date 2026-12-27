@@ -16,6 +16,15 @@
 //! all of it is set up again from the new list. The same happens when a
 //! driver finds its bus stuck: opening a bus again is what frees it.
 
+pub mod cirque;
+pub mod iqs5xx;
+pub mod pmw33xx;
+
+use cirque::{
+    Cirque,
+    OnI2c,
+    OnSpi,
+};
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_futures::select::{
     select,
@@ -27,6 +36,7 @@ use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
 use heapless::Vec;
+use iqs5xx::Iqs5xx;
 use jmk_device::tap::TapConfig;
 use jmk_proto::{
     Bus,
@@ -37,19 +47,9 @@ use jmk_proto::{
     SpiPins,
     MAX_POINTERS,
 };
+use pmw33xx::Pmw33xx;
 
-use crate::cirque::{
-    self,
-    Cirque,
-    OnI2c,
-    OnSpi,
-};
 use crate::display::Oled;
-use crate::iqs5xx::Iqs5xx;
-use crate::pmw33xx::{
-    self,
-    Pmw33xx,
-};
 use crate::spi::{
     Mode,
     Spi,

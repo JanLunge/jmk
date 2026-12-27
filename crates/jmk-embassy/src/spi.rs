@@ -3,7 +3,7 @@
 //! reach fixed pins, and the sensors need few bytes a millisecond.
 //!
 //! The port supplies the pins as [`Pins`], and [`BitBang`] clocks the bytes
-//! in the device's [`Mode`]. Chip drivers ([`crate::pmw33xx`]) only talk to
+//! in the device's [`Mode`]. Chip drivers ([`crate::pointers::pmw33xx`]) only talk to
 //! an [`Spi`], so a port could hand them an SPI block instead where the pins
 //! reach one.
 
