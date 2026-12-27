@@ -212,15 +212,19 @@ impl<B: I2c> Oled<B> {
         let mut brightness: Option<u8> = None;
         let mut frame = Frame::new();
         let mut set_up = Instant::now();
+        // One that restarted between its setup and being switched on says that
+        // it is on, but shows nothing. So the first time it is not asked.
+        let mut refreshed = false;
         loop {
             let screen = channel.screen.get();
             if lit && set_up.elapsed() >= REFRESH {
                 // One that is on is left alone: some blink when they are set up.
-                if !is_on(bus, address).await {
+                if !refreshed || !is_on(bus, address).await {
                     // Everything but turning it off first, so that nothing flickers.
                     send_commands(bus, address, &setup[1..]).await?;
                     (shown, brightness, lit) = (None, None, false);
                 }
+                refreshed = true;
                 set_up = Instant::now();
             }
             draw(&self.config.borrow(), &screen, &channel.picture.borrow(), &mut frame);
@@ -389,14 +393,15 @@ mod tests {
         let setups = || sent.borrow().iter().filter(|bytes| bytes.contains(&0xD5)).count();
         block_on(select(display.run(&channel), async {
             channel.set_screen(Screen { on: true, ..Screen::DARK });
-            Timer::after(POWER_UP + REFRESH * 3).await;
-            assert_eq!(setups(), 1);
+            Timer::after(POWER_UP + REFRESH * 4).await;
+            // At the start, and once more to be sure.
+            assert_eq!(setups(), 2);
 
             // It restarted, and so it is off.
             status.set(Some(0x68));
             Timer::after(REFRESH * 2).await;
             let after_restart = setups();
-            assert!(after_restart > 1);
+            assert!(after_restart > 2);
 
             // One that cannot be read may be off.
             status.set(None);
