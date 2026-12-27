@@ -1,6 +1,6 @@
 //! The four pins of an SPI device (a trackball's sensor), on whichever pins
 //! the configuration names. [`jmk_embassy::spi::BitBang`] clocks the bytes
-//! on them; the chip drivers are shared too (see [`jmk_embassy::pmw33xx`]).
+//! on them; the chip drivers are shared too (see [`jmk_embassy::pointers::pmw33xx`]).
 
 use embassy_rp::gpio::{
     AnyPin,
