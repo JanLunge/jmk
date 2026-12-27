@@ -191,7 +191,9 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 }
                 Ok(Response::Ok)
             }
-            Request::FindSensors => self.find_sensors(),
+            // The answer takes a while, so `jmk_embassy::run` and `serve` start a
+            // search instead. It only gets here in the simulator, which has no I2C.
+            Request::FindSensors => Err(Error::Unsupported),
             Request::HoldLow(Some(pin)) => self.hold_low(pin, out),
             // `jmk_embassy::run` answers this itself, from its log. It only gets here
             // without one: in the simulator, or passed on over the split cable.

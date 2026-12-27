@@ -58,10 +58,22 @@ const AZOTEQ_PAUSE_US: u16 = 3_000;
 /// finding it means that the device missed a question.
 const CLOCK_TRIES: usize = 5;
 
-/// The devices that answer on the `free` pins (one bit per pin), with data
-/// on one of `sda` and the clock on one of `scl`. Leaves every free pin let
-/// go, without a pull.
-pub(crate) fn find(pins: &mut impl Pins, free: u64, (sda, scl): (u64, u64)) -> Vec<FoundSensor, MAX_FOUND_SENSORS> {
+/// The address that a search asks at this place, or `None` after the last.
+pub(crate) fn address(place: usize) -> Option<u8> {
+    ADDRESSES.into_iter().flatten().nth(place)
+}
+
+/// Add the attachments at `address` on the `free` pins (one bit per pin) to
+/// `found`, with data on one of `sda` and the clock on one of `scl`. Leaves
+/// every free pin let go, without a pull, so between two addresses the pins
+/// can be put to use.
+pub(crate) fn find_at(
+    address: u8,
+    pins: &mut impl Pins,
+    free: u64,
+    (sda, scl): (u64, u64),
+    found: &mut Vec<FoundSensor, MAX_FOUND_SENSORS>,
+) {
     for pin in each(free) {
         pins.input(pin, Pull::Up);
     }
@@ -70,31 +82,26 @@ pub(crate) fn find(pins: &mut impl Pins, free: u64, (sda, scl): (u64, u64)) -> V
     // that is not an I2C device at rest: no bus.
     let idle = each(free).filter(|pin| pins.read(*pin)).fold(0, |idle, pin| idle | 1 << pin);
     let mut bus = Buses { pins: &mut *pins, sda: idle & sda, scl: idle & scl & !sda };
-    let mut found = Vec::new();
-    'addresses: for address in ADDRESSES.into_iter().flatten() {
-        let mut responses = bus.ask(address, bus.sda, bus.scl);
-        if address == AZOTEQ {
-            for _ in 1..AZOTEQ_TRIES {
-                if responses != 0 {
-                    break;
-                }
-                bus.pins.wait_us(AZOTEQ_PAUSE_US);
-                responses = bus.ask(address, bus.sda, bus.scl);
+    let mut responses = bus.ask(address, bus.sda, bus.scl);
+    if address == AZOTEQ {
+        for _ in 1..AZOTEQ_TRIES {
+            if responses != 0 {
+                break;
             }
+            bus.pins.wait_us(AZOTEQ_PAUSE_US);
+            responses = bus.ask(address, bus.sda, bus.scl);
         }
-        for data_pin in each(responses) {
-            // Stops at the first try that finds it.
-            let clock_pin = (0..CLOCK_TRIES).find_map(|_| bus.clock_of(address, data_pin));
-            let Some(clock_pin) = clock_pin else { continue };
-            if found.push(FoundSensor { address, sda: data_pin, scl: clock_pin }).is_err() {
-                break 'addresses;
-            }
-        }
+    }
+    for data_pin in each(responses) {
+        // Stops at the first try that finds it.
+        let clock_pin = (0..CLOCK_TRIES).find_map(|_| bus.clock_of(address, data_pin));
+        let Some(clock_pin) = clock_pin else { continue };
+        // Those past the most that a response holds are left out.
+        let _ = found.push(FoundSensor { address, sda: data_pin, scl: clock_pin });
     }
     for pin in each(free) {
         pins.input(pin, Pull::None);
     }
-    found
 }
 
 /// The pins whose bits are set in `mask`, lowest first.
@@ -106,7 +113,7 @@ fn each(mask: u64) -> impl Iterator<Item = Pin> {
 struct Stuck(u64);
 
 /// Groups of data and clock pins driven together. Pins that get stuck are
-/// dropped from `sda` and `scl` for the rest of the search.
+/// dropped from `sda` and `scl` until the next address.
 struct Buses<'a, P: Pins> {
     pins: &'a mut P,
     sda: u64,
@@ -428,6 +435,15 @@ mod tests {
             self.line(pin)
         }
         fn settle(&mut self) {}
+    }
+
+    /// Ask every address, as a search does one after the other.
+    fn find(pins: &mut impl Pins, free: u64, rule: (u64, u64)) -> Vec<FoundSensor, MAX_FOUND_SENSORS> {
+        let mut found = Vec::new();
+        for address in (0..).map_while(address) {
+            find_at(address, pins, free, rule, &mut found);
+        }
+        found
     }
 
     fn found(address: u8, sda: Pin, scl: Pin) -> FoundSensor {

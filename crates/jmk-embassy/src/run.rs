@@ -12,6 +12,7 @@ use embassy_time::{
     Timer,
 };
 use embedded_storage::nor_flash::NorFlash;
+use heapless::Vec;
 use jmk_core::{
     Millis,
     Output,
@@ -31,6 +32,7 @@ use jmk_proto::{
     DeviceMessage,
     Error,
     Event,
+    FoundSensor,
     Request,
     Response,
     MAX_POINTERS,
@@ -39,6 +41,7 @@ use jmk_proto::{
 use crate::attachment_manager::Channels;
 use crate::queue::ConfigQueues;
 use crate::wiring::{
+    ConfiguredOnI2c,
     Parts,
     Pointers,
     Wiring,
@@ -108,6 +111,8 @@ pub async fn run<P: Pins, F: NorFlash>(
     let mut battery = device.power().battery;
     // The number of the next log message to send, while someone listens.
     let mut log_from: Option<u32> = None;
+    // A search has yet to answer the last request.
+    let mut usb_waits = false;
     let (major, minor, patch) = jmk_proto::FIRMWARE_VERSION;
     log::info!("firmware {major}.{minor}.{patch} started, protocol {}", jmk_proto::PROTOCOL_VERSION);
     loop {
@@ -118,7 +123,14 @@ pub async fn run<P: Pins, F: NorFlash>(
         // A waiting request goes first: with a slow scan (sensor keys that
         // need long to settle) the ticker is always ready, and the
         // configurator would never get an answer.
-        let next = select(config.from_host.receive(), ticker.next()).await;
+        let next = if usb_waits {
+            // Replies carry no number: the configurator takes the next one for
+            // the answer, so other requests wait until the search is done.
+            ticker.next().await;
+            Either::Second(())
+        } else {
+            select(config.from_host.receive(), ticker.next()).await
+        };
         // Before the next request: it may wire one of them to a key, or
         // search them for a trackpad.
         if wiring.take_pins_freed() {
@@ -131,8 +143,15 @@ pub async fn run<P: Pins, F: NorFlash>(
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
                 read_channels(device, channels, now.as_millis());
+                if let Some(found) = wiring.take_found_on_buses() {
+                    device.add_found_on_buses(found);
+                }
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
                 update_display(device, channels);
+                if let Some(answer) = device.take_search_answer() {
+                    usb_waits = false;
+                    send(&DeviceMessage::Response(answer));
+                }
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
                         reboot(bootloader);
@@ -168,6 +187,13 @@ pub async fn run<P: Pins, F: NorFlash>(
                         log_from = on.then_some(0);
                         Response::Ok
                     }
+                    Ok(Request::FindSensors) => match device.search_for_usb() {
+                        Ok(()) => {
+                            usb_waits = true;
+                            continue;
+                        }
+                        Err(error) => Response::Error(error),
+                    },
                     Ok(request) => device.handle(request, &mut out),
                     Err(_) => Response::Error(Error::Malformed),
                 };
@@ -201,8 +227,13 @@ pub async fn run<P: Pins, F: NorFlash>(
             device.claim_pins();
         }
         let current = parts(device);
-        if running != current {
+        let parts_changed = running != current;
+        if parts_changed {
             wiring.set_parts(current.clone());
+        }
+        // New parts end a search on the buses, so it starts over.
+        if device.take_search_started() || parts_changed && device.searching() {
+            wiring.search_buses(configured_on_i2c(device));
         }
         running = current;
         if let Some(bootloader) = device.take_reboot() {
@@ -210,6 +241,22 @@ pub async fn run<P: Pins, F: NorFlash>(
             reboot_at = Some((Instant::now() + Duration::from_millis(100), bootloader));
         }
     }
+}
+
+/// The configured pointers and display that are on I2C.
+fn configured_on_i2c<P: Pins, F: NorFlash>(device: &Device<'_, P, F>) -> ConfiguredOnI2c {
+    let mut configured = Vec::new();
+    for pointer in device.pointers() {
+        if let (Some((sda, scl)), Some(address)) = (pointer.wiring.i2c(), pointer.wiring.address()) {
+            let _ = configured.push(FoundSensor { address, sda, scl });
+        }
+    }
+    if let Some(display) = device.display() {
+        if let Some((sda, scl)) = display.i2c() {
+            let _ = configured.push(FoundSensor { address: display.address, sda, scl });
+        }
+    }
+    configured
 }
 
 /// Hand the device what its pointing devices saw since the last time.
@@ -245,7 +292,8 @@ mod tests {
     use core::future::Future;
 
     use embassy_futures::block_on;
-    use embassy_futures::select::select3;
+    use embassy_futures::join::join;
+    use embassy_futures::select::select4;
     use embedded_hal_async::i2c::{
         ErrorKind,
         ErrorType as I2cErrorType,
@@ -268,13 +316,16 @@ mod tests {
         Bus,
         Chip as PointerChip,
         DisplayConfig,
+        HardwareConfig,
         I2cPins,
+        LinkConfig,
         Mcu,
         Pin,
         Pointer,
         PointerSetting,
         PointerWiring,
         SpiPins,
+        SplitConfig,
     };
 
     use super::*;
@@ -283,6 +334,7 @@ mod tests {
         AttachmentManager,
     };
     use crate::buses::Buses;
+    use crate::link::Queues;
     use crate::pointers::PointerPort;
     use crate::spi::{
         Mode,
@@ -307,11 +359,26 @@ mod tests {
         /// How often an I2C bus was opened: once each time a trackpad alone
         /// on it starts.
         buses_opened: Cell<usize>,
+        /// The address at which a display answers on every bus.
+        display: Cell<Option<u8>>,
+        /// How long an I2C bus takes to notice that nothing answers.
+        no_answer: Cell<Duration>,
+        /// How often the address of a Cirque trackpad was asked. No test has one.
+        cirque_asked: Cell<usize>,
+        /// How often the main loop went round.
+        passes: Cell<usize>,
     }
 
     impl ChipPins {
         fn new() -> Self {
-            Self { connected: RefCell::new([Connected::ToKeys; PINS]), buses_opened: Cell::new(0) }
+            Self {
+                connected: RefCell::new([Connected::ToKeys; PINS]),
+                buses_opened: Cell::new(0),
+                display: Cell::new(None),
+                no_answer: Cell::new(Duration::from_ticks(0)),
+                cirque_asked: Cell::new(0),
+                passes: Cell::new(0),
+            }
         }
 
         fn connect(&self, pins: I2cPins, to: Connected) {
@@ -343,6 +410,12 @@ mod tests {
             }
         }
         fn settle(&mut self) {}
+        fn i2c_pins(&self) -> Option<(u64, u64)> {
+            Some((0b0101_0101, 0b1010_1010))
+        }
+        fn supports_link(&self, _: &LinkConfig) -> bool {
+            true
+        }
     }
 
     impl<'a> PointerPort for &'a ChipPins {
@@ -359,7 +432,7 @@ mod tests {
         }
     }
 
-    /// An I2C bus on which nothing answers. It has its pins until it is dropped.
+    /// An I2C bus on which nothing but the display answers. It has its pins until it is dropped.
     struct EmptyBus<'a> {
         chip: &'a ChipPins,
         pins: I2cPins,
@@ -376,8 +449,20 @@ mod tests {
     }
 
     impl I2c for EmptyBus<'_> {
-        async fn transaction(&mut self, _: u8, _: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
-            Err(ErrorKind::Other)
+        async fn transaction(&mut self, address: u8, operations: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
+            if Some(address) == PointerChip::Cirque.address() {
+                self.chip.cirque_asked.set(self.chip.cirque_asked.get() + 1);
+            }
+            if self.chip.display.get() != Some(address) {
+                Timer::after(self.chip.no_answer.get()).await;
+                return Err(ErrorKind::Other);
+            }
+            for operation in operations {
+                if let Operation::Read(bytes) = operation {
+                    bytes.fill(0x68);
+                }
+            }
+            Ok(())
         }
     }
 
@@ -390,7 +475,8 @@ mod tests {
         }
     }
 
-    /// Flash that has nothing saved and is not written to.
+    /// Flash that has nothing saved and forgets what is written to it. Two
+    /// halves save which keymap they agreed on.
     struct EmptyFlash;
 
     impl FlashErrorType for EmptyFlash {
@@ -412,10 +498,10 @@ mod tests {
         const WRITE_SIZE: usize = 4;
         const ERASE_SIZE: usize = 4096;
         fn erase(&mut self, _: u32, _: u32) -> Result<(), NorFlashErrorKind> {
-            unreachable!("no test saves")
+            Ok(())
         }
         fn write(&mut self, _: u32, _: &[u8]) -> Result<(), NorFlashErrorKind> {
-            unreachable!("no test saves")
+            Ok(())
         }
     }
 
@@ -425,45 +511,100 @@ mod tests {
         fn keyboard(&mut self, _: &KeyboardReport) {}
     }
 
-    /// Run the main loop next to the drivers of the attachments, as a
-    /// port does, until `test` is done.
-    fn run_with(chip: &ChipPins, config: &ConfigQueues, test: impl Future<Output = ()>) {
+    /// Run the main loop next to the drivers of the attachments, as a port does.
+    async fn keyboard(chip: &ChipPins, config: &ConfigQueues, link: impl Link, uid: [u8; 8]) {
         let storage = Storage::new(EmptyFlash, 0, Box::leak(Box::new([0; 16 * 1024])));
-        let board = Board { mcu: Mcu::Simulated, firmware: (0, 0, 0), uid: [0; 8] };
+        let board = Board { mcu: Mcu::Simulated, firmware: (0, 0, 0), uid };
         let mut settings = Box::new(Config::new());
         let mut device = Device::new(board, chip, storage, &mut settings);
         let wiring = Wiring::new();
         let around = Chip {
-            feed_watchdog: || {},
+            feed_watchdog: || chip.passes.set(chip.passes.get() + 1),
             host: || HostState::Away,
             reboot: |_| unreachable!("no test restarts the chip"),
             sleep: None,
         };
         let buses = Buses::new(chip);
         let attachment_manager = AttachmentManager::new(&buses);
-        block_on(select3(
-            run(&mut device, NoComputer, (), config, &wiring, &attachment_manager, around),
+        select(
+            run(&mut device, NoComputer, link, config, &wiring, &attachment_manager, around),
             attachment_manager::run(&wiring, &attachment_manager),
-            test,
-        ));
+        )
+        .await;
+    }
+
+    /// Run a keyboard until `test` is done.
+    fn run_with(chip: &ChipPins, config: &ConfigQueues, test: impl Future<Output = ()>) {
+        block_on(select(keyboard(chip, config, (), [0; 8]), test));
+    }
+
+    /// Carry what one half sends to the other.
+    async fn cable(from: &Queues, to: &Queues) {
+        let mut buf = [0; 64];
+        loop {
+            let len = from.outgoing(&mut buf).await;
+            to.deliver(&buf[..len]);
+        }
+    }
+
+    async fn send_request(config: &ConfigQueues, request: &Request) {
+        // A frame takes at least this long over USB.
+        Timer::after_millis(1).await;
+        let mut frames = std::vec::Vec::new();
+        frame::encode(request, |frame| frames.push(*frame)).unwrap();
+        for frame in frames {
+            config.from_usb(frame).await;
+        }
+    }
+
+    async fn next_message(config: &ConfigQueues) -> DeviceMessage {
+        let mut assembler = Assembler::new();
+        loop {
+            if let Some(Ok(message)) = assembler.push(&config.next_for_usb().await) {
+                return message;
+            }
+        }
+    }
+
+    async fn next_response(config: &ConfigQueues) -> Response {
+        loop {
+            if let DeviceMessage::Response(response) = next_message(config).await {
+                return response;
+            }
+        }
     }
 
     /// Send a request as the app does, and wait for the answer.
     async fn ask(config: &ConfigQueues, request: Request) -> Response {
-        // A frame takes at least this long over USB.
-        Timer::after_millis(1).await;
-        let mut frames = Vec::new();
-        frame::encode(&request, |frame| frames.push(*frame)).unwrap();
-        for frame in frames {
-            config.from_usb(frame).await;
-        }
-        let mut assembler = Assembler::new();
+        send_request(config, &request).await;
+        next_response(config).await
+    }
+
+    /// Pass a request on to the other half as the app does, and wait for the
+    /// answer.
+    async fn ask_other_half(config: &ConfigQueues, request: Request) -> Response {
+        let mut buf = [0; jmk_proto::MAX_PEER_MESSAGE];
+        let bytes = postcard::to_slice(&request, &mut buf).unwrap().iter().copied().collect();
+        assert_eq!(ask(config, Request::Peer(bytes)).await, Response::Ok);
         loop {
-            let frame = config.next_for_usb().await;
-            if let Some(Ok(DeviceMessage::Response(response))) = assembler.push(&frame) {
-                return response;
+            if let DeviceMessage::Event(Event::Peer(bytes)) = next_message(config).await {
+                if let Ok(DeviceMessage::Response(response)) = postcard::from_bytes(&bytes) {
+                    return response;
+                }
             }
         }
+    }
+
+    /// Add a trackpad, on whose bus a display answers.
+    async fn add_trackpad_beside_a_display(chip: &ChipPins, config: &ConfigQueues) {
+        chip.display.set(Some(0x3C));
+        let trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, Bus::I2c(I2cPins { sda: 2, scl: 3 })));
+        assert_eq!(ask(config, Request::SetPointers([trackpad].into_iter().collect())).await, Response::Ok);
+        ask(config, Request::GetPointers).await;
+    }
+
+    fn the_display() -> Response {
+        Response::Sensors([FoundSensor { address: 0x3C, sda: 2, scl: 3 }].into_iter().collect())
     }
 
     #[test]
@@ -482,6 +623,120 @@ mod tests {
             assert_eq!(ask(&config, Request::SetPointers([].into_iter().collect())).await, Response::Ok);
             ask(&config, Request::GetPointers).await;
             assert_eq!(chip.of(pins), [Connected::ToKeys; 2]);
+        });
+    }
+
+    #[test]
+    fn a_display_on_the_bus_of_a_trackpad_is_found() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            add_trackpad_beside_a_display(&chip, &config).await;
+            assert_eq!(ask(&config, Request::FindSensors).await, the_display());
+
+            assert_eq!(ask(&config, Request::SetDisplay(Some(DisplayConfig::new(2, 3)))).await, Response::Ok);
+            assert_eq!(ask(&config, Request::FindSensors).await, Response::Sensors(Vec::new()));
+        });
+        // The trackpad kept its bus, and the display shares it.
+        assert_eq!(chip.buses_opened.get(), 1);
+    }
+
+    #[test]
+    fn the_keyboard_keeps_running_during_a_search() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            add_trackpad_beside_a_display(&chip, &config).await;
+            chip.no_answer.set(Duration::from_millis(20));
+            let before = chip.passes.get();
+            assert_eq!(ask(&config, Request::FindSensors).await, the_display());
+            let passes = chip.passes.get() - before;
+            assert!(passes > 50, "{passes} passes");
+        });
+    }
+
+    #[test]
+    fn a_request_during_a_search_is_answered_after_it() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            add_trackpad_beside_a_display(&chip, &config).await;
+            send_request(&config, &Request::FindSensors).await;
+            send_request(&config, &Request::GetDisplay).await;
+            assert_eq!(next_response(&config).await, the_display());
+            assert!(matches!(next_response(&config).await, Response::Display(_)));
+        });
+    }
+
+    #[test]
+    fn a_search_on_a_bus_that_never_answers_ends() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            add_trackpad_beside_a_display(&chip, &config).await;
+            chip.no_answer.set(Duration::from_secs(60));
+            let asked = Instant::now();
+            assert!(matches!(ask(&config, Request::FindSensors).await, Response::Sensors(_)));
+            assert!(asked.elapsed() < Duration::from_millis(1400), "took {} ms", asked.elapsed().as_millis());
+        });
+    }
+
+    /// Run two halves on a cable until `test` is done. The right one has a
+    /// trackpad, on whose bus a display answers.
+    fn run_halves(left: (&ChipPins, &ConfigQueues), right: (&ChipPins, &ConfigQueues), test: impl Future<Output = ()>) {
+        let (left_cable, right_cable) = (Queues::new(), Queues::new());
+        let split = SplitConfig::Half { link: LinkConfig::Uart { tx: 0, rx: 1 }, offset: 0 };
+        let half = Request::SetHardware(HardwareConfig { split, ..HardwareConfig::default() });
+        let connect_then_test = async {
+            assert_eq!(ask(left.1, half.clone()).await, Response::Ok);
+            assert_eq!(ask(right.1, half).await, Response::Ok);
+            add_trackpad_beside_a_display(right.0, right.1).await;
+            Timer::after_millis(600).await;
+            test.await;
+        };
+        block_on(select4(
+            keyboard(left.0, left.1, &left_cable, [1; 8]),
+            keyboard(right.0, right.1, &right_cable, [2; 8]),
+            select(cable(&left_cable, &right_cable), cable(&right_cable, &left_cable)),
+            connect_then_test,
+        ));
+    }
+
+    #[test]
+    fn the_other_half_searches_over_the_cable() {
+        let (left, right) = (ChipPins::new(), ChipPins::new());
+        let (left_app, right_app) = (ConfigQueues::new(), ConfigQueues::new());
+        run_halves((&left, &left_app), (&right, &right_app), async {
+            // Long enough for the left half to ask again meanwhile.
+            right.no_answer.set(Duration::from_millis(20));
+            right.cirque_asked.set(0);
+            assert_eq!(ask_other_half(&left_app, Request::FindSensors).await, the_display());
+            // It is asked five times before it counts as not there.
+            assert_eq!(right.cirque_asked.get(), 5, "one search answers the request however often it comes");
+
+            // The next request is answered as usual.
+            assert!(matches!(ask_other_half(&left_app, Request::GetDisplay).await, Response::Display(_)));
+        });
+    }
+
+    #[test]
+    fn a_trackpad_removed_during_a_search_lets_go_of_its_pins() {
+        let (left, right) = (ChipPins::new(), ChipPins::new());
+        let (left_app, right_app) = (ConfigQueues::new(), ConfigQueues::new());
+        run_halves((&left, &left_app), (&right, &right_app), async {
+            right.no_answer.set(Duration::from_millis(50));
+            right.cirque_asked.set(0);
+            let search = ask_other_half(&left_app, Request::FindSensors);
+            let remove = async {
+                while right.cirque_asked.get() == 0 {
+                    Timer::after_millis(1).await;
+                }
+                assert_eq!(ask(&right_app, Request::SetPointers(Vec::new())).await, Response::Ok);
+                ask(&right_app, Request::GetPointers).await;
+                assert_eq!(right.of(I2cPins { sda: 2, scl: 3 }), [Connected::ToKeys; 2]);
+            };
+            let (answer, ()) = join(search, remove).await;
+            assert_eq!(answer, Response::Sensors(Vec::new()));
         });
     }
 
