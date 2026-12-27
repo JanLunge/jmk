@@ -10,6 +10,8 @@
 // runs on a keyboard has no unwrap or expect; tests may.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod attachment;
+pub mod buses;
 pub mod display;
 pub mod link;
 pub mod logger;
