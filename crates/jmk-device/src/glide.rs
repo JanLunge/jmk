@@ -34,6 +34,8 @@ const UNIT: i64 = 65536;
 const FULL_FRICTION: i64 = 3200;
 /// The speed at which a glide may stop unnoticed: a tenth of a count per step.
 pub const SLOWEST: u16 = 26;
+/// The longest a glide takes for a notch of a wheel that takes whole ones.
+const NOTCH_MS: Millis = 100;
 
 /// How a glide behaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +188,13 @@ impl Glide {
         glide.y -= moved.1 * UNIT;
         (moved.0 as i32, moved.1 as i32)
     }
+}
+
+/// The slowest a glide may turn a wheel that takes whole notches, one per
+/// `counts` of movement: slower, its last notches would come as single jumps.
+/// In 1/256 counts per step, as [`Glide::step`] takes it.
+pub(crate) fn slowest_in_notches(counts: u8) -> u16 {
+    (counts.max(1) as Millis * 256 * STEP_MS / NOTCH_MS) as u16
 }
 
 /// The speed of the movement in the last [`WINDOW_MS`] before `now`, per

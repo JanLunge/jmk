@@ -1,6 +1,6 @@
 //! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules), in
 //! absolute mode. The chip reports where the finger is and how firmly it
-//! touches, and when it lifts, which goes into this module's [`GestureChannel`];
+//! touches, and when it lifts, which goes into its [`GestureChannel`];
 //! [`jmk_device::gesture`] turns it into pointing and clicks. The chip sees
 //! one finger only, so it never scrolls or taps with two. Knowing when a
 //! finger lifts is what inertia needs; relative mode, where the chip taps by
@@ -28,12 +28,10 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
+use jmk_device::channels::GestureChannel;
 use jmk_device::gesture::Fingers;
 
-use crate::pointers::{
-    BusStuck,
-    GestureChannel,
-};
+use crate::pointers::BusStuck;
 use crate::spi::{
     Mode,
     Spi,

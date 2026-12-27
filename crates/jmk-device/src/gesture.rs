@@ -8,11 +8,19 @@
 //! counts as a tap is the same for any number of fingers ([`TapConfig`]),
 //! counted from when the first lands to when the last lifts.
 //!
-//! Like [`crate::glide`], it knows nothing of chips: [`crate::pointing`] says
-//! what fingers a driver saw ([`Fingers`]) and gets back the movement.
+//! After a flick the movement glides on ([`crate::glide`]).
+//!
+//! Like [`crate::glide`], it knows nothing of chips: it is told what fingers
+//! a driver saw ([`Fingers`]) and gives back the movement and the buttons.
 
 use jmk_core::Millis;
+use jmk_proto::Pointer;
 
+use crate::glide::{
+    self,
+    Glide,
+    GlideConfig,
+};
 use crate::tap::{
     Tap,
     TapConfig,
@@ -108,9 +116,20 @@ struct Several {
 /// before the touch it last saw counts as gone.
 pub const UNCLEAR_MS: Millis = 100;
 
+/// What a finger on the trackpad did up to the step before.
+#[derive(Clone, Copy, Default)]
+struct Finger {
+    /// It was on the attachment.
+    down: bool,
+    /// A button was held while it was: it dragged (tap, then touch and move),
+    /// so its lift does not glide on after the button let go.
+    dragged: bool,
+    /// The last movement scrolled by itself (two fingers), so its glide does.
+    scrolls: bool,
+}
+
 /// The gestures of one trackpad. One whose chip sees a single finger only
 /// never says [`Fingers::Several`].
-#[derive(Default)]
 pub struct Gestures {
     config: TapConfig,
     tap: Tap,
@@ -120,16 +139,127 @@ pub struct Gestures {
     steering: bool,
     /// Since when the chip says only what cannot be.
     unclear_since: Option<Millis>,
+    /// Movement of the fingers since the last step.
+    motion: Movement,
+    finger: Finger,
+    glide_config: GlideConfig,
+    glide: Glide,
+    /// As in the settings of the pointer.
+    scroll_counts: u8,
+    /// Whether one finger scrolled at the last step.
+    scrolled: bool,
+}
+
+impl Default for Gestures {
+    fn default() -> Self {
+        Self::new(TapConfig::DEFAULT, GlideConfig::DEFAULT)
+    }
 }
 
 impl Gestures {
-    pub fn new(config: TapConfig) -> Self {
-        Self { config, tap: Tap::new(config), ..Self::default() }
+    pub fn new(config: TapConfig, glide: GlideConfig) -> Self {
+        Self {
+            config,
+            tap: Tap::new(config),
+            since: None,
+            several: None,
+            steering: false,
+            unclear_since: None,
+            motion: Movement::default(),
+            finger: Finger::default(),
+            glide_config: glide,
+            glide: Glide::new(glide),
+            scroll_counts: 1,
+            scrolled: false,
+        }
     }
 
-    /// The fingers on the pad now, at every report of the chip. Returns the
-    /// movement to pass on.
-    pub fn update(&mut self, fingers: Fingers, now: Millis) -> Movement {
+    /// Take on the settings of `pointer`. New ones for taps or the glide
+    /// start afresh.
+    pub fn configure(&mut self, pointer: &Pointer) {
+        let (tap, glide) = (TapConfig::of(pointer), GlideConfig::of(pointer));
+        if (tap, glide) != (self.config, self.glide_config) {
+            *self = Self::new(tap, glide);
+        }
+        self.scroll_counts = pointer.scroll_counts;
+    }
+
+    /// Start afresh with the same settings: nothing glides on or stays held.
+    pub fn reset(&mut self) {
+        *self = Self { scroll_counts: self.scroll_counts, ..Self::new(self.config, self.glide_config) };
+    }
+
+    /// The fingers on the pad now, at every report of the chip. The next
+    /// [`step`](Self::step) returns what they moved.
+    pub fn add_fingers(&mut self, fingers: Fingers, now: Millis) {
+        let movement = self.update(fingers, now);
+        self.motion.add(movement);
+        // Fingers that may still tap or scroll say so before they move.
+        if (!self.motion.is_none() || self.motion.scroll) && self.finger.scrolls != self.motion.scroll {
+            self.finger.scrolls = self.motion.scroll;
+            self.glide.forget();
+        }
+    }
+
+    /// Call every millisecond. Returns what the fingers moved since the last
+    /// call, or how far the movement glides on after they lifted.
+    ///
+    /// `scrolls` says whether one finger scrolls now, and `smooth` whether
+    /// scrolling is not bound to whole notches.
+    pub fn step(&mut self, scrolls: bool, smooth: bool, now: Millis) -> Movement {
+        // A glide does not change between pointing and scrolling: it stops.
+        if scrolls != self.scrolled {
+            self.scrolled = scrolls;
+            self.glide.touched();
+        }
+        // A pointer that scrolls glides as scrolling. Two fingers always
+        // scroll.
+        let scrolls = scrolls || self.finger.scrolls;
+        let slowest = if scrolls && !smooth { glide::slowest_in_notches(self.scroll_counts) } else { glide::SLOWEST };
+        let motion = core::mem::take(&mut self.motion);
+        let (glide_x, glide_y) = self.glide_on((motion.x, motion.y), slowest, now);
+        Movement {
+            x: motion.x.saturating_add(glide_x),
+            y: motion.y.saturating_add(glide_y),
+            scroll: self.finger.scrolls,
+        }
+    }
+
+    /// Tell the glide what the finger did since the last step, and return the
+    /// glide's movement, if any.
+    fn glide_on(&mut self, moved: (i32, i32), slowest: u16, now: Millis) -> (i32, i32) {
+        let touching = self.is_steering();
+        let buttons = self.buttons(now);
+        let (finger, glide) = (&mut self.finger, &mut self.glide);
+        if touching || finger.down {
+            // A lift is seen after the movement of the same step.
+            if moved != (0, 0) {
+                glide.moved(moved.0, moved.1, now);
+            } else if touching {
+                glide.touched();
+            }
+        }
+        if touching && buttons != 0 {
+            finger.dragged = true;
+        }
+        if finger.down && !touching {
+            if finger.dragged {
+                glide.touched();
+            } else {
+                glide.lifted(now);
+            }
+            finger.dragged = false;
+        }
+        finger.down = touching;
+        if touching {
+            (0, 0)
+        } else {
+            glide.step(slowest, now)
+        }
+    }
+
+    /// What the fingers mean. Returns the movement to pass on.
+    fn update(&mut self, fingers: Fingers, now: Millis) -> Movement {
         if fingers == Fingers::Unclear {
             self.unclear(now);
             return Movement::default();
@@ -226,7 +356,10 @@ impl Gestures {
     fn unclear(&mut self, now: Millis) {
         let since = *self.unclear_since.get_or_insert(now);
         if now - since >= UNCLEAR_MS {
-            *self = Self { unclear_since: Some(since), ..Self::new(self.config) };
+            self.tap = Tap::new(self.config);
+            self.since = None;
+            self.several = None;
+            self.steering = false;
         }
     }
 
@@ -245,6 +378,14 @@ impl Gestures {
 
 #[cfg(test)]
 mod tests {
+    use jmk_proto::{
+        Bus,
+        Chip,
+        I2cPins,
+        PointerSetting,
+        PointerWiring,
+    };
+
     use super::*;
     use crate::tap::CLICK_MS;
 
@@ -256,11 +397,11 @@ mod tests {
 
     /// Gestures that take nothing for a tap, so movement comes at once.
     fn no_taps() -> Gestures {
-        Gestures::new(TapConfig { tap_ms: 0, ..TapConfig::DEFAULT })
+        Gestures::new(TapConfig { tap_ms: 0, ..TapConfig::DEFAULT }, GlideConfig::DEFAULT)
     }
 
     fn gestures() -> Gestures {
-        Gestures::new(TapConfig::DEFAULT)
+        Gestures::new(TapConfig::DEFAULT, GlideConfig::DEFAULT)
     }
 
     /// The chip's list of places, from the first.
@@ -558,5 +699,85 @@ mod tests {
         assert_eq!(sum, Movement { x: 4, y: 6, scroll: false });
         sum.add(scrolled(0, 7));
         assert_eq!(sum, scrolled(0, 7));
+    }
+
+    fn pad() -> Pointer {
+        let pins = I2cPins { sda: 2, scl: 3 };
+        Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(pins)))
+    }
+
+    /// Gestures of `pointer` that glide, and when they started to.
+    fn flicked(pointer: &Pointer, scrolls: bool) -> (Gestures, Millis) {
+        let mut gestures = Gestures::default();
+        gestures.configure(pointer);
+        for now in [1000, 1010, 1020, 1030, 1040] {
+            gestures.add_fingers(Fingers::One { x: 20, y: 0 }, now);
+            gestures.step(scrolls, true, now);
+        }
+        gestures.add_fingers(Fingers::Lifted, 1041);
+        gestures.step(scrolls, true, 1041);
+        (gestures, 1041)
+    }
+
+    fn glides(gestures: &mut Gestures, scrolls: bool, from: Millis) -> bool {
+        (from + 1..from + 50).fold(false, |moved, now| moved | !gestures.step(scrolls, true, now).is_none())
+    }
+
+    #[test]
+    fn a_finger_waits_until_it_is_no_tap() {
+        let mut gestures = gestures();
+        let mut moved = |x, now| {
+            gestures.add_fingers(Fingers::One { x, y: 0 }, now);
+            gestures.step(false, true, now).x
+        };
+        assert_eq!(moved(0, 10), 0);
+        assert_eq!(moved(8, 20), 0);
+        // Too far for a tap: what was held back comes with it.
+        assert_eq!(moved(8, 30), 16);
+    }
+
+    #[test]
+    fn a_finger_that_lands_and_lifts_between_two_steps_still_taps() {
+        let mut gestures = gestures();
+        gestures.add_fingers(ONE, 5);
+        gestures.add_fingers(Fingers::Lifted, 5);
+        gestures.step(false, true, 5);
+        assert!(clicks(&mut gestures, 5));
+    }
+
+    #[test]
+    fn only_changed_tap_or_glide_settings_stop_a_glide() {
+        let same = pad();
+        let inverted = Pointer { invert_x: true, ..pad() };
+        let mut friction = pad();
+        friction.settings.push(PointerSetting::GlideFriction(50)).unwrap();
+        let mut tap = pad();
+        tap.settings.push(PointerSetting::TapMs(150)).unwrap();
+        for (settings, goes_on) in [(same, true), (inverted, true), (friction, false), (tap, false)] {
+            let (mut gestures, lifted) = flicked(&pad(), false);
+            gestures.configure(&settings);
+            assert_eq!(glides(&mut gestures, false, lifted), goes_on, "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn a_glide_stops_when_pointing_changes_to_scrolling_or_back() {
+        for (before, after) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (mut gestures, lifted) = flicked(&pad(), before);
+            assert_eq!(glides(&mut gestures, after, lifted), before == after, "{before} to {after}");
+        }
+    }
+
+    #[test]
+    fn a_reset_lets_go_and_stops_the_glide_but_keeps_the_settings() {
+        let mut pointer = pad();
+        pointer.settings.push(PointerSetting::TapMs(0)).unwrap();
+        let (mut gestures, lifted) = flicked(&pointer, false);
+        gestures.reset();
+        assert!(!glides(&mut gestures, false, lifted));
+        // Taps are still off.
+        gestures.add_fingers(ONE, 2000);
+        gestures.add_fingers(Fingers::Lifted, 2050);
+        assert!(!clicks(&mut gestures, 2050));
     }
 }

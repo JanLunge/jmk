@@ -2,7 +2,7 @@
 //! TPS43), on I2C. The chip reports how far the finger moved since its last
 //! cycle, how many fingers touch and where they are;
 //! [`jmk_device::gesture`] turns that into pointing, scrolling and clicks for
-//! this module's [`GestureChannel`]. The chip's own gestures are off.
+//! its [`GestureChannel`]. The chip's own gestures are off.
 //!
 //! The chip talks only in a window that opens once a cycle (every 10 ms
 //! here) and closes with a write to [`END_COMMS`]. Its RDY pin shows the
@@ -27,16 +27,14 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
+use jmk_device::channels::GestureChannel;
 use jmk_device::gesture::{
     Fingers,
     Places,
     MOST_FINGERS,
 };
 
-use crate::pointers::{
-    BusStuck,
-    GestureChannel,
-};
+use crate::pointers::BusStuck;
 
 /// The chip's 7-bit address on I2C.
 const ADDRESS: u8 = 0x74;
@@ -386,14 +384,28 @@ mod tests {
         ErrorType,
         Operation,
     };
+    use jmk_device::channels::MovementChannel;
     use jmk_proto::{
+        Bus,
+        Chip,
+        I2cPins,
         Pin,
+        Pointer,
+        PointerSetting,
+        PointerWiring,
         SpiPins,
     };
 
     use super::*;
+    use crate::attachment::{
+        Attachment,
+        Created,
+    };
     use crate::buses::Buses;
-    use crate::pointers::PointerPort;
+    use crate::pointers::{
+        PointerAttachment,
+        PointerPort,
+    };
     use crate::spi::{
         Mode,
         Spi,
@@ -459,6 +471,32 @@ mod tests {
         }));
         let (none, one) = (Fingers::Lifted, Fingers::One { x: 0, y: 0 });
         assert_eq!([(); 4].map(|()| channel.next()), [Some(none), Some(one), Some(none), None]);
+    }
+
+    #[test]
+    fn a_tap_on_the_chip_arrives_as_a_click_without_the_main_loop() {
+        let count = Cell::new(0);
+        let buses = Buses::new(Tps65(&count));
+        let mut pointer = Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(I2cPins { sda: 2, scl: 3 })));
+        // The click follows at once, and not after the usual wait for a drag.
+        pointer.settings.push(PointerSetting::TapDragMs(0)).unwrap();
+        let Created::Device(trackpad) = PointerAttachment::create(&pointer, &buses) else { panic!("not created") };
+        let channel = MovementChannel::default();
+        trackpad.configure(&pointer, &channel);
+        block_on(select(trackpad.run(&channel), async {
+            while !channel.found() {
+                Timer::after_millis(1).await;
+            }
+            count.set(1);
+            Timer::after_millis(30).await;
+            count.set(0);
+            let click = async {
+                while channel.buttons() != 0b001 {
+                    Timer::after_millis(1).await;
+                }
+            };
+            assert!(with_timeout(Duration::from_millis(500), click).await.is_ok());
+        }));
     }
 
     #[test]
