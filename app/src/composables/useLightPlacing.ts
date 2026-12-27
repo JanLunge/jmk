@@ -24,7 +24,7 @@ export function useLightPlacing(options: {
    * holds a keyboard up for a second or more, too long to type through them.
    */
   const draft = ref<Led[]>()
-  const lighting = computed(() => (draft.value ? { ...session().lighting, leds: draft.value } : session().lighting))
+  const lighting = computed(() => (draft.value ? { ...session().settings.lighting, leds: draft.value } : session().settings.lighting))
   const change = (patch: Partial<LightingConfig>) => {
     const next = { ...lighting.value, ...patch }
     draft.value = undefined
@@ -63,7 +63,7 @@ export function useLightPlacing(options: {
   async function placeAt(pos: number) {
     const index = finding.value
     if (index === undefined) return
-    const leds = placedAt(session().layout, lighting.value.leds, index, pos, asUnderglow.value)
+    const leds = placedAt(session().settings.layout, lighting.value.leds, index, pos, asUnderglow.value)
     // Move on before talking to the keyboard, so a quick second click places the next light.
     finding.value = !single.value && index + 1 < leds.length ? index + 1 : undefined
     if (finding.value === undefined && !single.value) toast('All lights placed')
@@ -90,7 +90,7 @@ export function useLightPlacing(options: {
    * light that was there takes its old place; anywhere else it is underglow.
    */
   function moveLight(index: number, to: { pos?: number; x: number; y: number }) {
-    const leds = movedLight(session().layout, lighting.value.leds, index, to)
+    const leds = movedLight(session().settings.layout, lighting.value.leds, index, to)
     if (!leds) return
     if (finding.value !== undefined) find(undefined)
     return change({ leds })

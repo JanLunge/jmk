@@ -133,7 +133,7 @@ export function createWizard(props: { session: Session }) {
    * the user picks one, every usable pin is looked at.
    */
   const openEnded = info.mcu === 'Nrf52840'
-  const boardId = ref(resumed?.boardId || props.session.meta.controller || (shapes.length > 1 || openEnded ? AUTO : boards.value[0].id))
+  const boardId = ref(resumed?.boardId || props.session.settings.meta.controller || (shapes.length > 1 || openEnded ? AUTO : boards.value[0].id))
   const usedPins = computed(() =>
     [...mine.setups.values()].flatMap((setup) => [
       ...setup.collector.keys.flatMap((key) => (key.kind === 'link' ? [key.driven, key.sensed] : [key.pin])),
@@ -153,7 +153,7 @@ export function createWizard(props: { session: Session }) {
       : wirablePins(boardOf(session), session.info.usable_pins)
   const board = computed(() => boardOf(props.session))
   const boardName = computed(() => (boardId.value === AUTO && !settledShape.value ? `${chipLabel(info.mcu)} controller` : board.value.name))
-  const reserved = reactive(new Set<Pin>(props.session.hardware.reserved_pins))
+  const reserved = reactive(new Set<Pin>(props.session.settings.hardware.reserved_pins))
 
   watch(
     [step, boardId],
@@ -166,15 +166,15 @@ export function createWizard(props: { session: Session }) {
 
   // --- One piece or two halves ---------------------------------------------------
   const serial = (s: Session) => s.info.uid.slice(-2).map((byte) => byte.toString(16).padStart(2, '0')).join('')
-  const nameOf = (s: Session) => s.meta.name || s.demo?.label || `${s.transport.label} …${serial(s)}`
+  const nameOf = (s: Session) => s.settings.meta.name || s.demo?.label || `${s.transport.label} …${serial(s)}`
   const isUsb = props.session.transport.kind === 'usb'
   const canSplit = (s: Session) => s.info.protocol >= SPLIT_PROTOCOL
   /** The app carries newer firmware than this board runs, and can install it here. */
   const stale = (s: Session) => !canSplit(s) || updateDue(s)
   /** The cable pins known for a half: just found, or set up before. */
-  const cableOf = (s: Session) => s.cable ?? linkPins(s.hardware)
+  const cableOf = (s: Session) => s.cable ?? linkPins(s.settings.hardware)
   /** A half that is to talk to the other one by Bluetooth: just chosen, or set up before. */
-  const radioOf = (s: Session) => s.radio ?? radioLink(s.hardware)
+  const radioOf = (s: Session) => s.radio ?? radioLink(s.settings.hardware)
   /** How a half reaches the other one is known. */
   const joined = (s: Session) => !!cableOf(s) || !!radioOf(s)
   /** A board that is new or in its setup: looking for a cable on it interrupts nothing. */
@@ -217,7 +217,7 @@ export function createWizard(props: { session: Session }) {
   const isSplit = computed(() => halves.value.length === 2)
   /** A half of a split keyboard whose other half is not plugged into the computer. */
   const lonelyHalf = computed(
-    () => !isSplit.value && !alone.value && (intended.value || props.session.hardware.split !== 'None') && cable.state !== 'searching',
+    () => !isSplit.value && !alone.value && (intended.value || props.session.settings.hardware.split !== 'None') && cable.state !== 'searching',
   )
 
   function adopt(half: Session) {
@@ -239,7 +239,7 @@ export function createWizard(props: { session: Session }) {
   /** Pins of a half that a cable wire could be on. */
   function cablePins(session: Session): Pin[] {
     const taken = new Set<Pin>(reserved)
-    if (session.lighting.pin !== null) taken.add(session.lighting.pin)
+    if (session.settings.lighting.pin !== null) taken.add(session.settings.lighting.pin)
     return reachable(session).filter((pin) => !taken.has(pin))
   }
 
@@ -392,14 +392,14 @@ export function createWizard(props: { session: Session }) {
     cable.problem = ''
     alone.value = false
     const pair = [props.session, candidate]
-    const before = pair.map((half) => half.hardware)
+    const before = pair.map((half) => half.settings.hardware)
     for (const half of pair) heard[half.id] = false
     const wasProbing = probing
     await stopProbing()
     let joinedNow = false
     try {
       for (const [index, half] of pair.entries()) {
-        await setHardware(half, { ...half.hardware, split: { Half: { link: { Ble: { main: index === 0 } }, offset: 0 } } })
+        await setHardware(half, { ...half.settings.hardware, split: { Half: { link: { Ble: { main: index === 0 } }, offset: 0 } } })
       }
       const started = Date.now()
       while (Date.now() - started < RADIO_WAIT_MS && !pair.some((half) => half.closed)) {
@@ -651,7 +651,7 @@ export function createWizard(props: { session: Session }) {
   const candidatesOf = (half: Session) => {
     const link = isSplit.value ? cableOf(half) : undefined
     // The light chain's pin is driven by the firmware and never part of the key wiring.
-    return reachable(half).filter((pin) => !reserved.has(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.lighting.pin)
+    return reachable(half).filter((pin) => !reserved.has(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.settings.lighting.pin)
   }
 
   /**
@@ -990,7 +990,7 @@ export function createWizard(props: { session: Session }) {
       const link = cableOf(half)
       const radio = radioOf(half)
       // How this board's sensors are driven stays as it was set.
-      const { settle_us = 0, drive_idle_high = false } = half.hardware.scan ?? {}
+      const { settle_us = 0, drive_idle_high = false } = half.settings.hardware.scan ?? {}
       const { inverted } = result.wiring
       const hardware: HardwareConfig = {
         matrix: result.wiring.matrix,
@@ -1008,7 +1008,7 @@ export function createWizard(props: { session: Session }) {
               ? { Half: { link: linkFor(link), offset } }
               : 'None',
       }
-      hardware.reserved_pins = reserveBoardPins(hardware.reserved_pins, boardOf(half), pinsInUse({ ...half, hardware }))
+      hardware.reserved_pins = reserveBoardPins(hardware.reserved_pins, boardOf(half), pinsInUse({ settings: { ...half.settings, hardware } }))
       const plan = { half, hardware, positions: result.wiring.positions, offset }
       offset += localPositions(hardware)
       return plan
@@ -1299,20 +1299,20 @@ export function createWizard(props: { session: Session }) {
         // With the keys' pins known, the search keeps off them.
         trackpads += (await addFoundTrackpads(half)) ?? 0
         await half.client.setActions(0, 0, actions)
-        half.layers[0].splice(0, actions.length, ...actions)
+        half.settings.layers[0].splice(0, actions.length, ...actions)
         // A suggestion fills the layers above the first too, as far as the keyboard has them.
         const wanted = Math.min(draft.suggested?.layers.length ?? 0, half.info.max_layers)
-        if (wanted > half.layers.length) await setLayerCount(half, wanted)
+        if (wanted > half.settings.layers.length) await setLayerCount(half, wanted)
         for (const [layer, filled] of (draft.suggested?.layers ?? []).entries()) {
-          if (layer === 0 || layer >= half.layers.length) continue
+          if (layer === 0 || layer >= half.settings.layers.length) continue
           await half.client.setActions(layer, 0, filled)
-          half.layers[layer].splice(0, filled.length, ...filled)
+          half.settings.layers[layer].splice(0, filled.length, ...filled)
         }
         // Kept on the keyboard, so another arrangement can be put on the same keys later.
         // The keyboard remembers the three letter rows; a number row is only filled in.
         const placed = draft.suggested?.letterRows ?? letterRows.value.slice(0, 3)
         if (canKeepLetterRows(half)) await half.client.setLetterRows(placed)
-        half.letterRows = placed
+        half.settings.letterRows = placed
         await setMeta(half, { name: name.value.trim().slice(0, LIMITS.nameLength), controller: board.value.id })
         // Which keyboard of the catalogue this is, where the suggestion was taken: later screens offer what belongs to it.
         setModel(half, step.value === 'suggest' || celebrating.value ? pickedCard.value?.keyboard?.id : undefined)
@@ -1336,7 +1336,7 @@ export function createWizard(props: { session: Session }) {
   }
 
   // --- Finish ------------------------------------------------------------------
-  const name = ref(props.session.meta.name || (props.session.demo && !props.session.demo.link ? props.session.demo.label : ''))
+  const name = ref(props.session.settings.meta.name || (props.session.demo && !props.session.demo.link ? props.session.demo.label : ''))
   async function finish() {
     const all = [...ordered.value]
     const done = await attempt(async () => {

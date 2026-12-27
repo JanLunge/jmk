@@ -25,7 +25,7 @@ const tab = ref<Tab>('keymap')
 const partner = computed(() => partnerOf(props.session))
 const saving = ref(false)
 
-const keyCount = computed(() => props.session.layout.filter(hasKey).length - knobPositions(props.session).filter((pos) => hasKey(props.session.layout[pos])).length)
+const keyCount = computed(() => props.session.settings.layout.filter(hasKey).length - knobPositions(props.session).filter((pos) => hasKey(props.session.settings.layout[pos])).length)
 
 const isHalf = computed(() => role(props.session) !== 'single')
 const other = computed(() => (sideOf(props.session) === 'left' ? 'right' : 'left'))
@@ -157,20 +157,20 @@ function onShortcut(event: KeyboardEvent) {
 // What is being typed is kept apart from the keyboard's name: the header
 // redraws whenever the keyboard reports something, which must not wipe a
 // name half typed.
-const nameDraft = ref(props.session.meta.name)
+const nameDraft = ref(props.session.settings.meta.name)
 const naming = ref(false)
 watch(
-  () => props.session.meta.name,
+  () => props.session.settings.meta.name,
   (name) => !naming.value && (nameDraft.value = name),
 )
 async function rename() {
   naming.value = false
   const name = nameDraft.value.trim().slice(0, LIMITS.nameLength)
   nameDraft.value = name
-  if (name === props.session.meta.name) return
+  if (name === props.session.settings.meta.name) return
   // The name belongs to the whole keyboard.
   for (const half of [props.session, partner.value]) {
-    if (half && !half.closed) await attempt(() => setMeta(half, { ...half.meta, name }))
+    if (half && !half.closed) await attempt(() => setMeta(half, { ...half.settings.meta, name }))
   }
 }
 
@@ -234,7 +234,7 @@ async function checkBattery() {
 }
 // A changed way of measuring shows within a second, not at the next round.
 watch(
-  () => JSON.stringify(props.session.power),
+  () => JSON.stringify(props.session.settings.power),
   () => setTimeout(checkBattery, 1000),
 )
 const percent = (level: BatteryLevel) => `${level.percent}%${level.usb_power ? '⚡︎' : ''}`
@@ -276,7 +276,7 @@ async function keep(which: 'this' | 'other') {
 }
 
 /** How the half without a connection of its own to the computer is reached. */
-const across = (side: string) => (radioLink(props.session.hardware) ? `wireless, by Bluetooth to the ${side === 'left' ? 'right' : 'left'} half` : 'through the cable')
+const across = (side: string) => (radioLink(props.session.settings.hardware) ? `wireless, by Bluetooth to the ${side === 'left' ? 'right' : 'left'} half` : 'through the cable')
 /** How a half that is open in the app reaches the computer: by itself, or through the other half. */
 const plugged = (half: Session) => (half.transport.kind === 'cable' ? across(sideOf(half)) : half.transport.kind === 'bluetooth' ? 'on Bluetooth' : 'on USB')
 /** One line on how the two halves are joined and which of them types. */
@@ -313,7 +313,7 @@ const facts = computed(() => {
   return [
     ['Left half', describe('left')],
     ['Right half', describe('right')],
-    [radioLink(props.session.hardware) ? 'Bluetooth' : 'Cable', split.connected ? 'connected' : 'not connected'],
+    [radioLink(props.session.settings.hardware) ? 'Bluetooth' : 'Cable', split.connected ? 'connected' : 'not connected'],
     ...(props.session.batteries
       ? [
           [`${mine[0].toUpperCase()}${mine.slice(1)} battery`, describeBattery(props.session.batteries.this)],
@@ -327,15 +327,15 @@ const facts = computed(() => {
 })
 
 // --- A conflict, shown as the two keymaps side by side ---------------------------
-const legendOf = (half: Session) => (pos: number) => (half.layers[0]?.[pos] ? legend(half.layers[0][pos], half.tapDances) : undefined)
+const legendOf = (half: Session) => (pos: number) => (half.settings.layers[0]?.[pos] ? legend(half.settings.layers[0][pos], half.settings.tapDances) : undefined)
 /** Positions whose key differs between the halves on any layer. */
 const differing = computed(() => {
   const theirs = partner.value
   if (!conflict.value || !theirs || theirs.closed) return []
-  const count = Math.max(props.session.layout.length, theirs.layout.length)
-  const layers = Math.max(props.session.layers.length, theirs.layers.length)
+  const count = Math.max(props.session.settings.layout.length, theirs.settings.layout.length)
+  const layers = Math.max(props.session.settings.layers.length, theirs.settings.layers.length)
   return [...Array(count).keys()].filter((pos) =>
-    [...Array(layers).keys()].some((layer) => JSON.stringify(props.session.layers[layer]?.[pos]) !== JSON.stringify(theirs.layers[layer]?.[pos])),
+    [...Array(layers).keys()].some((layer) => JSON.stringify(props.session.settings.layers[layer]?.[pos]) !== JSON.stringify(theirs.settings.layers[layer]?.[pos])),
   )
 })
 const sides = computed(() => [
@@ -385,7 +385,7 @@ onBeforeUnmount(() => {
     <header class="bar row">
       <input
         class="name"
-        :class="{ empty: !session.meta.name }"
+        :class="{ empty: !session.settings.meta.name }"
         v-model="nameDraft"
         placeholder="Name your keyboard"
         :maxlength="LIMITS.nameLength"
@@ -451,7 +451,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="row sides">
           <div v-for="side in sides" :key="side.which" class="col side">
-            <KeyboardView v-if="side.half && partnerOpen" :layout="side.half.layout" :legend="legendOf(side.half)" :selected="differing" :max-unit="26" />
+            <KeyboardView v-if="side.half && partnerOpen" :layout="side.half.settings.layout" :legend="legendOf(side.half)" :selected="differing" :max-unit="26" />
             <div class="row">
               <span class="muted small">{{ side.name }} half · revision {{ side.revision }}</span>
               <button class="btn small" :class="{ primary: side.which === 'this' }" :disabled="busy" :data-test="'keep-' + side.which" @click="keep(side.which)">

@@ -111,14 +111,14 @@ describe('a key that was missed during setup', () => {
     transport.setKey(2, false)
     await during(session.client.stopProbe())
 
-    const plan = planAddedKey(session.hardware, key)
+    const plan = planAddedKey(session.settings.hardware, key)
     if (!plan.ok) throw new Error(plan.problem)
     expect(plan.rewired).toBe(true)
     expect(await during(addKey(session, plan))).toBe(2)
-    expect(session.hardware.matrix).toEqual({ Matrix: { rows: [16, 17], cols: [18, 19, 20], diodes: 'Col2Row' } })
+    expect(session.settings.hardware.matrix).toEqual({ Matrix: { rows: [16, 17], cols: [18, 19, 20], diodes: 'Col2Row' } })
     // The second row moved from positions 2, 3 to 3, 4 and kept its letters.
-    expect(session.layers[0].slice(0, 5)).toEqual([starterAction(0), starterAction(1), 'Transparent', starterAction(2), starterAction(3)])
-    expect(session.layout.filter((k) => k.w > 0).length).toBe(5)
+    expect(session.settings.layers[0].slice(0, 5)).toEqual([starterAction(0), starterAction(1), 'Transparent', starterAction(2), starterAction(3)])
+    expect(session.settings.layout.filter((k) => k.w > 0).length).toBe(5)
 
     const tapKey = (index: number) => {
       transport.setKey(index, true)
@@ -133,7 +133,7 @@ describe('a key that was missed during setup', () => {
     expect(keys(typed).filter((k) => k.length)).toEqual([[0x06], [0x08]])
 
     // The same key again is recognised as present.
-    const again = planAddedKey(session.hardware, key)
+    const again = planAddedKey(session.settings.hardware, key)
     expect(again.ok && !again.rewired && again.pos === 2).toBe(true)
   })
 })
@@ -223,7 +223,7 @@ describe('the cable between two halves', () => {
 
     // The halves type again afterwards.
     await during(setHardware(left, { matrix: { Direct: { pins: [20], active_high: false } }, reserved_pins: [], debounce_ms: 5, encoders: [], split: 'None' }))
-    expect(left.hardware.matrix).not.toBe('None')
+    expect(left.settings.hardware.matrix).not.toBe('None')
 
     // A straight cable to other pins: the directions are assigned to fit the chip.
     const straight = await halves([[12, 13], [13, 12]])
@@ -414,22 +414,22 @@ describe('lights', () => {
     await during(setLayout(session, starterLayout(hardware)))
     // The knob has a place in the picture, at the first of its two positions.
     expect(knobPositions(session)).toEqual([4])
-    expect(session.layout[4].w).toBeGreaterThan(0)
-    expect(session.layout[5].w).toBe(0)
+    expect(session.settings.layout[4].w).toBeGreaterThan(0)
+    expect(session.settings.layout[5].w).toBe(0)
 
     const red = { effect: 'Solid' as const, hue: 0, sat: 255, val: 255, speed: 0 }
-    const leds = ring(session.layout, 3)
-    leds[0] = { key: 1, ...placeAtKey(session.layout, 1) }
+    const leds = ring(session.settings.layout, 3)
+    leds[0] = { key: 1, ...placeAtKey(session.settings.layout, 1) }
     await during(setLighting(session, { pin: 16, order: 'Grb', limit: 255, leds, keys: red, underglow: { ...red, effect: 'Off' } }))
     await during(save(session))
     expect(needsRestart(session)).toBe(false)
-    expect(session.lighting.leds[0].key).toBe(1)
+    expect(session.settings.lighting.leds[0].key).toBe(1)
     advanceVirtualTime(40)
     // As sent down the chain: green first.
     expect(session.lights).toEqual([[0, 255, 0], [0, 0, 0], [0, 0, 0]])
 
     // A pin in use for keys is refused.
-    await expect(during(session.client.setLighting({ ...session.lighting, pin: 3 }))).rejects.toThrow('used twice')
+    await expect(during(session.client.setLighting({ ...session.settings.lighting, pin: 3 }))).rejects.toThrow('used twice')
 
     // Layer 3 is on while layers 1 and 2 are; the keyboard reports it as active.
     await during(setLayerCount(session, 4))
@@ -483,7 +483,7 @@ describe('virtual split keyboard', () => {
     const link = { Uart: { tx: 0, rx: 1 } }
     await during(setHardware(left, { ...base, split: { Half: { link, offset: 0 } } }))
     await during(setHardware(right, { ...base, split: { Half: { link, offset: 20 } } }))
-    const half = starterLayout(left.hardware)
+    const half = starterLayout(left.settings.hardware)
     await during(setLayout(left, [...half, ...half]))
     await during(setAction(left, 0, 0, starterAction(0)))
     await during(setAction(left, 0, 20, starterAction(1)))
@@ -496,8 +496,8 @@ describe('virtual split keyboard', () => {
 
     // The second half is given what the first holds.
     expect(await during(alignHalves(left, right))).toBe(true)
-    expect(right.layout).toHaveLength(40)
-    expect(right.layers[0][20]).toEqual(starterAction(1))
+    expect(right.settings.layout).toHaveLength(40)
+    expect(right.settings.layers[0][20]).toEqual(starterAction(1))
     advanceVirtualTime(1200)
     expect((await during(left.client.splitStatus())).sync).toBe('Same')
     expect(await during(alignHalves(left, right))).toBe(false)
@@ -540,7 +540,7 @@ describe('virtual split keyboard', () => {
 
     // So does what the lights show; the chain stays each half's own.
     const glow = { effect: 'Solid' as const, hue: 40, sat: 255, val: 200, speed: 0 }
-    await during(setLighting(left, { ...left.lighting, underglow: glow }))
+    await during(setLighting(left, { ...left.settings.lighting, underglow: glow }))
     await during(save(left))
     advanceVirtualTime(2000)
     expect((await during(right.client.lighting())).underglow).toEqual(glow)
@@ -552,7 +552,7 @@ describe('virtual split keyboard', () => {
     await during(setAction(right, 0, 3, starterAction(9)))
     await during(save(right))
     expect(await during(reconcile(left, right))).toBe(left)
-    expect(left.layers[0][3]).toEqual(starterAction(9))
+    expect(left.settings.layers[0][3]).toEqual(starterAction(9))
     expect(await during(reconcile(left, right))).toBeUndefined()
 
     // Both changed while apart: that is the user's call.
@@ -622,7 +622,7 @@ describe('the Svalboard keyboard file', () => {
     expect(far.closed).toBe(false)
     expect(far.id).toBe(rightId)
     expect(far.info.uid).toEqual(right.info.uid)
-    expect(far.hardware.split).toEqual(right.hardware.split)
+    expect(far.settings.hardware.split).toEqual(right.settings.hardware.split)
     expect(partnerOf(left)).toBe(far)
     // Its keys show, as it watches them for the app over the cable.
     transports[1].setKey(0 * 6 + 3, true)
@@ -630,17 +630,17 @@ describe('the Svalboard keyboard file', () => {
     expect([...far.pressed]).toEqual([30 + 3])
     transports[1].setKey(0 * 6 + 3, false)
     // Its setup changes and is saved over the cable.
-    const scan = { ...far.hardware.scan!, settle_us: 120 }
-    await during(setHardware(far, { ...far.hardware, scan }))
+    const scan = { ...far.settings.hardware.scan!, settle_us: 120 }
+    await during(setHardware(far, { ...far.settings.hardware, scan }))
     // So do its lights: the chain's pin and how many there are.
-    const taken = new Set((JSON.stringify(far.hardware).match(/\d+/g) ?? []).map(Number))
+    const taken = new Set((JSON.stringify(far.settings.hardware).match(/\d+/g) ?? []).map(Number))
     const pin = [...Array(30).keys()].find((each) => !taken.has(each))!
-    await during(setLighting(far, { ...far.lighting, pin, leds: ring(far.layout, 3) }))
+    await during(setLighting(far, { ...far.settings.lighting, pin, leds: ring(far.settings.layout, 3) }))
     await during(save(far))
     transports[1].setUsb(true)
     const again = await during(openSession(transports[1].again()))
-    expect(again.hardware.scan?.settle_us).toBe(120)
-    expect([again.lighting.pin, again.lighting.leds.length]).toEqual([pin, 3])
+    expect(again.settings.hardware.scan?.settle_us).toBe(120)
+    expect([again.settings.lighting.pin, again.settings.lighting.leds.length]).toEqual([pin, 3])
   })
 })
 

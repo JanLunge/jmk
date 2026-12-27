@@ -30,24 +30,24 @@ describe('changing the controller board', () => {
   it("lets go of the old board's own pins and protects the new one's", async () => {
     const session = await macropad()
     await during(setController(session, 'promicro-rp2040'))
-    expect(session.meta.controller).toBe('promicro-rp2040')
-    expect(session.hardware.reserved_pins).toContain(17) // its LED
+    expect(session.settings.meta.controller).toBe('promicro-rp2040')
+    expect(session.settings.hardware.reserved_pins).toContain(17) // its LED
 
     // On the long board GP17 is a pad like any other; GP29 reads the supply.
     await during(setController(session, 'pico'))
-    expect(session.hardware.reserved_pins).not.toContain(17)
-    expect(sorted(session.hardware.reserved_pins)).toEqual([23, 24, 25, 29])
+    expect(session.settings.hardware.reserved_pins).not.toContain(17)
+    expect(sorted(session.settings.hardware.reserved_pins)).toEqual([23, 24, 25, 29])
 
     // The tiny board has only its LED (GP16); GP29 is a pad on it.
     await during(setController(session, 'rp2040-zero'))
-    expect(session.hardware.reserved_pins).toEqual([16])
+    expect(session.settings.hardware.reserved_pins).toEqual([16])
   })
 
   it('keeps pins the user protected', async () => {
     const session = await macropad()
     await during(setController(session, 'pico'))
-    session.hardware.reserved_pins.push(8)
+    session.settings.hardware.reserved_pins.push(8)
     await during(setController(session, 'generic'))
-    expect(session.hardware.reserved_pins).toEqual([8])
+    expect(session.settings.hardware.reserved_pins).toEqual([8])
   })
 })

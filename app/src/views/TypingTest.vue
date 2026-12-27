@@ -175,7 +175,7 @@ const pinned = ref<number>()
 /** Drawn for a keyboard that is not open here. */
 const plain = props.session ? undefined : anyKeyboard(/Mac/i.test(navigator.platform))
 const following = computed(() => pinned.value === undefined && !!props.session?.layerAware)
-const layer = computed(() => (props.session ? Math.min(pinned.value ?? topLayer(props.session) ?? 0, props.session.layers.length - 1) : 0))
+const layer = computed(() => (props.session ? Math.min(pinned.value ?? topLayer(props.session) ?? 0, props.session.settings.layers.length - 1) : 0))
 const layerActive = (index: number) => !!props.session?.layerAware && (props.session.activeLayers & (1 << index)) !== 0
 const legendAt = (pos: number) => (props.session ? layerLegend(props.session, layer.value, pos) : plain!.legend(pos))
 const tintAt = (pos: number) => {
@@ -342,7 +342,7 @@ const hint = computed(() => {
           <span class="live-dot" /> Follow the keyboard
         </button>
         <button
-          v-for="(_, index) in session?.layers ?? []"
+          v-for="(_, index) in session?.settings.layers ?? []"
           :key="index"
           class="layer"
           :class="{ on: layer === index, pinned: pinned === index, live: index > 0 && layerActive(index) }"
@@ -364,7 +364,7 @@ const hint = computed(() => {
         </label>
       </div>
       <div class="board">
-        <KeyboardView :layout="session?.layout ?? plain!.layout" :legend="legendAt" :tint="tintAt" :pressed="held.here" :pressed-elsewhere="held.elsewhere" :selected="marked" :knobs="session ? knobPositions(session) : []" :max-unit="58" data-test="test-board" />
+        <KeyboardView :layout="session?.settings.layout ?? plain!.layout" :legend="legendAt" :tint="tintAt" :pressed="held.here" :pressed-elsewhere="held.elsewhere" :selected="marked" :knobs="session ? knobPositions(session) : []" :max-unit="58" data-test="test-board" />
       </div>
       <!-- The room for this is always kept: a line that comes and goes would make the keyboard jump. -->
       <p class="hint muted small" data-test="test-hint-text">{{ hint }}</p>

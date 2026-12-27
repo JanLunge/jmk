@@ -19,12 +19,12 @@ export function useIndicators(options: {
 }) {
   const { session, lighting, picking } = options
 
-  const indicators = computed(() => session().indicators)
+  const indicators = computed(() => session().settings.indicators)
   const indicate = (patch: Partial<Indicators>) => attempt(() => setIndicators(session(), { ...indicators.value, ...patch }))
 
   /** A key's label on the first layer, to name the light under it. */
   function keyName(pos: number): string | undefined {
-    const action = session().layers[0]?.[pos]
+    const action = session().settings.layers[0]?.[pos]
     if (action === undefined) return undefined
     const shown = legend(action)
     return shown.kind === 'empty' ? undefined : (shown.word ?? shown.main)
@@ -46,7 +46,7 @@ export function useIndicators(options: {
 
   /** Firmware with a brightness per indicator and the top layer's colour. */
   const levels = computed(() => session().info.protocol >= INDICATOR_LEVELS_PROTOCOL)
-  const STATES = computed(() => indicatorStates(levels.value, session().layers.length, hasRadio(session()) && session().info.protocol >= RADIO_LIGHTS_PROTOCOL))
+  const STATES = computed(() => indicatorStates(levels.value, session().settings.layers.length, hasRadio(session()) && session().info.protocol >= RADIO_LIGHTS_PROTOCOL))
 
   const groups = computed<LightGroup[]>(() => groupsOf(indicators.value.list))
   const setGroups = (to: LightGroup[]) => indicate({ list: listOf(to) })
@@ -59,7 +59,7 @@ export function useIndicators(options: {
     setGroups(
       lightAdded(
         groups.value,
-        firstLight(session().layers[0] ?? [], lighting.value.leds, indicators.value.pin !== null),
+        firstLight(session().settings.layers[0] ?? [], lighting.value.leds, indicators.value.pin !== null),
         indicatorLights.value.map((light) => light.led),
       ),
     )
@@ -76,7 +76,7 @@ export function useIndicators(options: {
     return changeGroup(index, () => undefined)
   }
   /** The colours of the layers above the base, for a light that shows them. */
-  const layerSwatch = computed(() => swatchOf(session().layers.slice(1).map((_, index) => layerColor(session(), index + 1) ?? '#888')))
+  const layerSwatch = computed(() => swatchOf(session().settings.layers.slice(1).map((_, index) => layerColor(session(), index + 1) ?? '#888')))
 
   return { indicators, indicate, indicatorLights, pickAt, levels, STATES, groups, full, setLight, addLight, addRule, setRule, moveRule, removeRule, removeLight, layerSwatch }
 }

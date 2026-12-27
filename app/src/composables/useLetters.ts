@@ -14,8 +14,8 @@ export function useLetters(options: { session: () => Session; layer: Ref<number>
   const letterRowsDraft = ref<number[][]>([[], [], []])
   const alphasDraft = ref(ALPHAS[0].id)
   function openLetters() {
-    letterRowsDraft.value = [0, 1, 2].map((row) => [...(session().letterRows[row] ?? [])])
-    alphasDraft.value = guessAlphas(session().layers[layer.value], letterRowsDraft.value).id
+    letterRowsDraft.value = [0, 1, 2].map((row) => [...(session().settings.letterRows[row] ?? [])])
+    alphasDraft.value = guessAlphas(session().settings.layers[layer.value], letterRowsDraft.value).id
     lettersOpen.value = true
   }
   async function applyLetters() {
@@ -28,7 +28,7 @@ export function useLetters(options: { session: () => Session; layer: Ref<number>
       await setLetterRows(session(), rows.slice(0, 3))
       const changes: [number, Action][] = []
       for (const [pos, action] of letterActions(rows, alphas)) {
-        const before = session().layers[onLayer]?.[pos]
+        const before = session().settings.layers[onLayer]?.[pos]
         // What a key does when held stays; only the letter it types changes.
         if (before !== undefined) changes.push([pos, letterOn(before, action)])
       }
@@ -42,7 +42,7 @@ export function useLetters(options: { session: () => Session; layer: Ref<number>
    * A keyboard big enough for the alphabet that types no letter yet: point at
    * the quick way to place them. A macro pad has no use for it.
    */
-  const wantsLetters = computed(() => lettersWanted(session().layout, knobPositions(session()), session().layers))
+  const wantsLetters = computed(() => lettersWanted(session().settings.layout, knobPositions(session()), session().settings.layers))
 
   return { lettersOpen, letterRowsDraft, alphasDraft, openLetters, applyLetters, wantsLetters }
 }

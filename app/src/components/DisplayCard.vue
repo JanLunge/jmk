@@ -41,19 +41,19 @@ import { VirtualTransport } from '../lib/transport'
 const props = defineProps<{ session: Session }>()
 
 const info = props.session.info
-const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
+const board = computed(() => findBoard(props.session.settings.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
-const part = computed(() => (props.session.split.connected || props.session.hardware.split !== 'None' ? 'half' : 'keyboard'))
+const part = computed(() => (props.session.split.connected || props.session.settings.hardware.split !== 'None' ? 'half' : 'keyboard'))
 
-const config = computed(() => props.session.display.config)
+const config = computed(() => props.session.settings.display.config)
 /** Its two pins; the firmware drives a display on I2C only. */
 const i2c = computed(() => (config.value ? displayI2c(config.value) : null))
-const found = computed(() => props.session.display.found)
+const found = computed(() => props.session.settings.display.found)
 
 /** Pins the display can go on: free ones, a trackpad's (they share the bus), and its own. */
 const pins = computed(() => {
   const own = config.value ? displayPins(config.value) : []
-  const pads = props.session.pointers.filter((status) => isTrackpad(status.pointer)).flatMap((status) => pointerPins(status.pointer))
+  const pads = props.session.settings.pointers.filter((status) => isTrackpad(status.pointer)).flatMap((status) => pointerPins(status.pointer))
   const used = pinsInUse(props.session, [...own, ...pads])
   return wirablePins(board.value, info.usable_pins).filter((pin) => !used.has(pin))
 })
@@ -93,7 +93,7 @@ const hasWidget = (bit: number) => !!config.value && (config.value.widgets & bit
 const toggleWidget = (bit: number, on: boolean) => config.value && change({ widgets: on ? config.value.widgets | bit : config.value.widgets & ~bit })
 
 const styled = computed(() => canStyleDisplay(props.session))
-const appearance = computed(() => props.session.displayLook)
+const appearance = computed(() => props.session.settings.displayLook)
 const changeLook = (patch: Partial<DisplayLook>) => attempt(() => setDisplayLook(props.session, { ...appearance.value, ...patch }))
 const TEXT_SIZES = [
   { size: 1, name: 'Small' },
@@ -112,7 +112,7 @@ const orientation = computed(() => orientationOf(!!config.value?.flip, appearanc
 const turn = (degrees: number) => attempt(() => setOrientation(props.session, degrees))
 
 // --- The picture ---------------------------------------------------------------
-const picture = computed(() => props.session.displayPicture)
+const picture = computed(() => props.session.settings.displayPicture)
 const hasPicture = computed(() => picture.value.width > 0 && picture.value.height > 0)
 /** The size a picture is made at for the display as it is now. */
 const wanted = computed(() => pictureSize(config.value?.height ?? 32, appearance.value.portrait))
@@ -177,7 +177,7 @@ const pictureRows = computed(() => {
   }
 })
 
-const layerCount = computed(() => Math.max(1, props.session.layers.length))
+const layerCount = computed(() => Math.max(1, props.session.settings.layers.length))
 const nameOf = (layer: number) => config.value?.layer_names[layer] ?? ''
 /**
  * Names being typed, until they go to the keyboard. The preview redraws ten
@@ -195,7 +195,7 @@ async function nameOnBoth(names: string[]) {
   const own = config.value
   if (own && JSON.stringify(names) !== JSON.stringify(own.layer_names)) await setDisplay(props.session, { ...own, layer_names: names })
   const other = otherHalf.value
-  const theirs = other?.display.config
+  const theirs = other?.settings.display.config
   if (other && theirs && JSON.stringify(names) !== JSON.stringify(theirs.layer_names)) await setDisplay(other, { ...theirs, layer_names: names })
 }
 function rename(layer: number, given: string) {
@@ -206,7 +206,7 @@ function rename(layer: number, given: string) {
 }
 /** A display set up on one half takes the names the other half's already has. */
 async function namesFromOtherHalf() {
-  const names = otherHalf.value?.display.config?.layer_names
+  const names = otherHalf.value?.settings.display.config?.layer_names
   if (config.value && names?.length && !config.value.layer_names.length) await setDisplay(props.session, { ...config.value, layer_names: names })
 }
 
@@ -394,7 +394,7 @@ const shownBrightness = computed(() => brightness.value ?? shownLive.value?.scre
         </div>
         <p class="muted small">
           Up to {{ MAX_DISPLAY_NAME }} letters, digits or signs each. A layer without a name shows its number.
-          <template v-if="otherHalf?.display.config">The other half's display gets the same names.</template>
+          <template v-if="otherHalf?.settings.display.config">The other half's display gets the same names.</template>
         </p>
       </details>
 

@@ -24,7 +24,7 @@ const emit = defineEmits<{ half: [id: string] }>()
 const sharing = computed(() => (props.main && props.main !== props.session ? [props.session, props.main] : [props.session]))
 const show = (zones: Partial<Pick<LightingConfig, 'keys' | 'underglow'>>) =>
   attempt(async () => {
-    for (const each of sharing.value) await setLighting(each, { ...each.lighting, ...zones })
+    for (const each of sharing.value) await setLighting(each, { ...each.settings.lighting, ...zones })
     return true
   })
 
@@ -43,14 +43,14 @@ const { indicators, indicate, indicatorLights, pickAt, levels, STATES, groups, f
   lighting,
   picking,
 })
-const board = computed(() => findBoard(props.session.meta.controller, props.session.info.mcu, props.session.info.usable_pins))
+const board = computed(() => findBoard(props.session.settings.meta.controller, props.session.info.mcu, props.session.info.usable_pins))
 /** One half of a split whose lights go with the other half's. */
 const half = computed(() => role(props.session) !== 'single' && sharesLights(props.session))
 
 // --- The chain ---------------------------------------------------------------
 /** Pins nothing else uses, and the chain's own. */
 const freePins = computed(() => {
-  const taken = pinsInUse(props.session, [props.session.lighting.pin])
+  const taken = pinsInUse(props.session, [props.session.settings.lighting.pin])
   return wirablePins(board.value, props.session.info.usable_pins).filter((pin) => !taken.has(pin))
 })
 /** Pins free for the switch of the chain's power: not the data pin. */
@@ -60,13 +60,13 @@ const choosePower = (event: Event) => {
   return attempt(() => setLightPower(props.session, value === '' ? null : Number(value)))
 }
 /** A keyboard whose lights are known (a Glove80 half): its pins and the order of its lights. */
-const known = computed(() => knownLights(props.session.info.mcu, props.session.hardware))
+const known = computed(() => knownLights(props.session.info.mcu, props.session.settings.hardware))
 const pinDraft = ref<Pin | null>(lighting.value.pin ?? null)
 const countDraft = ref(lighting.value.leds.length || 12)
 /** How the lights sit, chosen before they are switched on. */
 const firstMode = ref<'underglow' | 'keys'>('underglow')
 /** The catalogue of keyboards whose lights are known; the one this board's wiring fits is suggested. */
-const templates = computed(() => lightTemplates(props.session.info.mcu, props.session.hardware, modelOf(props.session)))
+const templates = computed(() => lightTemplates(props.session.info.mcu, props.session.settings.hardware, modelOf(props.session)))
 /** The template the lights are set up from, once one is picked. Nothing is filled in before that. */
 const templateId = ref<string>()
 const template = computed(() => templates.value.find((each) => each.id === templateId.value)?.lights)
@@ -83,15 +83,15 @@ function useTemplate(id: string) {
 async function placeKnown() {
   const lights = known.value
   if (!lights) return
-  if (canPowerLights(props.session) && props.session.lightPower !== lights.power) await attempt(() => setLightPower(props.session, lights.power))
+  if (canPowerLights(props.session) && props.session.settings.lightPower !== lights.power) await attempt(() => setLightPower(props.session, lights.power))
   chosenMode.value = 'keys'
-  await change({ leds: placedLights(props.session.layout, lights.keys) })
+  await change({ leds: placedLights(props.session.settings.layout, lights.keys) })
 }
 /** The known lights are not placed as the keyboard has them yet. */
 const knownMisplaced = computed(() => {
   const lights = known.value
   if (!lights || lighting.value.pin === null) return false
-  const power = canPowerLights(props.session) && props.session.lightPower !== lights.power
+  const power = canPowerLights(props.session) && props.session.settings.lightPower !== lights.power
   return power || lights.keys.length !== lighting.value.leds.length || lights.keys.some((key, index) => lighting.value.leds[index]?.key !== key)
 })
 
@@ -111,12 +111,12 @@ async function turnOn() {
   const lights = template.value
   const leds =
     lights && firstMode.value === 'keys' && count === lights.keys.length
-      ? placedLights(props.session.layout, lights.keys)
+      ? placedLights(props.session.settings.layout, lights.keys)
       : firstMode.value === 'keys'
-        ? underKeys(props.session.layout, count, knobPositions(props.session))
-        : ring(props.session.layout, count)
+        ? underKeys(props.session.settings.layout, count, knobPositions(props.session))
+        : ring(props.session.settings.layout, count)
   const done = await attempt(async () => {
-    if (lights && canPowerLights(props.session) && props.session.lightPower !== lights.power) await setLightPower(props.session, lights.power)
+    if (lights && canPowerLights(props.session) && props.session.settings.lightPower !== lights.power) await setLightPower(props.session, lights.power)
     await setLighting(props.session, { ...lighting.value, pin: pinDraft.value, leds })
     return true
   })
@@ -148,12 +148,12 @@ const mode = computed(() => chosenMode.value ?? lightMode(lighting.value.leds))
 
 /** `count` lights for a mode: a ring for underglow, one per key otherwise, keeping the ones already placed by hand. */
 function arranged(to: LightMode, count: number): Led[] {
-  if (to === 'underglow') return ring(props.session.layout, count)
-  if (to === 'keys' && known.value && count === known.value.keys.length) return placedLights(props.session.layout, known.value.keys)
+  if (to === 'underglow') return ring(props.session.settings.layout, count)
+  if (to === 'keys' && known.value && count === known.value.keys.length) return placedLights(props.session.settings.layout, known.value.keys)
   const kept = lighting.value.leds.slice(0, count)
-  const fresh = underKeys(props.session.layout, count, knobPositions(props.session))
+  const fresh = underKeys(props.session.settings.layout, count, knobPositions(props.session))
   if (to === 'keys') return fresh.map((led, index) => (kept[index] && kept[index].key !== UNDERGLOW ? kept[index] : led))
-  return [...kept, ...ring(props.session.layout, count).slice(kept.length)]
+  return [...kept, ...ring(props.session.settings.layout, count).slice(kept.length)]
 }
 
 async function setMode(to: LightMode) {
@@ -186,10 +186,10 @@ const drawn = computed(() => {
   return leds.map((led, index) => {
     const under = led.key === UNDERGLOW
     const rgb = live ? fromWire(order, live[index]) : finding.value !== undefined ? (finding.value === index ? [90, 90, 90] : [0, 0, 0]) : zonePreview(under ? underglow : keys, limit)
-    const at = drawnAt(props.session.layout, led)
+    const at = drawnAt(props.session.settings.layout, led)
     if (under) {
       // A light on the keyboard's edge is drawn just outside it, where its glow is seen.
-      const box = bounds(props.session.layout)
+      const box = bounds(props.session.settings.layout)
       if (at.x <= box.x + 1) at.x -= EDGE
       else if (at.x >= box.x + box.w - 1) at.x += EDGE
       if (at.y <= box.y + 1) at.y -= EDGE
@@ -204,7 +204,7 @@ const drawn = computed(() => {
 })
 
 const keyLegend = (pos: number) => {
-  const action = props.session.layers[0]?.[pos]
+  const action = props.session.settings.layers[0]?.[pos]
   return action === undefined ? undefined : legend(action)
 }
 
@@ -277,7 +277,7 @@ const chainSummary = computed(() => {
     <div class="stage col">
       <div class="board scroll">
         <KeyboardView
-          :layout="session.layout"
+          :layout="session.settings.layout"
           :legend="keyLegend"
           :pressed="session.pressed"
           :knobs="knobPositions(session)"
@@ -342,10 +342,10 @@ const chainSummary = computed(() => {
             <input v-model.number="countDraft" class="input" type="number" min="1" :max="LIMITS.leds" data-test="light-count" title="Unsure? Start too high: extra ones do no harm, and the count can be lowered later." />
           </label>
           <label v-if="canPowerLights(session)" class="field">Power switch
-            <select class="input" :value="session.lightPower ?? ''" data-test="light-power-pin" title="Some boards switch the lights' power with a pin, like the Glove80 (P0.31 left, P0.19 right). It is switched on only while the lights show something." @change="choosePower">
+            <select class="input" :value="session.settings.lightPower ?? ''" data-test="light-power-pin" title="Some boards switch the lights' power with a pin, like the Glove80 (P0.31 left, P0.19 right). It is switched on only while the lights show something." @change="choosePower">
               <option value="">None</option>
-              <option v-if="session.lightPower !== null" :value="session.lightPower">{{ pinLabel(board, session.lightPower) }}</option>
-              <option v-for="pin in powerPins.filter((p) => p !== session.lightPower)" :key="pin" :value="pin">{{ pinLabel(board, pin) }}</option>
+              <option v-if="session.settings.lightPower !== null" :value="session.settings.lightPower">{{ pinLabel(board, session.settings.lightPower) }}</option>
+              <option v-for="pin in powerPins.filter((p) => p !== session.settings.lightPower)" :key="pin" :value="pin">{{ pinLabel(board, pin) }}</option>
             </select>
           </label>
         </div>
@@ -449,10 +449,10 @@ const chainSummary = computed(() => {
                 </select>
               </label>
               <label v-if="canPowerLights(session)" class="field">Power switch
-                <select class="input" :value="session.lightPower ?? ''" data-test="light-power-pin" title="Some boards switch the lights' power with a pin, like the Glove80 (P0.31 left, P0.19 right). It is switched on only while the lights show something." @change="choosePower">
+                <select class="input" :value="session.settings.lightPower ?? ''" data-test="light-power-pin" title="Some boards switch the lights' power with a pin, like the Glove80 (P0.31 left, P0.19 right). It is switched on only while the lights show something." @change="choosePower">
                   <option value="">None</option>
-                  <option v-if="session.lightPower !== null" :value="session.lightPower">{{ pinLabel(board, session.lightPower) }}</option>
-                  <option v-for="pin in powerPins.filter((p) => p !== session.lightPower)" :key="pin" :value="pin">{{ pinLabel(board, pin) }}</option>
+                  <option v-if="session.settings.lightPower !== null" :value="session.settings.lightPower">{{ pinLabel(board, session.settings.lightPower) }}</option>
+                  <option v-for="pin in powerPins.filter((p) => p !== session.settings.lightPower)" :key="pin" :value="pin">{{ pinLabel(board, pin) }}</option>
                 </select>
               </label>
             </div>

@@ -39,7 +39,7 @@ function finds(session: Session, found: FoundSensor[] | Error) {
 
 const PAD = { address: 0x2a, sda: 14, scl: 15 }
 const BALL: Pointer = newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 }))
-const pointersOf = (session: Session) => session.pointers.map((status) => status.pointer)
+const pointersOf = (session: Session) => session.settings.pointers.map((status) => status.pointer)
 
 describe('trackpads found by the keyboard', () => {
   it('are added once each, trackpads only, as far as the list has room', () => {

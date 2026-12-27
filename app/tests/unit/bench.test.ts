@@ -37,7 +37,7 @@ describe('virtual workbench', () => {
     for (const [index, offset] of [[0, 0], [1, 20]]) {
       const half = open(index)
       await setHardware(half, { ...base, split: { Half: { link, offset } } })
-      const grid = starterLayout(half.hardware)
+      const grid = starterLayout(half.settings.hardware)
       await setLayout(half, [...grid, ...grid])
       await setAction(half, 0, 1, starterAction(1))
       await save(half)
@@ -64,7 +64,7 @@ describe('virtual workbench', () => {
     plugCable(bench, false)
     await plugUsb(bench, 0, true)
     const left = open(0)
-    expect(left.layers[0][1]).toEqual(starterAction(25))
+    expect(left.settings.layers[0][1]).toEqual(starterAction(25))
     expect(await reconcile(left, right)).toBeUndefined()
   })
 })
