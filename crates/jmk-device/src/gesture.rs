@@ -8,8 +8,8 @@
 //! counts as a tap is the same for any number of fingers ([`TapConfig`]),
 //! counted from when the first lands to when the last lifts.
 //!
-//! Like [`crate::glide`], it knows nothing of chips: a driver says what
-//! fingers it sees ([`Fingers`]) and gets back the movement to report.
+//! Like [`crate::glide`], it knows nothing of chips: [`crate::pointing`] says
+//! what fingers a driver saw ([`Fingers`]) and gets back the movement.
 
 use jmk_core::Millis;
 
@@ -57,19 +57,29 @@ impl Movement {
 /// The fingers on a trackpad now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fingers {
-    None,
+    /// None are on it.
+    Lifted,
     /// How far the one finger moved since the last report.
-    One {
-        x: i32,
-        y: i32,
-    },
+    One { x: i32, y: i32 },
     /// Two or more: how many, and where they are, as far as the chip says.
     /// A finger keeps its place in the list from one report to the next,
     /// also when one before it lifts.
-    Several {
-        count: u8,
-        places: Places,
-    },
+    Several { count: u8, places: Places },
+    /// The chip said something that cannot be, as it now and then does in
+    /// its low-power modes.
+    Unclear,
+}
+
+impl Fingers {
+    /// This and the `later` report as one, if nothing is lost by that.
+    pub fn joined(self, later: Fingers) -> Option<Fingers> {
+        match (self, later) {
+            (Fingers::One { x, y }, Fingers::One { x: more_x, y: more_y }) => {
+                Some(Fingers::One { x: x.saturating_add(more_x), y: y.saturating_add(more_y) })
+            }
+            _ => (self == later).then_some(later),
+        }
+    }
 }
 
 /// The most fingers a chip lists.
@@ -94,7 +104,7 @@ struct Several {
     held: (i32, i32),
 }
 
-/// How long a chip may say only what cannot be (see [`Gestures::unclear`])
+/// How long a chip may say only what cannot be ([`Fingers::Unclear`])
 /// before the touch it last saw counts as gone.
 pub const UNCLEAR_MS: Millis = 100;
 
@@ -120,17 +130,22 @@ impl Gestures {
     /// The fingers on the pad now, at every report of the chip. Returns the
     /// movement to pass on.
     pub fn update(&mut self, fingers: Fingers, now: Millis) -> Movement {
+        if fingers == Fingers::Unclear {
+            self.unclear(now);
+            return Movement::default();
+        }
         self.unclear_since = None;
         self.steering = match fingers {
-            Fingers::None => false,
+            Fingers::Lifted | Fingers::Unclear => false,
             Fingers::One { .. } => self.several.is_none(),
             Fingers::Several { .. } => true,
         };
         match fingers {
-            Fingers::None => {
+            Fingers::Lifted => {
                 self.lifted(now);
                 Movement::default()
             }
+            Fingers::Unclear => Movement::default(),
             Fingers::One { x, y } => {
                 self.since.get_or_insert(now);
                 if let Some(several) = &mut self.several {
@@ -206,10 +221,9 @@ impl Gestures {
         }
     }
 
-    /// The chip said something that cannot be, as it now and then does in
-    /// its low-power modes. Said for [`UNCLEAR_MS`], the touch it last saw is
-    /// gone: a button it held lets go, and nothing clicks.
-    pub fn unclear(&mut self, now: Millis) {
+    /// See [`Fingers::Unclear`]. Said for [`UNCLEAR_MS`], the touch the chip
+    /// last saw is gone: a button it held lets go, and nothing clicks.
+    fn unclear(&mut self, now: Millis) {
         let since = *self.unclear_since.get_or_insert(now);
         if now - since >= UNCLEAR_MS {
             *self = Self { unclear_since: Some(since), ..Self::new(self.config) };
@@ -290,6 +304,16 @@ mod tests {
     }
 
     #[test]
+    fn only_reports_that_lose_nothing_are_joined() {
+        let one = |x, y| Fingers::One { x, y };
+        assert_eq!(one(1, 2).joined(one(3, 4)), Some(one(4, 6)));
+        assert_eq!(Fingers::Lifted.joined(Fingers::Lifted), Some(Fingers::Lifted));
+        // A finger that lands or lifts.
+        assert_eq!(Fingers::Lifted.joined(one(0, 0)), None);
+        assert_eq!(one(0, 0).joined(Fingers::Lifted), None);
+    }
+
+    #[test]
     fn two_fingers_scroll_as_far_as_they_move_on_average() {
         let mut gestures = no_taps();
         // Where they land is no movement.
@@ -321,11 +345,11 @@ mod tests {
     fn a_two_finger_tap_is_the_right_button_and_three_the_middle_one() {
         let mut gestures = gestures();
         // One lands first and lifts last. It clicks at once: no drag can follow.
-        for (at, fingers) in [ONE, two(APART), two(APART), ONE, Fingers::None].into_iter().enumerate() {
+        for (at, fingers) in [ONE, two(APART), two(APART), ONE, Fingers::Lifted].into_iter().enumerate() {
             assert!(gestures.update(fingers, 1000 + at as Millis * 10).is_none());
         }
         assert_eq!(edges(&mut gestures, 1040), [(1040, RIGHT_BUTTON), (1040 + CLICK_MS, 0)]);
-        for (at, fingers) in [ONE, two(APART), three(), two(APART), ONE, Fingers::None].into_iter().enumerate() {
+        for (at, fingers) in [ONE, two(APART), three(), two(APART), ONE, Fingers::Lifted].into_iter().enumerate() {
             assert!(gestures.update(fingers, 3000 + at as Millis * 10).is_none());
         }
         assert_eq!(edges(&mut gestures, 3050), [(3050, MIDDLE_BUTTON), (3050 + CLICK_MS, 0)]);
@@ -341,7 +365,7 @@ mod tests {
             (no_taps(), three(), 50),
         ] {
             gestures.update(fingers, 1000);
-            gestures.update(Fingers::None, 1000 + ms);
+            gestures.update(Fingers::Lifted, 1000 + ms);
             assert!(!clicks(&mut gestures, 1000 + ms), "{fingers:?} for {ms} ms");
         }
     }
@@ -355,7 +379,7 @@ mod tests {
             let mut gestures = gestures();
             gestures.update(first, 1000);
             gestures.update(then, 1010);
-            gestures.update(Fingers::None, 1020);
+            gestures.update(Fingers::Lifted, 1020);
             assert!(!clicks(&mut gestures, 1020), "{then:?}");
         }
     }
@@ -366,7 +390,7 @@ mod tests {
         gestures.update(ONE, 1000);
         gestures.update(Fingers::One { x: 30, y: 0 }, 1010);
         gestures.update(two(APART), 1020);
-        gestures.update(Fingers::None, 1050);
+        gestures.update(Fingers::Lifted, 1050);
         assert!(!clicks(&mut gestures, 1050));
     }
 
@@ -386,7 +410,7 @@ mod tests {
         gestures.update(two([(100, 100), (300, 100)]), 1000);
         assert_eq!(gestures.update(Fingers::One { x: 40, y: 0 }, 1010), NOTHING);
         assert_eq!(gestures.update(Fingers::One { x: 40, y: 0 }, 1500), NOTHING);
-        gestures.update(Fingers::None, 1510);
+        gestures.update(Fingers::Lifted, 1510);
         // The next touch moves it again.
         gestures.update(Fingers::One { x: 0, y: 0 }, 2000);
         assert_eq!(gestures.update(Fingers::One { x: 40, y: 0 }, 2010), Movement { x: 40, y: 0, scroll: false });
@@ -416,7 +440,7 @@ mod tests {
         assert!(!gestures.is_steering());
         gestures.update(three(), 1025);
         assert!(gestures.is_steering());
-        gestures.update(Fingers::None, 1030);
+        gestures.update(Fingers::Lifted, 1030);
         assert!(!gestures.is_steering());
     }
 
@@ -424,7 +448,7 @@ mod tests {
     fn one_finger_still_taps() {
         let mut gestures = gestures();
         gestures.update(Fingers::One { x: 0, y: 0 }, 1000);
-        gestures.update(Fingers::None, 1050);
+        gestures.update(Fingers::Lifted, 1050);
         assert!(clicks(&mut gestures, 1050));
     }
 
@@ -432,7 +456,7 @@ mod tests {
     fn a_tap_just_before_a_scroll_still_clicks_once() {
         let mut gestures = gestures();
         gestures.update(Fingers::One { x: 0, y: 0 }, 1000);
-        gestures.update(Fingers::None, 1050);
+        gestures.update(Fingers::Lifted, 1050);
         gestures.update(Fingers::One { x: 0, y: 0 }, 1100);
         gestures.update(two([(100, 100), (300, 100)]), 1110);
         assert_eq!(gestures.buttons(1110), 1);
@@ -444,14 +468,14 @@ mod tests {
     fn a_second_finger_does_not_end_a_drag() {
         let mut gestures = gestures();
         gestures.update(Fingers::One { x: 0, y: 0 }, 1000);
-        gestures.update(Fingers::None, 1050);
+        gestures.update(Fingers::Lifted, 1050);
         gestures.update(Fingers::One { x: 0, y: 0 }, 1100);
         gestures.update(Fingers::One { x: 20, y: 0 }, 1110);
         assert_eq!(gestures.buttons(1110), 1);
         assert_eq!(gestures.update(two([(100, 100), (300, 100)]), 1120), NOTHING);
         assert_eq!(gestures.buttons(1120), 1);
         assert_eq!(gestures.update(Fingers::One { x: 5, y: 0 }, 1130), Movement { x: 5, y: 0, scroll: false });
-        gestures.update(Fingers::None, 1140);
+        gestures.update(Fingers::Lifted, 1140);
         assert_eq!(gestures.buttons(1140), 0);
     }
 
@@ -479,7 +503,7 @@ mod tests {
         gestures.update(three(), 1000);
         let moved = listed(&[Some(APART[0]), Some(APART[1]), Some((THIRD.0 + 40, THIRD.1))]);
         gestures.update(Fingers::Several { count: 3, places: moved }, 1010);
-        gestures.update(Fingers::None, 1020);
+        gestures.update(Fingers::Lifted, 1020);
         assert!(!clicks(&mut gestures, 1020));
     }
 
@@ -488,7 +512,7 @@ mod tests {
         let mut gestures = gestures();
         gestures.update(two(APART), 1000);
         assert_eq!(gestures.update(Fingers::One { x: 40, y: 0 }, 1010), NOTHING);
-        gestures.update(Fingers::None, 1020);
+        gestures.update(Fingers::Lifted, 1020);
         assert!(!clicks(&mut gestures, 1020));
     }
 
@@ -507,7 +531,7 @@ mod tests {
     fn a_chip_that_says_only_nonsense_lets_go_of_a_drag() {
         let mut gestures = gestures();
         gestures.update(ONE, 1000);
-        gestures.update(Fingers::None, 1050);
+        gestures.update(Fingers::Lifted, 1050);
         gestures.update(ONE, 1100);
         gestures.update(Fingers::One { x: 20, y: 0 }, 1110);
         assert_eq!(gestures.buttons(1110), 1);

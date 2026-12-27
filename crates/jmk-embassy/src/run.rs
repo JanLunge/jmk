@@ -29,15 +29,14 @@ use jmk_proto::frame::{
 };
 use jmk_proto::{
     DeviceMessage,
-    DisplayConfig,
     Error,
     Event,
-    Pointer,
     Request,
     Response,
     MAX_POINTERS,
 };
 
+use crate::attachment_manager::Channels;
 use crate::queue::ConfigQueues;
 use crate::wiring::{
     Parts,
@@ -83,6 +82,7 @@ pub async fn run<P: Pins, F: NorFlash>(
     mut link: impl Link,
     config: &ConfigQueues,
     wiring: &Wiring,
+    channels: &impl Channels,
     chip: Chip<impl FnMut(), impl Fn() -> HostState>,
 ) -> ! {
     let Chip { mut feed_watchdog, host, reboot, sleep } = chip;
@@ -101,9 +101,6 @@ pub async fn run<P: Pins, F: NorFlash>(
     wiring.set_light(device.lighting().pin);
     let parts = |device: &Device<'_, P, F>| Parts { pointers: pointers(device), display: device.display().cloned() };
     wiring.set_parts(parts(device));
-    wiring.set_display(device.display().cloned());
-    wiring.set_picture(device.display_picture());
-    let mut picture_revision = device.picture_revision();
     let mut wired = (device.hardware().split.link(), device.lighting().pin);
     // The pointers and the display as the drivers were last set up with them.
     let mut running = parts(device);
@@ -121,21 +118,21 @@ pub async fn run<P: Pins, F: NorFlash>(
         // A waiting request goes first: with a slow scan (sensor keys that
         // need long to settle) the ticker is always ready, and the
         // configurator would never get an answer.
-        match select(config.from_host.receive(), ticker.next()).await {
+        let next = select(config.from_host.receive(), ticker.next()).await;
+        // Before the next request: it may wire one of them to a key, or
+        // search them for a trackpad.
+        if wiring.take_pins_freed() {
+            device.claim_pins();
+        }
+        match next {
             Either::Second(()) => {
                 let now = Instant::now();
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
-                for index in 0..MAX_POINTERS {
-                    device.add_motion(index, wiring.take_motion(index));
-                }
-                device.set_touching(wiring.touching());
-                device.set_sensor_buttons(wiring.buttons());
-                device.set_found(wiring.found());
-                device.set_display_found(wiring.display_found());
+                read_channels(device, channels, now.as_millis());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
-                wiring.set_screen(device.screen());
+                update_display(device, channels);
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
                         reboot(bootloader);
@@ -204,22 +201,8 @@ pub async fn run<P: Pins, F: NorFlash>(
             device.claim_pins();
         }
         let current = parts(device);
-        if current.display != running.display {
-            wiring.set_display(current.display.clone());
-        }
-        if device.picture_revision() != picture_revision {
-            picture_revision = device.picture_revision();
-            wiring.set_picture(device.display_picture());
-        }
-        if drivers_need_restart(&running.pointers, &current.pointers)
-            || display_moved(running.display.as_ref(), current.display.as_ref())
-        {
+        if running != current {
             wiring.set_parts(current.clone());
-            // Here too the drivers let go of their old pins during a pause.
-            // One of them may be wired to a key now, or be searched for a
-            // trackpad.
-            yield_now().await;
-            device.claim_pins();
         }
         running = current;
         if let Some(bootloader) = device.take_reboot() {
@@ -229,27 +212,36 @@ pub async fn run<P: Pins, F: NorFlash>(
     }
 }
 
-/// Whether the display needs its driver set up again: on other pins, at
-/// another address, or set up another way. What it shows changes without.
-fn display_moved(before: Option<&DisplayConfig>, after: Option<&DisplayConfig>) -> bool {
-    let wired = |display: Option<&DisplayConfig>| display.map(|d| (d.bus, d.address, d.controller, d.height, d.flip));
-    wired(before) != wired(after)
+/// Hand the device what its pointing devices saw since the last time.
+fn read_channels<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: &impl Channels, now: Millis) {
+    let mut found = [false; MAX_POINTERS];
+    for (index, found) in found.iter_mut().enumerate() {
+        let Some(channel) = device.pointers().get(index).and_then(|pointer| channels.pointer_channel_for(pointer))
+        else {
+            continue;
+        };
+        *found = channel.found();
+        channel.hand_over(device, index, now);
+    }
+    device.set_found(found);
 }
 
-/// Whether changing the pointers from `before` to `after` needs their
-/// drivers set up again. The drivers only use how each pointer is wired and
-/// a trackball's sensitivity; the other settings (direction, scrolling) are
-/// applied by the keyboard logic, so changing them leaves the drivers
-/// running. A restart sets a trackball's sensor up again and recalibrates a
-/// trackpad.
-fn drivers_need_restart(before: &[Pointer], after: &[Pointer]) -> bool {
-    let differs = |(old, new): (&Pointer, &Pointer)| old.wiring != new.wiring || old.cpi != new.cpi;
-    before.len() != after.len() || before.iter().zip(after).any(differs)
+/// Hand the display what it is to show, and the device whether it answers.
+fn update_display<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: &impl Channels) {
+    let channel = device.display().and_then(|display| channels.display_channel_for(display));
+    if let Some(channel) = &channel {
+        channel.set_screen(device.screen());
+        channel.set_picture(device.picture_revision(), device.display_picture());
+    }
+    device.set_display_found(channel.is_some_and(|channel| channel.found()));
 }
 
 #[cfg(test)]
 mod tests {
-    use core::cell::RefCell;
+    use core::cell::{
+        Cell,
+        RefCell,
+    };
     use core::future::Future;
 
     use embassy_futures::block_on;
@@ -275,18 +267,23 @@ mod tests {
     use jmk_proto::{
         Bus,
         Chip as PointerChip,
+        DisplayConfig,
         I2cPins,
         Mcu,
         Pin,
+        Pointer,
+        PointerSetting,
         PointerWiring,
         SpiPins,
     };
 
     use super::*;
-    use crate::pointers::{
+    use crate::attachment_manager::{
         self,
-        PointerPort,
+        AttachmentManager,
     };
+    use crate::buses::Buses;
+    use crate::pointers::PointerPort;
     use crate::spi::{
         Mode,
         Spi,
@@ -305,22 +302,27 @@ mod tests {
     }
 
     /// The pins of a chip, as the main loop and the drivers share them.
-    struct ChipPins(RefCell<[Connected; PINS]>);
+    struct ChipPins {
+        connected: RefCell<[Connected; PINS]>,
+        /// How often an I2C bus was opened: once each time a trackpad alone
+        /// on it starts.
+        buses_opened: Cell<usize>,
+    }
 
     impl ChipPins {
         fn new() -> Self {
-            Self(RefCell::new([Connected::ToKeys; PINS]))
+            Self { connected: RefCell::new([Connected::ToKeys; PINS]), buses_opened: Cell::new(0) }
         }
 
         fn connect(&self, pins: I2cPins, to: Connected) {
-            let mut connected = self.0.borrow_mut();
+            let mut connected = self.connected.borrow_mut();
             connected[pins.sda as usize] = to;
             connected[pins.scl as usize] = to;
         }
 
         /// What the data and the clock pin are connected to.
         fn of(&self, pins: I2cPins) -> [Connected; 2] {
-            let connected = self.0.borrow();
+            let connected = self.connected.borrow();
             [connected[pins.sda as usize], connected[pins.scl as usize]]
         }
     }
@@ -336,7 +338,7 @@ mod tests {
             true
         }
         fn reclaim(&mut self) {
-            for pin in self.0.borrow_mut().iter_mut().filter(|pin| **pin == Connected::ToNothing) {
+            for pin in self.connected.borrow_mut().iter_mut().filter(|pin| **pin == Connected::ToNothing) {
                 *pin = Connected::ToKeys;
             }
         }
@@ -352,6 +354,7 @@ mod tests {
         fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<EmptyBus<'a>> {
             let pins = I2cPins { sda, scl };
             self.connect(pins, Connected::ToI2c);
+            self.buses_opened.set(self.buses_opened.get() + 1);
             Some(EmptyBus { chip: self, pins })
         }
     }
@@ -422,7 +425,7 @@ mod tests {
         fn keyboard(&mut self, _: &KeyboardReport) {}
     }
 
-    /// Run the main loop next to the drivers of the pointing devices, as a
+    /// Run the main loop next to the drivers of the attachments, as a
     /// port does, until `test` is done.
     fn run_with(chip: &ChipPins, config: &ConfigQueues, test: impl Future<Output = ()>) {
         let storage = Storage::new(EmptyFlash, 0, Box::leak(Box::new([0; 16 * 1024])));
@@ -436,16 +439,19 @@ mod tests {
             reboot: |_| unreachable!("no test restarts the chip"),
             sleep: None,
         };
-        let mut port = chip;
+        let buses = Buses::new(chip);
+        let attachment_manager = AttachmentManager::new(&buses);
         block_on(select3(
-            run(&mut device, NoComputer, (), config, &wiring, around),
-            pointers::run(&wiring, &mut port),
+            run(&mut device, NoComputer, (), config, &wiring, &attachment_manager, around),
+            attachment_manager::run(&wiring, &attachment_manager),
             test,
         ));
     }
 
     /// Send a request as the app does, and wait for the answer.
     async fn ask(config: &ConfigQueues, request: Request) -> Response {
+        // A frame takes at least this long over USB.
+        Timer::after_millis(1).await;
         let mut frames = Vec::new();
         frame::encode(&request, |frame| frames.push(*frame)).unwrap();
         for frame in frames {
@@ -476,6 +482,93 @@ mod tests {
             assert_eq!(ask(&config, Request::SetPointers([].into_iter().collect())).await, Response::Ok);
             ask(&config, Request::GetPointers).await;
             assert_eq!(chip.of(pins), [Connected::ToKeys; 2]);
+        });
+    }
+
+    /// How often the driver of a trackpad starts when `setting` is changed
+    /// after it was added.
+    fn starts_when_changing(setting: PointerSetting) -> usize {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let bus = Bus::I2c(I2cPins { sda: 2, scl: 3 });
+            let mut trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, bus));
+            for settings in [None, Some(setting)] {
+                trackpad.settings = settings.into_iter().collect();
+                let pointers = [trackpad.clone()].into_iter().collect();
+                assert_eq!(ask(&config, Request::SetPointers(pointers)).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+        });
+        chip.buses_opened.get()
+    }
+
+    #[test]
+    fn changed_tap_settings_leave_the_trackpads_driver_running() {
+        assert_eq!(starts_when_changing(PointerSetting::TapMs(0)), 1);
+        assert_eq!(starts_when_changing(PointerSetting::TapTravel(20)), 1);
+        assert_eq!(starts_when_changing(PointerSetting::TapDragMs(0)), 1);
+    }
+
+    #[test]
+    fn a_removed_trackpad_leaves_the_other_one_running() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let trackpad =
+                |sda, scl| Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, Bus::I2c(I2cPins { sda, scl })));
+            let (first, second) = (trackpad(2, 3), trackpad(4, 5));
+            for pointers in [vec![first, second.clone()], vec![second]] {
+                let pointers = pointers.into_iter().collect();
+                assert_eq!(ask(&config, Request::SetPointers(pointers)).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+            assert_eq!(chip.of(I2cPins { sda: 2, scl: 3 }), [Connected::ToKeys; 2]);
+            assert_eq!(chip.of(I2cPins { sda: 4, scl: 5 }), [Connected::ToI2c; 2]);
+        });
+        assert_eq!(chip.buses_opened.get(), 2);
+    }
+
+    /// The main loop applies these itself. Starting the driver again would
+    /// recalibrate the trackpad.
+    #[test]
+    fn changed_glide_settings_leave_the_trackpads_driver_running() {
+        assert_eq!(starts_when_changing(PointerSetting::GlideFriction(0)), 1);
+    }
+
+    #[test]
+    fn a_display_keeps_running_when_what_it_shows_or_a_trackpad_changes() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        let trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, Bus::I2c(I2cPins { sda: 4, scl: 5 })));
+        run_with(&chip, &config, async {
+            let display = DisplayConfig::new(2, 3);
+            let layer_only = DisplayConfig { widgets: DisplayConfig::LAYER, ..display.clone() };
+            for request in [
+                Request::SetDisplay(Some(display)),
+                Request::SetDisplay(Some(layer_only)),
+                Request::SetPointers([trackpad].into_iter().collect()),
+            ] {
+                assert_eq!(ask(&config, request).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+            assert_eq!(chip.of(I2cPins { sda: 2, scl: 3 }), [Connected::ToI2c; 2]);
+        });
+        // One for the display and one for the trackpad.
+        assert_eq!(chip.buses_opened.get(), 2);
+    }
+
+    #[test]
+    fn a_display_that_moves_lets_go_of_its_old_pins() {
+        let chip = ChipPins::new();
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            for display in [DisplayConfig::new(2, 3), DisplayConfig::new(4, 5)] {
+                assert_eq!(ask(&config, Request::SetDisplay(Some(display))).await, Response::Ok);
+                ask(&config, Request::GetPointers).await;
+            }
+            assert_eq!(chip.of(I2cPins { sda: 2, scl: 3 }), [Connected::ToKeys; 2]);
+            assert_eq!(chip.of(I2cPins { sda: 4, scl: 5 }), [Connected::ToI2c; 2]);
         });
     }
 }

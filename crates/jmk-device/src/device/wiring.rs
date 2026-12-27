@@ -147,11 +147,8 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             return Err(Error::OutOfRange);
         }
         self.check_pointers(&pointers)?;
+        self.pointing.reconfigure(&self.config.pointers, &pointers);
         self.config.pointers = pointers;
-        // Glides with the new settings, standing still: nothing glides on
-        // into the new list.
-        self.glides = super::glides_for(&self.config.pointers);
-        self.fingers = [super::Finger::default(); MAX_POINTERS];
         Ok(Response::Ok)
     }
 
@@ -232,9 +229,8 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
     }
 
     /// Check new pointing devices' pins against the rest of the
-    /// configuration. Those that change are found again once the port has
-    /// set them up.
-    fn check_pointers(&mut self, pointers: &[Pointer]) -> Result<(), Error> {
+    /// configuration.
+    fn check_pointers(&self, pointers: &[Pointer]) -> Result<(), Error> {
         // Two devices at one address on one bus would both answer as one.
         for (index, pointer) in pointers.iter().enumerate() {
             let (Some((sda, scl)), Some(address)) = (pointer.wiring.i2c(), pointer.wiring.address()) else { continue };
@@ -262,15 +258,7 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             board_pins(&config.indicators, &config.power, config.light_power),
             Parts { pointers, display: config.display.as_ref() },
             &self.pins,
-        )?;
-        for (index, found) in self.found.iter_mut().enumerate() {
-            if pointers.get(index).map(|pointer| pointer.wiring)
-                != config.pointers.get(index).map(|pointer| pointer.wiring)
-            {
-                *found = false;
-            }
-        }
-        Ok(())
+        )
     }
 
     pub(super) fn set_scan(&mut self, scan: ScanConfig, out: &mut impl Output) -> Result<Response, Error> {
