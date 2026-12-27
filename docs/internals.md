@@ -157,29 +157,29 @@ RP2354A), and the image the app carries is that one. `--no-default-features
 cable with a single data wire is limited to GPIO 0 to 31, and the app does
 not know that yet, nor does it carry that image.
 
-## Attached devices
+## Attachments
 
-Trackballs, trackpads and the display are attached devices: chips on a bus,
+Trackballs, trackpads and the display are attachments: chips on a bus,
 which can be added, changed and removed while the keyboard runs.
 
 ```
 configuration
      │  clear_removed, ensure_configured
      ▼
- AttachedDevices                                 devices.rs
+ Attachments                                     devices.rs
      │
-     ├──► Category ──► PointingDevice ──► driver ──► bus ──► chip
-     │                 pointers.rs        iqs5xx.rs
-     │                                    cirque.rs
-     │                                    pmw33xx.rs
+     ├──► Category ──► PointerAttachment ──► driver ──► bus ──► chip
+     │                 pointers.rs           iqs5xx.rs
+     │                                       cirque.rs
+     │                                       pmw33xx.rs
      │
-     └──► Category ──► Oled ───────────────────────► bus ──► chip
-          attached.rs  display.rs                    buses.rs
+     └──► Category ──► Oled ──────────────────────────► bus ──► chip
+          attached.rs  display.rs                       buses.rs
 ```
 
 A `Category` keeps the devices that run the same as the ones that are
 configured, and starts and stops only those that differ. What it runs is an
-`AttachedDevice`. Devices on the same two pins share an I2C bus. Each has a
+`Attachment`. Devices on the same two pins share an I2C bus. Each has a
 channel, through which it and the main loop (`run.rs`) exchange data. The files
 are in `crates/jmk-embassy/src`, what is special to a chip in its directories
 `pointers` and `display`.
@@ -281,7 +281,7 @@ virtual keyboard it is that keyboard's display as it is now.
 
 `Device::screen` says what to show, and the main loop hands it to the
 display's `DisplayChannel`. The driver (`crates/jmk-embassy/src/display.rs`) is
-an attached device, so a display and a trackpad on the same two pins share one
+an attachment, so a display and a trackpad on the same two pins share one
 bus; the pin checks allow that as they do for two trackpads.
 It draws only after a change, at most 20 times a second, and sends only the
 rows of eight pixels that changed, so the key scan never waits for it. It

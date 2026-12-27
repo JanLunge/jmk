@@ -109,7 +109,7 @@ const TRANSFER: Duration = Duration::from_millis(20);
 const CHECK: Duration = Duration::from_secs(1);
 
 /// How the driver reaches the chip's registers: the bus the module is set for.
-// Only one thread runs the keyboard; see [`crate::attached::AttachedDevice`].
+// Only one thread runs the keyboard; see [`crate::attached::Attachment`].
 #[allow(async_fn_in_trait)]
 pub trait Registers {
     type Error: core::fmt::Debug;

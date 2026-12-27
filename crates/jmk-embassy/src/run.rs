@@ -280,7 +280,7 @@ mod tests {
     use crate::buses::Buses;
     use crate::devices::{
         self,
-        AttachedDevices,
+        Attachments,
     };
     use crate::pointers::PointerPort;
     use crate::spi::{
@@ -424,7 +424,7 @@ mod tests {
         fn keyboard(&mut self, _: &KeyboardReport) {}
     }
 
-    /// Run the main loop next to the drivers of the attached devices, as a
+    /// Run the main loop next to the drivers of the attachments, as a
     /// port does, until `test` is done.
     fn run_with(chip: &ChipPins, config: &ConfigQueues, test: impl Future<Output = ()>) {
         let storage = Storage::new(EmptyFlash, 0, Box::leak(Box::new([0; 16 * 1024])));
@@ -439,10 +439,10 @@ mod tests {
             sleep: None,
         };
         let buses = Buses::new(chip);
-        let devices = AttachedDevices::new(&buses);
+        let attachments = Attachments::new(&buses);
         block_on(select3(
-            run(&mut device, NoComputer, (), config, &wiring, &devices, around),
-            devices::run(&wiring, &devices),
+            run(&mut device, NoComputer, (), config, &wiring, &attachments, around),
+            devices::run(&wiring, &attachments),
             test,
         ));
     }

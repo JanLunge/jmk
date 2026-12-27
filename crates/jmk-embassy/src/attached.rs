@@ -1,10 +1,10 @@
 //! Keeps the devices that run the same as the ones that are configured.
 //!
 //! The devices that are set up with the same settings make a [`Category`],
-//! such as the pointing devices. What it runs is an [`AttachedDevice`], such
-//! as a [`PointingDevice`](crate::pointers::PointingDevice). Its kinds have a
+//! such as the pointing devices. What it runs is an [`Attachment`], such
+//! as a [`PointerAttachment`](crate::pointers::PointerAttachment). Its kinds have a
 //! driver each, in a file of its own. `docs/internals.md` has a diagram, under
-//! "Attached devices".
+//! "Attachments".
 //!
 //! When the configuration changes, and at boot, when nothing runs yet:
 //! 1. [`Category::clear_removed`], for every category
@@ -51,7 +51,7 @@ use crate::pointers::{
 // can move between threads (`Send`), which the lint asks a public trait to
 // say.
 #[allow(async_fn_in_trait)]
-pub trait AttachedDevice<'a, P: PointerPort>: Sized {
+pub trait Attachment<'a, P: PointerPort>: Sized {
     /// What one such device is configured with.
     type Settings;
     /// How it and the main loop exchange data, such as movement one way or
@@ -68,7 +68,7 @@ pub trait AttachedDevice<'a, P: PointerPort>: Sized {
     async fn run(&self, channel: &Self::Channel) -> BusStuck;
 }
 
-/// The result of [`AttachedDevice::create`].
+/// The result of [`Attachment::create`].
 pub enum Created<D> {
     Device(D),
     /// There is no driver for these settings.
@@ -77,12 +77,12 @@ pub enum Created<D> {
 }
 
 /// The running devices of one category, at most `N`.
-pub struct Category<'a, P: PointerPort, D: AttachedDevice<'a, P>, const N: usize> {
+pub struct Category<'a, P: PointerPort, D: Attachment<'a, P>, const N: usize> {
     buses: &'a Buses<P>,
     slots: [Slot<D, D::Channel>; N],
 }
 
-impl<'a, P: PointerPort, D: AttachedDevice<'a, P>, const N: usize> Category<'a, P, D, N> {
+impl<'a, P: PointerPort, D: Attachment<'a, P>, const N: usize> Category<'a, P, D, N> {
     pub fn new(buses: &'a Buses<P>) -> Self {
         Self { buses, slots: core::array::from_fn(|_| Slot::new()) }
     }
@@ -198,7 +198,7 @@ impl<D, C: Default> Slot<D, C> {
     #[allow(clippy::await_holding_refcell_ref)]
     async fn run<'a, P: PointerPort>(&self) -> BusStuck
     where
-        D: AttachedDevice<'a, P, Channel = C>,
+        D: Attachment<'a, P, Channel = C>,
     {
         loop {
             // What it told of is seen to below.
@@ -349,7 +349,7 @@ mod tests {
         speed: Cell<u32>,
     }
 
-    impl<'a> AttachedDevice<'a, Board> for Pretend<'a> {
+    impl<'a> Attachment<'a, Board> for Pretend<'a> {
         type Settings = Settings;
         type Channel = Moved;
 

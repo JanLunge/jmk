@@ -48,7 +48,7 @@ use ssd1306::{
 };
 
 use crate::attached::{
-    AttachedDevice,
+    Attachment,
     Category,
     Created,
 };
@@ -80,7 +80,7 @@ const TRANSFER: Duration = Duration::from_millis(100);
 const CHUNK: usize = 32;
 
 /// The display that runs, if there is one.
-pub type Displays<'a, P> = Category<'a, P, Oled<SharedI2c<'a, P>>, 1>;
+pub type DisplayAttachments<'a, P> = Category<'a, P, Oled<SharedI2c<'a, P>>, 1>;
 
 /// What a display is to show, from the main loop, and whether it answers.
 pub struct DisplayChannel {
@@ -136,7 +136,7 @@ pub struct Oled<B> {
     configured: Signal<NoopRawMutex, ()>,
 }
 
-impl<'a, P: PointerPort> AttachedDevice<'a, P> for Oled<SharedI2c<'a, P>> {
+impl<'a, P: PointerPort> Attachment<'a, P> for Oled<SharedI2c<'a, P>> {
     type Settings = DisplayConfig;
     type Channel = DisplayChannel;
 

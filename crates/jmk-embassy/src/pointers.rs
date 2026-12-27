@@ -10,10 +10,10 @@
 //! A new kind gets:
 //! - its file
 //! - a place in [`jmk_proto::Chip`]
-//! - a line in [`Driver`], and in `create` and `run` of [`PointingDevice`]
+//! - a line in [`Driver`], and in `create` and `run` of [`PointerAttachment`]
 //!
 //! What a device sees goes into its [`Report`], where the main loop finds it.
-//! `docs/internals.md` has a diagram, under "Attached devices".
+//! `docs/internals.md` has a diagram, under "Attachments".
 
 pub mod cirque;
 pub mod iqs5xx;
@@ -55,7 +55,7 @@ use jmk_proto::{
 use pmw33xx::Pmw33xx;
 
 use crate::attached::{
-    AttachedDevice,
+    Attachment,
     Category,
     Created,
 };
@@ -70,7 +70,7 @@ use crate::spi::{
 };
 
 /// A pointing device and how it is wired.
-pub struct PointingDevice<'a, P: PointerPort> {
+pub struct PointerAttachment<'a, P: PointerPort> {
     wiring: PointerWiring,
     driver: Driver<'a, P>,
 }
@@ -84,8 +84,8 @@ enum Driver<'a, P: PointerPort> {
     // NOTE: new driver added here (1 of 4)
 }
 
-// NOTE: it would be nice if we could simplify drivers so that they were each AttachedDevices
-impl<'a, P: PointerPort> AttachedDevice<'a, P> for PointingDevice<'a, P> {
+// NOTE: it would be nice if we could simplify drivers so that they were each an Attachment
+impl<'a, P: PointerPort> Attachment<'a, P> for PointerAttachment<'a, P> {
     type Settings = Pointer;
     type Channel = Report;
 
@@ -136,7 +136,7 @@ impl<'a, P: PointerPort> AttachedDevice<'a, P> for PointingDevice<'a, P> {
 }
 
 /// The pointing devices that run.
-pub type PointingDevices<'a, P> = Category<'a, P, PointingDevice<'a, P>, MAX_POINTERS>;
+pub type PointerAttachments<'a, P> = Category<'a, P, PointerAttachment<'a, P>, MAX_POINTERS>;
 
 /// A device's bus stopped working in a way only opening it again fixes: a
 /// transfer that never ends.
