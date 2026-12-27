@@ -32,6 +32,7 @@ use jmk_proto::{
     MAX_KEYS,
     MAX_POINTERS,
 };
+use probing::Search;
 use wiring::{
     board_pins,
     validate,
@@ -162,6 +163,9 @@ pub struct Device<'a, P, F> {
     sync_of: Option<(u32, bool)>,
     now: Millis,
     mode: Mode,
+    search: Option<Search>,
+    /// See [`Device::take_search_answer`].
+    search_answer: Option<Response>,
     watch_keys: bool,
     /// The active layers the configurator was last told about.
     reported_layers: Option<u32>,
@@ -261,6 +265,8 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             sync_of: None,
             now: 0,
             mode: Mode::Typing,
+            search: None,
+            search_answer: None,
             watch_keys: false,
             reported_layers: None,
             contacts: Vec::new(),
@@ -434,6 +440,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
     /// `link` leads to the other half; pass `&mut ()` if there is none.
     pub fn poll(&mut self, now: Millis, out: &mut impl Output, link: &mut impl Link, mut event: impl FnMut(Event)) {
         self.now = now;
+        self.step_search(now);
         if self.host_scroll.is_some_and(|until| now >= until) {
             // The configurator stopped asking: the wheel takes over again.
             self.host_scroll = None;
@@ -687,8 +694,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             match self.peer.take(now, part) {
                 Taken::Nothing => {}
                 Taken::Request(id, bytes) => {
-                    let answer = self.serve(&bytes, out);
-                    self.peer.answer(now, id, answer);
+                    self.other_half_asked(id);
+                    if let Some(answer) = self.serve(id, &bytes, out) {
+                        self.peer.answer(now, id, answer);
+                    }
                 }
                 Taken::Message(bytes) => event(Event::Peer(bytes)),
             }
@@ -704,9 +713,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         self.peer.send(now, &mut self.split, link);
     }
 
-    /// Handle a request that came over the cable; returns the answer as it
-    /// would go over USB.
-    fn serve(&mut self, bytes: &[u8], out: &mut impl Output) -> peer::Message {
+    /// Handle request `id`, which came over the cable; returns the answer as
+    /// it would go over USB, or `None` if a search will answer.
+    fn serve(&mut self, id: u8, bytes: &[u8], out: &mut impl Output) -> Option<peer::Message> {
         let response = match postcard::from_bytes::<Request>(bytes) {
             Err(_) => Response::Error(Error::Malformed),
             // Watching for the other half, not for a computer on this one.
@@ -714,6 +723,10 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 self.peer_watch = on;
                 Response::Ok
             }
+            Ok(Request::FindSensors) => match self.search_for_other_half(id) {
+                Ok(()) => return None,
+                Err(error) => Response::Error(error),
+            },
             // Both would stop this half talking over the cable, and the
             // bootloader waits for a USB cable this half may not have.
             // Scrolling for the balls happens on the half that types, and
@@ -727,7 +740,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             ) => Response::Error(Error::Unsupported),
             Ok(request) => self.handle(request, out),
         };
-        encode(&DeviceMessage::Response(response))
+        Some(encode(&DeviceMessage::Response(response)))
     }
 
     /// Forget all held keys and layers, also the mouse keys the cursor
