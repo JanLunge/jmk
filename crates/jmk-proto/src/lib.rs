@@ -1428,6 +1428,9 @@ pub enum Request {
     /// and the like): answered with each address that
     /// acknowledges and the pins it answered on. Firmware 0.13.0 asked
     /// every address and so may also list other devices.
+    /// On the I2C buses of trackpads and the display, it asks for others of
+    /// them, and leaves out those that are configured. Not when passed on over
+    /// the split cable.
     /// Free pins are those not used in the configuration (keys, knobs, the
     /// cable, the lights, the battery, the trackball) and not reserved. The
     /// configurator reserves the pins of the board's own parts (its LED,
