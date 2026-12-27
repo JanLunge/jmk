@@ -21,12 +21,10 @@ use embassy_time::{
     Ticker,
     Timer,
 };
+use jmk_device::channels::MovementChannel;
 use jmk_proto::SensorModel;
 
-use crate::pointers::{
-    BusStuck,
-    MovementChannel,
-};
+use crate::pointers::BusStuck;
 use crate::spi::{
     Mode,
     Spi,

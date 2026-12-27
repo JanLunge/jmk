@@ -168,7 +168,7 @@ impl<'a, P: PointerPort> Attachment<'a, P> for Oled<SharedI2c<'a, P>> {
             && own.flip == config.flip
     }
 
-    fn configure(&self, config: &DisplayConfig) {
+    fn configure(&self, config: &DisplayConfig, _: &DisplayChannel) {
         if *self.config.borrow() != *config {
             self.config.borrow_mut().clone_from(config);
             self.configured.signal(());
@@ -373,11 +373,11 @@ mod tests {
 
             // The same again is no change.
             channel.set_screen(lit);
-            display.configure(&config);
+            display.configure(&config, &channel);
             Timer::after(FRAME * 2).await;
             assert_eq!(count(PIXELS, None), drawn);
 
-            display.configure(&DisplayConfig { widgets: 0, ..config.clone() });
+            display.configure(&DisplayConfig { widgets: 0, ..config.clone() }, &channel);
             Timer::after(FRAME * 2).await;
             assert!(count(PIXELS, None) > drawn);
             // The setup starts with this, and the screen stayed on.

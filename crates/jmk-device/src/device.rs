@@ -43,7 +43,6 @@ use crate::display::{
     Half,
     Screen,
 };
-use crate::gesture::Movement;
 use crate::lights::{
     IndicatorLooks,
     Lights,
@@ -64,10 +63,6 @@ use crate::peer::{
     Taken,
 };
 use crate::pins::Pins;
-use crate::pointing::{
-    motion_of,
-    Roles,
-};
 use crate::probe::Prober;
 use crate::scan::{
     Change,
@@ -174,9 +169,8 @@ pub struct Device<'a, P, F> {
     /// Which of this board's trackballs and trackpads answer, by their place in
     /// the configuration; the port says so.
     pointers_found: [bool; MAX_POINTERS],
-    /// How far each of them moved since the last poll, in its own counts and
-    /// axes.
-    pointers_moved: [Movement; MAX_POINTERS],
+    /// How far they moved since the last poll.
+    pointers_moved: Vec<Motion, MAX_POINTERS>,
     /// The mouse buttons any of them held since the last poll, one bit each as
     /// in a mouse report.
     pointer_buttons: u8,
@@ -272,7 +266,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer_watch: false,
             peer_lost: None,
             pointers_found: [false; MAX_POINTERS],
-            pointers_moved: [Movement::default(); MAX_POINTERS],
+            pointers_moved: Vec::new(),
             pointer_buttons: 0,
             display_found: false,
             shown: (1, 0),
@@ -343,24 +337,28 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         &self.config.pointers
     }
 
-    /// Movement of the pointing device at `index` of [`Device::pointers`], and
-    /// the mouse buttons it holds now, one bit each as in a mouse report. They
-    /// count for the next [`poll`](Self::poll) only.
-    pub fn add_movement(&mut self, index: usize, movement: Movement, buttons: u8) {
-        if let Some(moved) = self.pointers_moved.get_mut(index) {
-            moved.add(movement);
-            self.pointer_buttons |= buttons;
+    /// Movement of one pointing device, if it moved, and the mouse buttons it
+    /// holds now, one bit each as in a mouse report. They count for the next
+    /// [`poll`](Self::poll) only.
+    pub(crate) fn add_movement(&mut self, motion: Option<Motion>, buttons: u8) {
+        if let Some(motion) = motion {
+            // Each device moves once between two polls, so they fit.
+            let _ = self.pointers_moved.push(motion);
         }
+        self.pointer_buttons |= buttons;
     }
 
-    /// What decides whether a trackpad scrolls, for its gestures.
-    pub fn roles(&self) -> Roles {
-        Roles {
-            swapped: self.swapped,
-            scroll_held: self.pointing_held & PointingKey::Scroll.bit() != 0,
-            // The half that does not type cannot tell how the wheel turns.
-            smooth: self.leading && (self.host_scroll.is_some() || self.cursor.is_fine()),
-        }
+    /// Whether a pointing device scrolls now: as it is set (`scroll`), the other
+    /// way round while the roles are swapped, and always while a scroll key is
+    /// held.
+    pub(crate) fn scrolls(&self, scroll: bool) -> bool {
+        scroll != self.swapped || self.pointing_held & PointingKey::Scroll.bit() != 0
+    }
+
+    /// Whether scrolling is not bound to whole notches. The half that does not
+    /// type cannot tell how the wheel turns.
+    pub(crate) fn scrolls_smoothly(&self) -> bool {
+        self.leading && (self.host_scroll.is_some() || self.cursor.is_fine())
     }
 
     /// Whether the computer reads the wheel and the horizontal wheel in
@@ -482,9 +480,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             ..
         } = self;
         // This board's own; those of the other half join them below.
-        let moved = core::mem::take(pointers_moved);
-        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> =
-            config.pointers.iter().zip(moved).filter_map(|(pointer, movement)| motion_of(pointer, movement)).collect();
+        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = core::mem::take(pointers_moved).into_iter().collect();
         split.set_buttons(core::mem::take(pointer_buttons));
         let (stored_digest, force) = (self.stored_digest, self.force);
         let (host, uid) = (self.host, self.board.uid);

@@ -95,8 +95,8 @@ How it works since step 2:
   its driver, without the main loop; a trackball has none
 - `PointerAttachment::configure` gives `GestureChannel` its settings; only
   changed tap or glide settings start afresh
-- `Device::roles` says each millisecond whether the roles are swapped, a scroll
-  key is held and scrolling is smooth
+- `Device` says each millisecond whether the pointer scrolls now, and whether
+  scrolling is smooth
 - A glide stops when that changes whether its pointer scrolls. A scroll glide
   stops before its last notches come as single jumps, unless scrolling is smooth
 - `MovementChannel::hand_over` gives `Device` movement and buttons, the same for

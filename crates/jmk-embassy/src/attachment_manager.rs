@@ -13,6 +13,7 @@ use embassy_futures::select::{
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
+use jmk_device::channels::MovementChannel;
 use jmk_proto::{
     DisplayConfig,
     Pointer,
@@ -26,7 +27,6 @@ use crate::display::{
 };
 use crate::pointers::{
     BusStuck,
-    MovementChannel,
     PointerAttachments,
     PointerPort,
 };

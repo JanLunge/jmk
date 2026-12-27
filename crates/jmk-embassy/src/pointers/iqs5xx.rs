@@ -2,7 +2,7 @@
 //! TPS43), on I2C. The chip reports how far the finger moved since its last
 //! cycle, how many fingers touch and where they are;
 //! [`jmk_device::gesture`] turns that into pointing, scrolling and clicks for
-//! this module's [`GestureChannel`]. The chip's own gestures are off.
+//! its [`GestureChannel`]. The chip's own gestures are off.
 //!
 //! The chip talks only in a window that opens once a cycle (every 10 ms
 //! here) and closes with a write to [`END_COMMS`]. Its RDY pin shows the
@@ -27,16 +27,14 @@ use embassy_time::{
     Timer,
 };
 use embedded_hal_async::i2c::I2c;
+use jmk_device::channels::GestureChannel;
 use jmk_device::gesture::{
     Fingers,
     Places,
     MOST_FINGERS,
 };
 
-use crate::pointers::{
-    BusStuck,
-    GestureChannel,
-};
+use crate::pointers::BusStuck;
 
 /// The chip's 7-bit address on I2C.
 const ADDRESS: u8 = 0x74;
@@ -386,6 +384,7 @@ mod tests {
         ErrorType,
         Operation,
     };
+    use jmk_device::channels::MovementChannel;
     use jmk_proto::{
         Bus,
         Chip,
@@ -404,7 +403,6 @@ mod tests {
     };
     use crate::buses::Buses;
     use crate::pointers::{
-        MovementChannel,
         PointerAttachment,
         PointerPort,
     };
@@ -484,6 +482,7 @@ mod tests {
         pointer.settings.push(PointerSetting::TapDragMs(0)).unwrap();
         let Created::Device(trackpad) = PointerAttachment::create(&pointer, &buses) else { panic!("not created") };
         let channel = MovementChannel::default();
+        trackpad.configure(&pointer, &channel);
         block_on(select(trackpad.run(&channel), async {
             while !channel.found() {
                 Timer::after_millis(1).await;

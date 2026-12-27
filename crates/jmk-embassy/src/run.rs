@@ -221,7 +221,7 @@ fn read_channels<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: 
             continue;
         };
         *found = channel.found();
-        channel.hand_over(device, index);
+        channel.hand_over(device);
     }
     device.set_found(found);
 }

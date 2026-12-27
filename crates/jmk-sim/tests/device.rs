@@ -2772,6 +2772,31 @@ fn changed_glide_settings_stop_a_glide_and_the_same_ones_do_not() {
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
 }
 
+/// A key pressed during a glide stops it only if that changes whether the
+/// trackpad points or scrolls.
+#[test]
+fn a_key_stops_a_glide_that_would_change_between_pointing_and_scrolling() {
+    for (scrolls, key, goes_on) in [
+        (false, PointingKey::Scroll, false),
+        (false, PointingKey::SwapRoles, false),
+        (true, PointingKey::Scroll, true),
+        (true, PointingKey::SwapRoles, false),
+    ] {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[pad(scrolls)]));
+        let action = Action::Basic(Basic::Pointing(key));
+        rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [action].into_iter().collect() });
+        rig.run(10);
+        flick(&mut rig, 0, (0, -20), 5);
+        rig.kb.set_key(0, true);
+        rig.run(20);
+        mouse_total(&mut rig);
+        rig.run(200);
+        assert_eq!(mouse_total(&mut rig) != (0, 0, 0, 0), goes_on, "set to scroll: {scrolls}, {key:?}");
+    }
+}
+
 #[test]
 fn a_removed_trackpad_lets_go_of_the_button_it_held() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));

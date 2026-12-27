@@ -5,14 +5,16 @@ use jmk_core::{
     MouseReport,
     Output,
 };
+use jmk_device::channels::{
+    GestureChannel,
+    MovementChannel,
+};
 use jmk_device::display::{
     Frame,
     Screen,
 };
 use jmk_device::gesture::{
     Fingers,
-    Gestures,
-    Movement,
     Places,
 };
 use jmk_device::{
@@ -143,8 +145,10 @@ pub struct VirtualKeyboard {
     radio_change: Option<(Option<bool>, u64)>,
     /// Where two fingers were last on each trackpad.
     two_fingers: [(i32, i32); MAX_POINTERS],
-    /// Of each trackpad, by its place in the list of pointers.
-    gestures: [Gestures; MAX_POINTERS],
+    /// Of each pointing device, by its place in the list of pointers.
+    movements: [MovementChannel; MAX_POINTERS],
+    /// Of each trackpad.
+    gestures: [GestureChannel; MAX_POINTERS],
 }
 
 impl VirtualKeyboard {
@@ -171,6 +175,7 @@ impl VirtualKeyboard {
             radio_part: None,
             radio_change: None,
             two_fingers: [(0, 0); MAX_POINTERS],
+            movements: Default::default(),
             gestures: Default::default(),
         }
     }
@@ -289,9 +294,9 @@ impl VirtualKeyboard {
     pub fn move_pointer(&mut self, index: usize, x: i32, y: i32) {
         let is_ball = self.device.pointers().get(index).is_some_and(|pointer| pointer.wiring.chip == Chip::Pmw33xx);
         if is_ball {
-            self.device.add_movement(index, Movement { x, y, scroll: false }, 0);
+            self.movements[index].moved(x, y);
         } else {
-            self.add_fingers(index, Fingers::One { x, y });
+            self.gestures[index].fingers(Fingers::One { x, y });
         }
     }
 
@@ -307,7 +312,7 @@ impl VirtualKeyboard {
             let mut places = Places::default();
             places[0] = Some((x, y));
             places[1] = Some((x + 100, y));
-            self.add_fingers(index, Fingers::Several { count: 2, places });
+            self.gestures[index].fingers(Fingers::Several { count: 2, places });
         }
     }
 
@@ -315,15 +320,7 @@ impl VirtualKeyboard {
     /// it. Counts on the next millisecond.
     pub fn touch_pointer(&mut self, index: usize, touching: bool) {
         let fingers = if touching { Fingers::One { x: 0, y: 0 } } else { Fingers::Lifted };
-        self.add_fingers(index, fingers);
-    }
-
-    fn add_fingers(&mut self, index: usize, fingers: Fingers) {
-        if let Some(pointer) = self.device.pointers().get(index) {
-            // Settings that came since the last millisecond count already.
-            self.gestures[index].configure(pointer);
-            self.gestures[index].add_fingers(fingers, self.now);
-        }
+        self.gestures[index].fingers(fingers);
     }
 
     /// The computer takes the wheels in steps of 1/120 of a notch, or not.
@@ -343,7 +340,20 @@ impl VirtualKeyboard {
             if self.in_bootloader {
                 continue;
             }
-            let Self { device, host, to_host, link, now, usb, asleep, radio_part, radio_change, gestures, .. } = self;
+            let Self {
+                device,
+                host,
+                to_host,
+                link,
+                now,
+                usb,
+                asleep,
+                radio_part,
+                radio_change,
+                movements,
+                gestures,
+                ..
+            } = self;
             device.set_host(Self::host(*usb, *asleep));
             if let Some(link) = link.as_ref().filter(|link| link.is_radio()) {
                 let wanted = match device.hardware().split.link() {
@@ -371,16 +381,20 @@ impl VirtualKeyboard {
             let mut nowhere = HostLog::default();
             let host = if *usb { host } else { &mut nowhere };
             let event = |event| push(to_host, &DeviceMessage::Event(event));
-            // As the port's main loop does, for every trackpad.
-            for (index, gestures) in gestures.iter_mut().enumerate() {
+            // As the port's attachments and main loop do.
+            for (index, (movement, gestures)) in movements.iter_mut().zip(gestures).enumerate() {
                 let Some(pointer) = device.pointers().get(index) else {
-                    // A removed trackpad takes its gestures along.
-                    *gestures = Gestures::default();
+                    // A removed device takes its channels along.
+                    *movement = MovementChannel::default();
+                    *gestures = GestureChannel::default();
                     continue;
                 };
-                gestures.configure(pointer);
-                let movement = gestures.step(device.roles(), *now);
-                device.add_movement(index, movement, gestures.buttons(*now));
+                movement.configure(pointer);
+                if pointer.wiring.chip != Chip::Pmw33xx {
+                    gestures.configure(pointer);
+                    gestures.step(*now, movement);
+                }
+                movement.hand_over(device);
             }
             // A simulated display is always there.
             device.set_display_found(true);
@@ -447,6 +461,7 @@ impl VirtualKeyboard {
         self.assembler = Assembler::new();
         self.device = boot(&self.pins, &self.flash, self.uid);
         self.device.set_host(Self::host(self.usb, self.asleep));
+        self.movements = Default::default();
         self.gestures = Default::default();
         self.follow_light_pin();
     }

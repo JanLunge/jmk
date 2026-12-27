@@ -211,7 +211,7 @@ trackball ───────────────────────�
 What fingers mean is worked out on the keyboard, not by the chips' own
 gestures. A driver only says what its chip saw: a trackball how far it turned
 (`MovementChannel`), a trackpad which fingers are where (`GestureChannel`).
-Both channels are in `jmk-embassy/src/pointers.rs`. A `GestureChannel` has the
+Both channels are in `jmk-device/src/channels.rs`. A `GestureChannel` has the
 `Gestures` of its trackpad (`jmk-device/src/gesture.rs`), which make pointing,
 two-finger scrolling and clicks of the fingers (one-finger taps are in
 `tap.rs`; a Cirque sees one finger only). `glide.rs` adds inertia, for both
