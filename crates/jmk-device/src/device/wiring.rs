@@ -147,7 +147,6 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             return Err(Error::OutOfRange);
         }
         self.check_pointers(&pointers)?;
-        self.pointing.reconfigure(&self.config.pointers, &pointers);
         self.config.pointers = pointers;
         Ok(Response::Ok)
     }

@@ -44,10 +44,6 @@ use crate::display::{
     Half,
     Screen,
 };
-use crate::gesture::{
-    Fingers,
-    Movement,
-};
 use crate::lights::{
     IndicatorLooks,
     Lights,
@@ -68,10 +64,6 @@ use crate::peer::{
     Taken,
 };
 use crate::pins::Pins;
-use crate::pointing::{
-    Pointing,
-    Roles,
-};
 use crate::probe::Prober;
 use crate::scan::{
     Change,
@@ -178,8 +170,14 @@ pub struct Device<'a, P, F> {
     peer_watch: bool,
     /// Since when the other half is not heard.
     peer_lost: Option<Millis>,
-    /// This board's trackballs and trackpads.
-    pointing: Pointing,
+    /// Which of this board's trackballs and trackpads answer, by their place in
+    /// the configuration; the port says so.
+    pointers_found: [bool; MAX_POINTERS],
+    /// How far they moved since the last poll.
+    pointers_moved: Vec<Motion, MAX_POINTERS>,
+    /// The mouse buttons any of them held since the last poll, one bit each as
+    /// in a mouse report.
+    pointer_buttons: u8,
     /// The display answers; the port says so.
     display_found: bool,
     /// What the indicator lights and the display go by: the active layers
@@ -237,7 +235,6 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         let stored_digest = config.shared_digest();
         // A half first listens for the other one; see `Split::leading`.
         let leading = config.hardware.split == SplitConfig::None;
-        let pointing = Pointing::new(&config.pointers);
         Self {
             board,
             pins,
@@ -274,7 +271,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             peer: Peer::new(),
             peer_watch: false,
             peer_lost: None,
-            pointing,
+            pointers_found: [false; MAX_POINTERS],
+            pointers_moved: Vec::new(),
+            pointer_buttons: 0,
             display_found: false,
             shown: (1, 0),
             swapped: false,
@@ -344,14 +343,28 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
         &self.config.pointers
     }
 
-    /// Movement of the pointing device at `index` of [`Device::pointers`].
-    pub fn add_movement(&mut self, index: usize, movement: Movement) {
-        self.pointing.add_movement(index, movement);
+    /// Movement of one pointing device, if it moved, and the mouse buttons it
+    /// holds now, one bit each as in a mouse report. They count for the next
+    /// [`poll`](Self::poll) only.
+    pub(crate) fn add_movement(&mut self, motion: Option<Motion>, buttons: u8) {
+        if let Some(motion) = motion {
+            // Each attachment moves once between two polls, so they fit.
+            let _ = self.pointers_moved.push(motion);
+        }
+        self.pointer_buttons |= buttons;
     }
 
-    /// What fingers the trackpad at `index` of [`Device::pointers`] saw.
-    pub fn add_fingers(&mut self, index: usize, fingers: Fingers, now: Millis) {
-        self.pointing.add_fingers(index, fingers, now);
+    /// Whether a pointing device scrolls now: as it is set (`scroll`), the other
+    /// way round while the roles are swapped, and always while a scroll key is
+    /// held.
+    pub(crate) fn scrolls(&self, scroll: bool) -> bool {
+        scroll != self.swapped || self.pointing_held & PointingKey::Scroll.bit() != 0
+    }
+
+    /// Whether scrolling is not bound to whole notches. The half that does not
+    /// type cannot tell how the wheel turns.
+    pub(crate) fn scrolls_smoothly(&self) -> bool {
+        self.leading && (self.host_scroll.is_some() || self.cursor.is_fine())
     }
 
     /// Whether the computer reads the wheel and the horizontal wheel in
@@ -362,7 +375,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
 
     /// Which pointing devices answer, by their place in [`Device::pointers`].
     pub fn set_found(&mut self, found: [bool; MAX_POINTERS]) {
-        self.pointing.set_found(&self.config.pointers, found);
+        self.pointers_found = found;
     }
 
     /// The display in force, for the port to drive.
@@ -469,19 +482,13 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             pointing_held,
             scrolled,
             scroll_sent,
-            pointing,
+            pointers_moved,
+            pointer_buttons,
             ..
         } = self;
-        let roles = Roles {
-            swapped: *swapped,
-            scroll_held: *pointing_held & PointingKey::Scroll.bit() != 0,
-            // The half that does not type cannot tell how the wheel turns.
-            smooth: *leading && (host_scrolls || cursor.is_fine()),
-        };
         // This board's own; those of the other half join them below.
-        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> =
-            pointing.step(&config.pointers, roles, now).into_iter().collect();
-        split.set_buttons(pointing.buttons());
+        let mut motions: Vec<Motion, { 2 * MAX_POINTERS + 8 }> = core::mem::take(pointers_moved).into_iter().collect();
+        split.set_buttons(core::mem::take(pointer_buttons));
         let (stored_digest, force) = (self.stored_digest, self.force);
         let (host, uid) = (self.host, self.board.uid);
         // What the indicator lights go by; on the half that does not type,
@@ -605,12 +612,6 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                 let presses = cursor.take_pointing_presses();
                 // The trackball keys that act once per press.
                 let pressed = |key: PointingKey| presses[key as usize];
-                // A glide keeps to the role it started in: a held scroll key
-                // let go, or the roles swapped, stops it.
-                let scroll_key = PointingKey::Scroll.bit();
-                if (keys.pointing ^ *pointing_held) & scroll_key != 0 || pressed(PointingKey::SwapRoles) != 0 {
-                    pointing.stop_glides();
-                }
                 *pointing_held = keys.pointing;
                 // Pressed twice is back where it was.
                 if pressed(PointingKey::SwapRoles) % 2 == 1 {
@@ -769,7 +770,6 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             &self.config.scan,
             &mut self.pins,
         );
-        self.pointing = Pointing::new(&self.config.pointers);
     }
 
     /// Let go of the pins that `Device` drives itself. Call it before the
