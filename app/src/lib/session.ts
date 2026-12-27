@@ -143,7 +143,7 @@ export const onChange = (listener: (session: Session, kind: ChangeKind) => void)
 
 /**
  * Note that the keyboard now holds something its flash does not. A change
- * that cannot be taken back step by step (new wiring, a keymap read from
+ * that cannot be taken back step by step (see `rewired`, a keymap read from
  * elsewhere) starts the list of undo steps afresh.
  */
 export function touch(session: Session, kind: ChangeKind = 'edit'): void {
@@ -565,13 +565,24 @@ export async function fitLayers(session: Session): Promise<void> {
   }
 }
 
+/**
+ * What new wiring means for undo. The halves of a split count their keys one
+ * after the other and may only be reached through their link, so a change to
+ * either cannot be taken back on one half alone.
+ */
+function rewired(before: HardwareConfig, after: HardwareConfig): ChangeKind {
+  if (JSON.stringify(before.split) !== JSON.stringify(after.split)) return 'reset'
+  return after.split === 'None' || localPositions(before) === localPositions(after) ? 'edit' : 'reset'
+}
+
 export async function setHardware(session: Session, hardware: HardwareConfig): Promise<void> {
   await session.client.setHardware(hardware)
+  const kind = rewired(session.hardware, hardware)
   session.hardware = hardware
   session.pressed.clear()
   session.usedLayer.clear()
   await fitLayers(session)
-  touch(session, 'reset')
+  touch(session, kind)
 }
 
 /**
@@ -875,13 +886,14 @@ export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true
     await refresh(session).catch(() => {})
     throw error
   }
+  const kind = rewired(session.hardware, plan.hardware)
   session.hardware = plan.hardware
   session.layout = layout
   session.layers = layers
   session.combos = combos
   session.pressed.clear()
   session.usedLayer.clear()
-  touch(session, 'reset')
+  touch(session, kind)
   return plan.pos
 }
 
