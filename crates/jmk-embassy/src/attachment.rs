@@ -62,8 +62,9 @@ pub trait Attachment<'a, P: PointerPort>: Sized {
     fn create(settings: &Self::Settings, buses: &'a Buses<P>) -> Created<Self>;
     /// Whether these settings are for this very device.
     fn matches(&self, settings: &Self::Settings) -> bool;
-    /// Take on these settings, which match.
-    fn configure(&self, settings: &Self::Settings);
+    /// Take on these settings, which match. Also called for a new device,
+    /// whose channel has no settings yet.
+    fn configure(&self, settings: &Self::Settings, channel: &Self::Channel);
     /// Drive the device, for as long as its bus works.
     async fn run(&self, channel: &Self::Channel) -> BusStuck;
 }
@@ -103,7 +104,7 @@ impl<'a, P: PointerPort, D: Attachment<'a, P>, const N: usize> Category<'a, P, D
     pub fn ensure_configured(&self, wanted: &[D::Settings]) {
         for (number, settings) in wanted.iter().enumerate() {
             if let Some(slot) = self.slots.iter().find(|slot| slot.is(|device| device.matches(settings))) {
-                slot.with(|device| device.configure(settings));
+                slot.configure(settings);
                 continue;
             }
             let Some(free) = self.slots.iter().find(|slot| slot.is_free()) else {
@@ -111,7 +112,10 @@ impl<'a, P: PointerPort, D: Attachment<'a, P>, const N: usize> Category<'a, P, D
                 continue;
             };
             match D::create(settings, self.buses) {
-                Created::Device(device) => free.start(device),
+                Created::Device(device) => {
+                    free.start(device);
+                    free.configure(settings);
+                }
                 Created::NotMine => log::warn!("no driver for device {number}"),
                 Created::Failed(why) => log::warn!("device {number}: {why}"),
             }
@@ -176,6 +180,15 @@ impl<D, C: Default> Slot<D, C> {
     fn start(&self, device: D) {
         self.running.replace(Some(Running { device, channel: C::default() }));
         self.changed.signal(());
+    }
+
+    fn configure<'a, P: PointerPort>(&self, settings: &D::Settings)
+    where
+        D: Attachment<'a, P, Channel = C>,
+    {
+        if let Some(Running { device, channel }) = self.running.borrow().as_ref() {
+            device.configure(settings, channel);
+        }
     }
 
     /// Stop the device and drop it, and its channel with it.
@@ -362,7 +375,8 @@ mod tests {
                     kind: settings.kind,
                     bus: RefCell::new(bus),
                     wires: settings.wires,
-                    speed: Cell::new(settings.speed),
+                    // `configure` sets it, also for a new attachment.
+                    speed: Cell::new(0),
                 }),
                 Err(why) => Created::Failed(why),
             }
@@ -372,7 +386,7 @@ mod tests {
             settings.kind == self.kind && settings.wires == self.wires
         }
 
-        fn configure(&self, settings: &Settings) {
+        fn configure(&self, settings: &Settings, _: &Moved) {
             self.speed.set(settings.speed);
         }
 

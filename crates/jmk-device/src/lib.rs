@@ -8,6 +8,7 @@
 // runs on a keyboard has no unwrap or expect; tests may.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod channels;
 mod config;
 mod cursor;
 mod device;
@@ -19,7 +20,6 @@ mod lights;
 mod link;
 mod peer;
 mod pins;
-pub mod pointing;
 mod probe;
 mod scan;
 mod storage;

@@ -2783,7 +2783,7 @@ fn two_fingers_on_the_other_halfs_trackpad_scroll_on_the_typing_half() {
 }
 
 #[test]
-fn new_pointers_stop_a_glide() {
+fn changed_glide_settings_stop_a_glide_and_the_same_ones_do_not() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     rig.ok(pointers(&[pad(false)]));
@@ -2791,8 +2791,58 @@ fn new_pointers_stop_a_glide() {
     flick(&mut rig, 0, (20, 0), 5);
     rig.ok(pointers(&[pad(false)]));
     mouse_total(&mut rig);
+    rig.run(100);
+    assert!(mouse_total(&mut rig).0 > 0);
+    rig.ok(pointers(&[tuned_pad(&[PointerSetting::GlideFriction(50)])]));
+    mouse_total(&mut rig);
     rig.run(500);
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+}
+
+/// A key pressed during a glide stops it only if that changes whether the
+/// trackpad points or scrolls.
+#[test]
+fn a_key_stops_a_glide_that_would_change_between_pointing_and_scrolling() {
+    for (scrolls, key, goes_on) in [
+        (false, PointingKey::Scroll, false),
+        (false, PointingKey::SwapRoles, false),
+        (true, PointingKey::Scroll, true),
+        (true, PointingKey::SwapRoles, false),
+    ] {
+        let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+        rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+        rig.ok(pointers(&[pad(scrolls)]));
+        let action = Action::Basic(Basic::Pointing(key));
+        rig.ok(Request::SetActions { layer: 0, pos: 0, actions: [action].into_iter().collect() });
+        rig.run(10);
+        flick(&mut rig, 0, (0, -20), 5);
+        rig.kb.set_key(0, true);
+        rig.run(20);
+        mouse_total(&mut rig);
+        rig.run(200);
+        assert_eq!(mouse_total(&mut rig) != (0, 0, 0, 0), goes_on, "set to scroll: {scrolls}, {key:?}");
+    }
+}
+
+#[test]
+fn a_removed_trackpad_lets_go_of_the_button_it_held() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    // A tap, then a touch that stays: a drag.
+    rig.kb.touch_pointer(0, true);
+    rig.run(50);
+    rig.kb.touch_pointer(0, false);
+    rig.run(50);
+    rig.kb.touch_pointer(0, true);
+    rig.run(300);
+    rig.kb.touch_pointer(0, true);
+    rig.run(5);
+    assert_eq!(mouse_buttons(&mut rig).last(), Some(&1));
+    rig.ok(pointers(&[]));
+    rig.run(5);
+    assert_eq!(mouse_buttons(&mut rig).last(), Some(&0));
 }
 
 #[test]

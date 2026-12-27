@@ -12,35 +12,35 @@
 //! - a place in [`jmk_proto::Chip`]
 //! - a line in [`Driver`], and in `create` and `run` of [`PointerAttachment`]
 //!
-//! What a device sees goes into its [`PointerChannel`], where the main loop finds it.
+//! What an attachment sees goes into its [`MovementChannel`], where the main loop
+//! finds it: that of a trackball directly, the fingers on a trackpad through
+//! its [`GestureChannel`].
 //! `docs/internals.md` has a diagram, under "Attachments".
 
 pub mod cirque;
 pub mod iqs5xx;
 pub mod pmw33xx;
 
-use core::cell::{
-    Cell,
-    RefCell,
-};
+use core::future::Future;
 
 use cirque::{
     Cirque,
     OnI2c,
     OnSpi,
 };
-use embedded_hal_async::i2c::I2c;
-use embedded_storage::nor_flash::NorFlash;
-use heapless::Deque;
-use iqs5xx::Iqs5xx;
-use jmk_core::Millis;
-use jmk_device::gesture::{
-    Fingers,
-    Movement,
+use embassy_futures::select::{
+    select,
+    Either,
 };
-use jmk_device::{
-    Device,
-    Pins,
+use embassy_time::{
+    Instant,
+    Timer,
+};
+use embedded_hal_async::i2c::I2c;
+use iqs5xx::Iqs5xx;
+use jmk_device::channels::{
+    GestureChannel,
+    MovementChannel,
 };
 use jmk_proto::{
     Bus,
@@ -75,19 +75,20 @@ pub struct PointerAttachment<'a, P: PointerPort> {
     driver: Driver<'a, P>,
 }
 
-/// Every kind of pointing device, and the bus it is on.
+/// Every kind of pointing device, and the bus it is on. A trackpad has the
+/// gestures of its fingers beside it.
 enum Driver<'a, P: PointerPort> {
     TrackballOnSpi(Pmw33xx<OwnSpi<P>>),
-    CirqueOnSpi(Cirque<OnSpi<OwnSpi<P>>>),
-    CirqueOnI2c(Cirque<OnI2c<SharedI2c<'a, P>>>),
-    AzoteqOnI2c(Iqs5xx<SharedI2c<'a, P>>),
+    CirqueOnSpi(Cirque<OnSpi<OwnSpi<P>>>, GestureChannel),
+    CirqueOnI2c(Cirque<OnI2c<SharedI2c<'a, P>>>, GestureChannel),
+    AzoteqOnI2c(Iqs5xx<SharedI2c<'a, P>>, GestureChannel),
     // NOTE: new driver added here (1 of 4)
 }
 
 // NOTE: it would be nice if we could simplify drivers so that they were each an Attachment
 impl<'a, P: PointerPort> Attachment<'a, P> for PointerAttachment<'a, P> {
     type Settings = Pointer;
-    type Channel = PointerChannel;
+    type Channel = MovementChannel;
 
     fn create(pointer: &Pointer, buses: &'a Buses<P>) -> Created<Self> {
         let driver = match (pointer.wiring.chip, pointer.wiring.bus) {
@@ -95,14 +96,14 @@ impl<'a, P: PointerPort> Attachment<'a, P> for PointerAttachment<'a, P> {
                 Driver::TrackballOnSpi(Pmw33xx::new(buses.spi(pins, pmw33xx::MODE), pointer.cpi))
             }
             (Chip::Cirque, Bus::Spi(pins)) => {
-                Driver::CirqueOnSpi(Cirque::new(OnSpi(buses.spi(pins, cirque::SPI_MODE))))
+                Driver::CirqueOnSpi(Cirque::new(OnSpi(buses.spi(pins, cirque::SPI_MODE))), GestureChannel::default())
             }
             (Chip::Cirque, Bus::I2c(I2cPins { sda, scl })) => match buses.i2c(sda, scl) {
-                Ok(bus) => Driver::CirqueOnI2c(Cirque::new(OnI2c(bus))),
+                Ok(bus) => Driver::CirqueOnI2c(Cirque::new(OnI2c(bus)), GestureChannel::default()),
                 Err(why) => return Created::Failed(why),
             },
             (Chip::Iqs5xx, Bus::I2c(I2cPins { sda, scl })) => match buses.i2c(sda, scl) {
-                Ok(bus) => Driver::AzoteqOnI2c(Iqs5xx::new(bus)),
+                Ok(bus) => Driver::AzoteqOnI2c(Iqs5xx::new(bus), GestureChannel::default()),
                 Err(why) => return Created::Failed(why),
             },
             // These chips do not talk these buses.
@@ -116,20 +117,23 @@ impl<'a, P: PointerPort> Attachment<'a, P> for PointerAttachment<'a, P> {
         self.wiring == pointer.wiring
     }
 
-    fn configure(&self, pointer: &Pointer) {
-        // Only a trackball's chip has settings of its own.
-        if let Driver::TrackballOnSpi(trackball) = &self.driver {
-            trackball.set_cpi(pointer.cpi);
+    fn configure(&self, pointer: &Pointer, channel: &MovementChannel) {
+        channel.configure(pointer);
+        match &self.driver {
+            Driver::TrackballOnSpi(trackball) => trackball.set_cpi(pointer.cpi),
+            Driver::CirqueOnSpi(_, gestures) => gestures.configure(pointer),
+            Driver::CirqueOnI2c(_, gestures) => gestures.configure(pointer),
+            Driver::AzoteqOnI2c(_, gestures) => gestures.configure(pointer),
+            // NOTE: new driver added here (3 of 4)
         }
-        // NOTE: new driver added here (3 of 4)
     }
 
-    async fn run(&self, channel: &PointerChannel) -> BusStuck {
+    async fn run(&self, channel: &MovementChannel) -> BusStuck {
         match &self.driver {
-            Driver::TrackballOnSpi(trackball) => trackball.run(&channel.movement).await,
-            Driver::CirqueOnSpi(trackpad) => trackpad.run(&channel.gestures).await,
-            Driver::CirqueOnI2c(trackpad) => trackpad.run(&channel.gestures).await,
-            Driver::AzoteqOnI2c(trackpad) => trackpad.run(&channel.gestures).await,
+            Driver::TrackballOnSpi(trackball) => trackball.run(channel).await,
+            Driver::CirqueOnSpi(trackpad, gestures) => run_gestures(trackpad.run(gestures), gestures, channel).await,
+            Driver::CirqueOnI2c(trackpad, gestures) => run_gestures(trackpad.run(gestures), gestures, channel).await,
+            Driver::AzoteqOnI2c(trackpad, gestures) => run_gestures(trackpad.run(gestures), gestures, channel).await,
             // NOTE: new driver added here (4 of 4)
         }
     }
@@ -154,100 +158,21 @@ pub trait PointerPort {
     fn open_i2c(&mut self, sda: Pin, scl: Pin) -> Option<Self::I2c>;
 }
 
-/// What a pointing device has for the main loop. It uses one of the two, and
-/// the other stays empty.
-// FIXME: Collapse gestures down, see `Gesture management is collapsed`
-#[derive(Default)]
-pub struct PointerChannel {
-    movement: MovementChannel,
-    gestures: GestureChannel,
-}
-
-impl PointerChannel {
-    /// Whether the device answers on its pins.
-    pub(crate) fn found(&self) -> bool {
-        self.movement.found() || self.gestures.found()
-    }
-
-    /// Hand over what came since the last time, from the pointing device at
-    /// `index` of the keyboard's list.
-    pub(crate) fn hand_over<P: Pins, F: NorFlash>(&self, keyboard: &mut Device<'_, P, F>, index: usize, now: Millis) {
-        keyboard.add_movement(index, self.movement.take());
-        while let Some(fingers) = self.gestures.next() {
-            keyboard.add_fingers(index, fingers, now);
+/// Run a trackpad's `driver`, which reports the fingers to `gestures`, and put
+/// what they mean into `movement`, for as long as the driver runs.
+async fn run_gestures(
+    driver: impl Future<Output = BusStuck>,
+    gestures: &GestureChannel,
+    movement: &MovementChannel,
+) -> BusStuck {
+    let running = async {
+        loop {
+            gestures.step(Instant::now().as_millis(), movement);
+            Timer::after_millis(1).await;
         }
-    }
-}
-
-/// How far a device moved that knows no fingers, such as a trackball.
-#[derive(Default)]
-pub struct MovementChannel {
-    found: Cell<bool>,
-    movement: Cell<Movement>,
-}
-
-impl MovementChannel {
-    pub fn set_found(&self, found: bool) {
-        self.found.set(found);
-    }
-
-    /// It moved this far, in its own counts and axes.
-    pub fn moved(&self, x: i32, y: i32) {
-        let mut movement = self.movement.get();
-        movement.add(Movement { x, y, scroll: false });
-        self.movement.set(movement);
-    }
-
-    fn found(&self) -> bool {
-        self.found.get()
-    }
-
-    /// The movement since the last time.
-    fn take(&self) -> Movement {
-        self.movement.take()
-    }
-}
-
-/// Reports of fingers that wait for the main loop. It takes them every
-/// millisecond, and a chip has one about every ten, so this is plenty.
-const WAITING: usize = 8;
-
-/// The fingers a trackpad saw. What they mean is worked out by the keyboard:
-/// see [`jmk_device::gesture`].
-#[derive(Default)]
-pub struct GestureChannel {
-    found: Cell<bool>,
-    /// Oldest first: a finger that lands and lifts before the main loop
-    /// looks is a tap.
-    fingers: RefCell<Deque<Fingers, WAITING>>,
-}
-
-impl GestureChannel {
-    pub fn set_found(&self, found: bool) {
-        self.found.set(found);
-    }
-
-    /// The fingers on it now.
-    pub fn fingers(&self, now: Fingers) {
-        let mut fingers = self.fingers.borrow_mut();
-        if let Some(last) = fingers.back_mut() {
-            if let Some(joined) = last.joined(now) {
-                *last = joined;
-                return;
-            }
-        }
-        if fingers.is_full() {
-            fingers.pop_front();
-        }
-        let _ = fingers.push_back(now);
-    }
-
-    /// The oldest that the main loop has not taken yet.
-    pub(crate) fn next(&self) -> Option<Fingers> {
-        self.fingers.borrow_mut().pop_front()
-    }
-
-    pub(crate) fn found(&self) -> bool {
-        self.found.get()
+    };
+    match select(driver, running).await {
+        Either::First(stuck) => stuck,
+        Either::Second(never) => never,
     }
 }
