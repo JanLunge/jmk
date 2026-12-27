@@ -85,17 +85,35 @@ trackball ───────────────────────�
 
 Steps:
 
-1. Move the glide and finger state from `Sensor` into `Gestures`; taps and
-   glide work as before
-2. Move `Gestures` into `GestureChannel`, which feeds `MovementChannel`
-3. Potential normalization of structs and methods
+1. (DONE) Move the glide and finger state from `Sensor` into `Gestures`
+2. (DONE) Move `Gestures` into `GestureChannel`, which feeds `MovementChannel`
+3. Potential normalization of structs and methods: see the options below
 
-Open:
+How it works since step 2:
 
-- How and where to cancel a glide, such as when a key swaps pointing and
-  scrolling
-- How `GestureChannel` learns whether the computer takes high-resolution
-  scrolling; without it, a scroll glide has to stop earlier
+- A trackpad's `PointerAttachment` has the `GestureChannel`, and runs it beside
+  its driver, without the main loop; a trackball has none
+- `PointerAttachment::configure` gives `GestureChannel` its settings; only
+  changed tap or glide settings start afresh
+- `Device::roles` says each millisecond whether the roles are swapped, a scroll
+  key is held and scrolling is smooth
+- A glide stops when that changes whether its pointer scrolls. A scroll glide
+  stops before its last notches come as single jumps, unless scrolling is smooth
+- `MovementChannel::hand_over` gives `Device` movement and buttons, the same for
+  a trackball and a trackpad
+
+Options for step 3, none chosen yet:
+
+- A `gesture/` directory: `tap.rs` and `glide.rs` move into it and become
+  private, so that everything goes through `Gestures`. Organizes the code, but
+  leaves the duplicated history
+- One history of a touch: since when, how far, movement held back, too far or
+  too long for a tap. Now `Tap` has it for one finger and `Several` for more.
+  Can change how taps feel
+- `Gestures` tells the glide directly when a finger moves or lifts, instead of
+  `glide_on` and `Finger` working it out at the next step
+- Handle fingers as they arrive, without the queue; needs a clock in the
+  driver's call
 
 ## Steps
 

@@ -2756,13 +2756,17 @@ fn two_fingers_on_the_other_halfs_trackpad_scroll_on_the_typing_half() {
 }
 
 #[test]
-fn new_pointers_stop_a_glide() {
+fn changed_glide_settings_stop_a_glide_and_the_same_ones_do_not() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
     rig.ok(pointers(&[pad(false)]));
     rig.run(10);
     flick(&mut rig, 0, (20, 0), 5);
     rig.ok(pointers(&[pad(false)]));
+    mouse_total(&mut rig);
+    rig.run(100);
+    assert!(mouse_total(&mut rig).0 > 0);
+    rig.ok(pointers(&[tuned_pad(&[PointerSetting::GlideFriction(50)])]));
     mouse_total(&mut rig);
     rig.run(500);
     assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));

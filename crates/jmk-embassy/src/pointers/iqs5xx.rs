@@ -387,13 +387,27 @@ mod tests {
         Operation,
     };
     use jmk_proto::{
+        Bus,
+        Chip,
+        I2cPins,
         Pin,
+        Pointer,
+        PointerSetting,
+        PointerWiring,
         SpiPins,
     };
 
     use super::*;
+    use crate::attachment::{
+        Attachment,
+        Created,
+    };
     use crate::buses::Buses;
-    use crate::pointers::PointerPort;
+    use crate::pointers::{
+        MovementChannel,
+        PointerAttachment,
+        PointerPort,
+    };
     use crate::spi::{
         Mode,
         Spi,
@@ -459,6 +473,31 @@ mod tests {
         }));
         let (none, one) = (Fingers::Lifted, Fingers::One { x: 0, y: 0 });
         assert_eq!([(); 4].map(|()| channel.next()), [Some(none), Some(one), Some(none), None]);
+    }
+
+    #[test]
+    fn a_tap_on_the_chip_arrives_as_a_click_without_the_main_loop() {
+        let count = Cell::new(0);
+        let buses = Buses::new(Tps65(&count));
+        let mut pointer = Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(I2cPins { sda: 2, scl: 3 })));
+        // The click follows at once, and not after the usual wait for a drag.
+        pointer.settings.push(PointerSetting::TapDragMs(0)).unwrap();
+        let Created::Device(trackpad) = PointerAttachment::create(&pointer, &buses) else { panic!("not created") };
+        let channel = MovementChannel::default();
+        block_on(select(trackpad.run(&channel), async {
+            while !channel.found() {
+                Timer::after_millis(1).await;
+            }
+            count.set(1);
+            Timer::after_millis(30).await;
+            count.set(0);
+            let click = async {
+                while channel.buttons() != 0b001 {
+                    Timer::after_millis(1).await;
+                }
+            };
+            assert!(with_timeout(Duration::from_millis(500), click).await.is_ok());
+        }));
     }
 
     #[test]

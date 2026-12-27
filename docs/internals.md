@@ -202,17 +202,22 @@ not read yet.
 From the chip to the pointer:
 
 ```
-driver ──► PointerChannel ──► main loop ──► Device ──► pointer or wheel
-           pointers.rs                      jmk-device: gestures, glide
+fingers ──► GestureChannel ──► MovementChannel ──► Device ──► pointer or wheel
+            taps, scrolling,         ▲
+            glide                    │
+trackball ───────────────────────────┘
 ```
 
 What fingers mean is worked out on the keyboard, not by the chips' own
 gestures. A driver only says what its chip saw: a trackball how far it turned
 (`MovementChannel`), a trackpad which fingers are where (`GestureChannel`).
-`jmk-device/src/pointing.rs` makes movement of both. Fingers go through
-`gesture.rs` first, which makes pointing, two-finger scrolling and clicks of
-them (one-finger taps are in `tap.rs`; a Cirque sees one finger only), and
-`glide.rs` adds inertia, for both pointing and scrolling.
+Both channels are in `jmk-embassy/src/pointers.rs`. A `GestureChannel` has the
+`Gestures` of its trackpad (`jmk-device/src/gesture.rs`), which make pointing,
+two-finger scrolling and clicks of the fingers (one-finger taps are in
+`tap.rs`; a Cirque sees one finger only). `glide.rs` adds inertia, for both
+pointing and scrolling. The movement and buttons go into the
+`MovementChannel`. The trackpad's attachment runs this by itself: the main loop
+and `Device` know nothing about fingers.
 None of them knows which chip it is.
 A glide loses the same share of its speed every step, so it fades out. On a
 wheel that takes whole notches it stops once a notch would take over 100 ms, as

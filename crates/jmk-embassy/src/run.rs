@@ -130,7 +130,7 @@ pub async fn run<P: Pins, F: NorFlash>(
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
-                read_channels(device, channels, now.as_millis());
+                read_channels(device, channels);
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
                 update_display(device, channels);
                 if let Some((at, bootloader)) = reboot_at {
@@ -213,7 +213,7 @@ pub async fn run<P: Pins, F: NorFlash>(
 }
 
 /// Hand the device what its pointing devices saw since the last time.
-fn read_channels<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: &impl Channels, now: Millis) {
+fn read_channels<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: &impl Channels) {
     let mut found = [false; MAX_POINTERS];
     for (index, found) in found.iter_mut().enumerate() {
         let Some(channel) = device.pointers().get(index).and_then(|pointer| channels.pointer_channel_for(pointer))
@@ -221,7 +221,7 @@ fn read_channels<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: 
             continue;
         };
         *found = channel.found();
-        channel.hand_over(device, index, now);
+        channel.hand_over(device, index);
     }
     device.set_found(found);
 }

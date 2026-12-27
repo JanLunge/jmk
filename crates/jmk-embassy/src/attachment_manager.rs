@@ -26,8 +26,8 @@ use crate::display::{
 };
 use crate::pointers::{
     BusStuck,
+    MovementChannel,
     PointerAttachments,
-    PointerChannel,
     PointerPort,
 };
 use crate::wiring::{
@@ -71,12 +71,12 @@ impl<'a, P: PointerPort> AttachmentManager<'a, P> {
 /// Where the main loop finds the channels of the devices that run. A port that
 /// runs none gives it `()`.
 pub trait Channels {
-    fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, PointerChannel>>;
+    fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, MovementChannel>>;
     fn display_channel_for(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>>;
 }
 
 impl<P: PointerPort> Channels for AttachmentManager<'_, P> {
-    fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, PointerChannel>> {
+    fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, MovementChannel>> {
         self.pointer_attachments.channel_for(pointer)
     }
 
@@ -86,7 +86,7 @@ impl<P: PointerPort> Channels for AttachmentManager<'_, P> {
 }
 
 impl Channels for () {
-    fn pointer_channel_for(&self, _: &Pointer) -> Option<Ref<'_, PointerChannel>> {
+    fn pointer_channel_for(&self, _: &Pointer) -> Option<Ref<'_, MovementChannel>> {
         None
     }
 
