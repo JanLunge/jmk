@@ -478,7 +478,7 @@ mod tests {
         let count = Cell::new(0);
         let buses = Buses::new(Tps65(&count));
         let mut pointer = Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(I2cPins { sda: 2, scl: 3 })));
-        // The click follows at once, and not after the usual wait for a drag.
+        // The button lets go soon, and is not held in case of a drag.
         pointer.settings.push(PointerSetting::TapDragMs(0)).unwrap();
         let Created::Device(trackpad) = PointerAttachment::create(&pointer, &buses) else { panic!("not created") };
         let channel = MovementChannel::default();
@@ -496,6 +496,8 @@ mod tests {
                 }
             };
             assert!(with_timeout(Duration::from_millis(500), click).await.is_ok());
+            Timer::after_millis(100).await;
+            assert_eq!(channel.buttons(), 0);
         }));
     }
 

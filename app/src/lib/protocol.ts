@@ -393,9 +393,9 @@ export interface PointerWiring {
  * slows). GlideSpeedThreshold: counts per 10 ms a finger needs at the lift
  * to glide (default 10; 65535 never). TapMs: a tap is shorter (default 200;
  * 0 no taps). TapTravel: counts a tap may move (default 10). TapDragMs: how
- * long after a tap a moving touch drags and a second tap double-clicks; the
- * click waits this long (default 200; 0 no drags, click at once). Rotation: tenths
- * of a degree, -1800 to 1800, not used yet.
+ * long after a tap a moving touch drags; a tap holds the button this long, or
+ * until the next tap (default 200; 0 no drags). Rotation: tenths of a degree,
+ * -1800 to 1800, not used yet.
  */
 export type PointerSetting =
   | { GlideFriction: number }

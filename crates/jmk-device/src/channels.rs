@@ -202,7 +202,7 @@ mod tests {
     fn a_trackpads_gestures_come_out_as_movement_and_buttons() {
         let pins = I2cPins { sda: 2, scl: 3 };
         let mut pointer = Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(pins)));
-        // A tap clicks at once, if the settings arrive.
+        // A tap lets go of the button soon, if the settings arrive.
         pointer.settings.push(PointerSetting::TapDragMs(0)).unwrap();
         let (gestures, movement) = (GestureChannel::default(), MovementChannel::default());
         gestures.configure(&pointer);
@@ -213,10 +213,16 @@ mod tests {
         gestures.step(1000, &movement);
         assert_eq!(movement.buttons(), 0b001);
         assert!(movement.found());
+        gestures.step(1100, &movement);
+        assert_eq!(movement.buttons(), 0);
 
         // A trackpad that stops answering holds nothing.
+        gestures.fingers(Fingers::One { x: 0, y: 0 });
+        gestures.fingers(Fingers::Lifted);
+        gestures.step(1200, &movement);
+        assert_eq!(movement.buttons(), 0b001);
         gestures.set_found(false);
-        gestures.step(1001, &movement);
+        gestures.step(1201, &movement);
         assert_eq!(movement.buttons(), 0);
         assert!(!movement.found());
 

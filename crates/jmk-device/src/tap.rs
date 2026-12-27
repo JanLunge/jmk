@@ -4,10 +4,12 @@
 //! more than [`TapConfig::tap_travel`] is a tap. QMK taps on time alone; the
 //! travel limit keeps a quick flick from clicking.
 //!
-//! The click waits [`TapConfig::drag_ms`] for what comes next: nothing, and
-//! the first button clicks; a second quick tap, and it double-clicks; a touch
-//! that moves (or stays), and the button holds while the finger drags, until
-//! it lifts (to select text, say). With a drag time of 0 a tap clicks at once.
+//! A tap presses the button as it lifts, and holds it for
+//! [`TapConfig::drag_ms`] to see what comes next: nothing, and the button lets
+//! go; another tap, and it lets go and clicks again; a touch that moves (or
+//! stays), and the button stays held while the finger drags, until it lifts (to
+//! select text, say). With a drag time of 0 nothing drags, and a tap only
+//! clicks.
 //!
 //! While a touch could still be a tap, its movement is held back, so a tap
 //! does not nudge the pointer. Once the finger has moved or stayed too long
@@ -21,9 +23,10 @@ use jmk_proto::{
     PointerSetting,
 };
 
-/// How long a tap holds the button, so the computer sees a press and a
-/// release in reports of their own.
-pub(crate) const CLICK_MS: Millis = 20;
+/// How long a click holds the button at least, and lets go of it before the
+/// next one. Linux (libinput) takes a button that is up for less than 25 ms for
+/// a switch that bounces, and makes one click of two.
+pub(crate) const CLICK_MS: Millis = 40;
 
 /// The mouse buttons of taps, as in a mouse report.
 pub(crate) const LEFT_BUTTON: u8 = 0b001;
@@ -37,8 +40,8 @@ pub struct TapConfig {
     pub tap_ms: Millis,
     /// Counts a finger may move during a tap.
     pub tap_travel: i32,
-    /// How long after a tap a touch that moves drags and a second tap
-    /// double-clicks; the tap's click waits this long. 0: no drags.
+    /// How long after a tap a touch that moves drags; the tap holds the button
+    /// this long. 0: no drags.
     pub drag_ms: Millis,
 }
 
@@ -76,10 +79,10 @@ enum State {
     /// A finger is on the pad: since when, how far it moved, and whether it
     /// came down soon after a tap (a second tap, or the start of a drag).
     Touch { since: Millis, travel: i32, after_tap: bool },
-    /// A tap lifted then. A touch within the drag time is a second tap or a
-    /// drag; without one, it clicks once.
+    /// A tap lifted then. The button is held for the drag time: a touch until
+    /// then is another tap or a drag.
     Tapped { at: Millis },
-    /// Tap, then touch and move: the button is held until the finger lifts.
+    /// Tap, then touch and move: the button stays held until the finger lifts.
     Dragging,
 }
 
@@ -92,11 +95,9 @@ pub(crate) struct Tap {
     /// it no longer can.
     held: (i32, i32),
     moving: bool,
-    /// Clicks still to send, of which button, from when: each holds it for
-    /// [`CLICK_MS`], then lets go as long.
-    clicks: u8,
+    /// The button last pressed, and from when.
     button: u8,
-    clicks_from: Millis,
+    pressed_at: Millis,
 }
 
 impl Tap {
@@ -148,12 +149,14 @@ impl Tap {
         };
         self.state = State::Idle;
         match tap {
-            // The second of two quick taps: a double click.
-            Some(true) => self.send(2, LEFT_BUTTON, now),
-            // It waits for what comes next; with no drag time, it clicks now.
-            Some(false) => {
+            // The tap before still holds the button: let go of it first.
+            Some(true) => {
+                self.click(LEFT_BUTTON, now + CLICK_MS);
                 self.state = State::Tapped { at: now };
-                self.settle(now);
+            }
+            Some(false) => {
+                self.click(LEFT_BUTTON, now);
+                self.state = State::Tapped { at: now };
             }
             None => {}
         }
@@ -162,13 +165,9 @@ impl Tap {
     }
 
     /// This touch is no tap after all (a second finger came down). What it
-    /// moved is dropped; a tap just before it still clicks. Returns whether it
-    /// could still have been a tap.
-    pub fn cancel(&mut self, now: Millis) -> bool {
-        self.settle(now);
-        if let State::Tapped { .. } | State::Touch { after_tap: true, .. } = self.state {
-            self.click(LEFT_BUTTON, now);
-        }
+    /// moved is dropped; the button of a tap just before it lets go. Returns
+    /// whether it could still have been a tap.
+    pub fn cancel(&mut self) -> bool {
         self.state = State::Idle;
         self.held = (0, 0);
         !core::mem::take(&mut self.moving)
@@ -182,45 +181,34 @@ impl Tap {
     /// The buttons a tap holds now, one bit each as in a mouse report.
     pub fn buttons(&mut self, now: Millis) -> u8 {
         self.settle(now);
-        if self.state == State::Dragging {
-            return LEFT_BUTTON;
-        }
-        if self.clicks == 0 {
+        if now < self.pressed_at {
             return 0;
         }
-        let since = now.saturating_sub(self.clicks_from);
-        if since / (2 * CLICK_MS) >= self.clicks as Millis {
-            self.clicks = 0;
-            return 0;
-        }
-        // Pressed in the first half of each click, let go in the second.
-        if since % (2 * CLICK_MS) < CLICK_MS {
+        let held = match self.state {
+            State::Tapped { .. } | State::Touch { after_tap: true, .. } | State::Dragging => true,
+            State::Touch { after_tap: false, .. } | State::Idle => now - self.pressed_at < CLICK_MS,
+        };
+        if held {
             self.button
         } else {
             0
         }
     }
 
-    /// A tap that nothing followed within the drag time clicks once, when
-    /// that time is up.
+    /// A tap that nothing followed within the drag time lets go of the button.
     fn settle(&mut self, now: Millis) {
         if let State::Tapped { at } = self.state {
             if now - at >= self.config.drag_ms {
-                self.click(LEFT_BUTTON, at + self.config.drag_ms);
                 self.state = State::Idle;
             }
         }
     }
 
-    /// Click a button once.
+    /// Press a button at `from`. It lets go after [`CLICK_MS`], unless a tap or
+    /// a drag holds it for longer.
     pub fn click(&mut self, button: u8, from: Millis) {
-        self.send(1, button, from);
-    }
-
-    fn send(&mut self, count: u8, button: u8, from: Millis) {
-        self.clicks = count;
         self.button = button;
-        self.clicks_from = from;
+        self.pressed_at = from;
     }
 }
 
@@ -264,10 +252,10 @@ mod tests {
     }
 
     #[test]
-    fn a_short_touch_clicks_once_when_the_drag_time_is_up() {
+    fn a_tap_presses_at_once_and_lets_go_when_the_drag_time_is_up() {
         let mut tap = Tap::new(TapConfig::DEFAULT);
         let lift = touch(&mut tap, 1000, 80, 0);
-        assert_eq!(edges(&mut tap, lift, lift + 1000), [(lift + DRAG, 1), (lift + DRAG + CLICK_MS, 0)]);
+        assert_eq!(edges(&mut tap, lift, lift + 1000), [(lift, 1), (lift + DRAG, 0)]);
     }
 
     #[test]
@@ -324,29 +312,74 @@ mod tests {
         assert_eq!(tap.touching(1, -1, 1030), (1, -1));
     }
 
-    #[test]
-    fn two_quick_taps_double_click() {
+    /// The presses and releases of `count` taps of 60 ms with `gap` ms between
+    /// them, from the lift of the first.
+    fn quick_taps(count: u64, gap: Millis) -> std::vec::Vec<(Millis, u8)> {
         let mut tap = Tap::new(TapConfig::DEFAULT);
-        touch(&mut tap, 1000, 50, 0);
-        let lift = touch(&mut tap, 1100, 50, 0);
-        let click = |at: Millis| [(at, 1), (at + CLICK_MS, 0)];
-        let expected: std::vec::Vec<_> = click(lift).into_iter().chain(click(lift + 2 * CLICK_MS)).collect();
-        assert_eq!(edges(&mut tap, lift, lift + 1000), expected);
+        let first_lift = 1060;
+        let mut edges = std::vec::Vec::new();
+        let mut last = 0;
+        for now in 1000..4000 {
+            let (touch, at) = ((now - 1000) / (60 + gap), (now - 1000) % (60 + gap));
+            if touch < count && at < 60 {
+                tap.touching(0, 0, now);
+            } else if touch < count && at == 60 {
+                tap.lifted(now);
+            }
+            let buttons = tap.buttons(now);
+            if buttons != last {
+                edges.push((now - first_lift, buttons));
+                last = buttons;
+            }
+        }
+        edges
+    }
+
+    #[test]
+    fn every_quick_tap_clicks() {
+        // The button lets go as the next tap lifts, and is pressed again.
+        assert_eq!(quick_taps(2, 100), [(0, 1), (160, 0), (200, 1), (360, 0)]);
+        assert_eq!(quick_taps(3, 100), [(0, 1), (160, 0), (200, 1), (320, 0), (360, 1), (520, 0)]);
+        for gap in [15, 50, 100, 150, 190, 250, 400] {
+            for count in 1..=5 {
+                let edges = quick_taps(count, gap);
+                assert_eq!(edges.len() as u64, 2 * count, "{count} taps, {gap} ms between them: {edges:?}");
+                for up in edges.windows(2).filter(|pair| pair[0].1 == 0) {
+                    assert!(up[1].0 - up[0].0 >= CLICK_MS, "{count} taps, {gap} ms between them: {edges:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_can_follow_any_number_of_quick_taps() {
+        for taps in 1..=4 {
+            let mut tap = Tap::new(TapConfig::DEFAULT);
+            let mut at = 1000;
+            for _ in 0..taps {
+                at = touch(&mut tap, at, 60, 0) + 100;
+            }
+            tap.touching(0, 0, at);
+            assert_eq!(tap.touching(20, 0, at + 10), (20, 0));
+            assert_eq!(tap.buttons(at + 10), 1, "{taps} taps before it");
+            tap.touching(5, 0, at + 1000);
+            assert_eq!(tap.buttons(at + 1000), 1, "{taps} taps before it");
+            tap.lifted(at + 1010);
+            assert_eq!(tap.buttons(at + 1010), 0);
+        }
     }
 
     #[test]
     fn tap_then_touch_and_move_drags_until_the_lift() {
         let mut tap = Tap::new(TapConfig::DEFAULT);
         let first = touch(&mut tap, 1000, 50, 0);
-        assert_eq!(tap.buttons(first + 10), 0);
-        // Down again soon, then moving: past the travel limit it drags.
+        assert_eq!(tap.buttons(first + 10), 1);
+        // Down again soon, then moving: the button stays held.
         tap.touching(0, 0, 1100);
         let mut passed = 0;
         for step in 1..=20 {
             passed += tap.touching(4, 0, 1100 + step * 10).0;
-            if step >= 3 {
-                assert_eq!(tap.buttons(1100 + step * 10), 1, "held while dragging, step {step}");
-            }
+            assert_eq!(tap.buttons(1100 + step * 10), 1, "held while dragging, step {step}");
         }
         assert_eq!(passed, 80);
         tap.lifted(1310);
@@ -369,7 +402,7 @@ mod tests {
     fn a_touch_after_the_drag_time_is_a_move() {
         let mut tap = Tap::new(TapConfig::DEFAULT);
         let lift = touch(&mut tap, 1000, 50, 0);
-        // The click comes and goes, then a new touch moves without a button.
+        // The button lets go, then a new touch moves without it.
         assert_eq!(edges(&mut tap, lift, lift + DRAG + 100).len(), 2);
         let at = lift + DRAG + 200;
         tap.touching(0, 0, at);
@@ -403,8 +436,8 @@ mod tests {
         let mut tap = Tap::new(TapConfig { drag_ms: 0, ..TapConfig::DEFAULT });
         let lift = touch(&mut tap, 1000, 50, 0);
         assert_eq!(edges(&mut tap, lift, lift + 1000), [(lift, 1), (lift + CLICK_MS, 0)]);
-        // Down again at once and moving: a move, not a drag.
-        let at = lift + 1;
+        // Down again right after the click and moving: a move, not a drag.
+        let at = lift + CLICK_MS;
         tap.touching(0, 0, at);
         for step in 1..=10 {
             tap.touching(4, 0, at + step * 10);
