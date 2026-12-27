@@ -13,9 +13,13 @@ use embassy_futures::select::{
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
+use heapless::Vec;
 use jmk_proto::{
+    Chip,
     DisplayConfig,
+    FoundSensor,
     Pointer,
+    MAX_FOUND_SENSORS,
 };
 
 use crate::attachment::Category;
@@ -68,14 +72,37 @@ impl<'a, P: PointerPort> AttachmentManager<'a, P> {
     }
 }
 
-/// Where the main loop finds the channels of the devices that run. A port that
-/// runs none gives it `()`.
+/// Where the main loop finds the channels of the devices that run, and others
+/// on their buses. A port that runs none gives it `()`.
+// One thread runs the keyboard: see `Attachment`.
+#[allow(async_fn_in_trait)]
 pub trait Channels {
+    /// The devices on the I2C buses in use, besides the `configured` ones,
+    /// which are not asked: their drivers are talking to them. Asks only for
+    /// devices that a category has a driver for.
+    async fn find_on_buses_in_use(&self, configured: &[FoundSensor]) -> Vec<FoundSensor, MAX_FOUND_SENSORS>;
     fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, PointerChannel>>;
     fn display_channel_for(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>>;
 }
 
 impl<P: PointerPort> Channels for AttachmentManager<'_, P> {
+    async fn find_on_buses_in_use(&self, configured: &[FoundSensor]) -> Vec<FoundSensor, MAX_FOUND_SENSORS> {
+        let mut all_found = Vec::new();
+        for (sda, scl) in self.buses.i2c_in_use() {
+            let Ok(mut bus) = self.buses.i2c(sda, scl) else { continue };
+            let pointers = Chip::ALL.into_iter().filter_map(|chip| chip.address());
+            for address in pointers.chain(DisplayConfig::ADDRESSES) {
+                let device = FoundSensor { address, sda, scl };
+                if !configured.contains(&device) && bus.answers(address).await {
+                    // Has room for every address on two buses, which is as
+                    // many as a chip has.
+                    let _ = all_found.push(device);
+                }
+            }
+        }
+        all_found
+    }
+
     fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, PointerChannel>> {
         self.pointer_attachments.channel_for(pointer)
     }
@@ -86,6 +113,10 @@ impl<P: PointerPort> Channels for AttachmentManager<'_, P> {
 }
 
 impl Channels for () {
+    async fn find_on_buses_in_use(&self, _: &[FoundSensor]) -> Vec<FoundSensor, MAX_FOUND_SENSORS> {
+        Vec::new()
+    }
+
     fn pointer_channel_for(&self, _: &Pointer) -> Option<Ref<'_, PointerChannel>> {
         None
     }

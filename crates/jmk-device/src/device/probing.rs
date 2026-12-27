@@ -6,8 +6,10 @@ use heapless::Vec;
 use jmk_core::Output;
 use jmk_proto::{
     Error,
+    FoundSensor,
     Pin,
     Response,
+    MAX_FOUND_SENSORS,
     MAX_PROBE_PINS,
 };
 
@@ -36,13 +38,14 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
         Ok(Response::Ok)
     }
 
-    pub(super) fn find_sensors(&mut self) -> Result<Response, Error> {
+    /// The I2C devices that answer on pins that are not in use.
+    pub fn search_free_pins(&mut self) -> Result<Vec<FoundSensor, MAX_FOUND_SENSORS>, Error> {
         let Some(rule) = self.pins.i2c_pins() else { return Err(Error::Unsupported) };
         if !matches!(self.mode, Mode::Typing) {
             return Err(Error::Unsupported);
         }
         let free = self.free_pins();
-        Ok(Response::Sensors(crate::i2c::find(&mut self.pins, free, rule)))
+        Ok(crate::i2c::find(&mut self.pins, free, rule))
     }
 
     pub(super) fn hold_low(&mut self, pin: Pin, out: &mut impl Output) -> Result<Response, Error> {

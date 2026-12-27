@@ -12,6 +12,7 @@ use embassy_time::{
     Timer,
 };
 use embedded_storage::nor_flash::NorFlash;
+use heapless::Vec;
 use jmk_core::{
     Millis,
     Output,
@@ -31,8 +32,10 @@ use jmk_proto::{
     DeviceMessage,
     Error,
     Event,
+    FoundSensor,
     Request,
     Response,
+    MAX_FOUND_SENSORS,
     MAX_POINTERS,
 };
 
@@ -168,6 +171,10 @@ pub async fn run<P: Pins, F: NorFlash>(
                         log_from = on.then_some(0);
                         Response::Ok
                     }
+                    Ok(Request::FindSensors) => match find_sensors(device, channels).await {
+                        Ok(all_found) => Response::Sensors(all_found),
+                        Err(error) => Response::Error(error),
+                    },
                     Ok(request) => device.handle(request, &mut out),
                     Err(_) => Response::Error(Error::Malformed),
                 };
@@ -210,6 +217,36 @@ pub async fn run<P: Pins, F: NorFlash>(
             reboot_at = Some((Instant::now() + Duration::from_millis(100), bootloader));
         }
     }
+}
+
+/// The devices on free pins and on the I2C buses in use, besides the
+/// configured ones.
+async fn find_sensors<P: Pins, F: NorFlash>(
+    device: &mut Device<'_, P, F>,
+    channels: &impl Channels,
+) -> Result<Vec<FoundSensor, MAX_FOUND_SENSORS>, Error> {
+    let mut all_found = device.search_free_pins()?;
+    for found in channels.find_on_buses_in_use(&configured_on_i2c(device)).await {
+        // Those past the most that a response holds are left out.
+        let _ = all_found.push(found);
+    }
+    Ok(all_found)
+}
+
+/// The configured pointers and display that are on I2C.
+fn configured_on_i2c<P: Pins, F: NorFlash>(device: &Device<'_, P, F>) -> Vec<FoundSensor, { MAX_POINTERS + 1 }> {
+    let mut configured = Vec::new();
+    for pointer in device.pointers() {
+        if let (Some((sda, scl)), Some(address)) = (pointer.wiring.i2c(), pointer.wiring.address()) {
+            let _ = configured.push(FoundSensor { address, sda, scl });
+        }
+    }
+    if let Some(display) = device.display() {
+        if let Some((sda, scl)) = display.i2c() {
+            let _ = configured.push(FoundSensor { address: display.address, sda, scl });
+        }
+    }
+    configured
 }
 
 /// Hand the device what its pointing devices saw since the last time.
@@ -307,11 +344,17 @@ mod tests {
         /// How often an I2C bus was opened: once each time a trackpad alone
         /// on it starts.
         buses_opened: Cell<usize>,
+        /// The address at which a display answers on every bus.
+        display: Cell<Option<u8>>,
     }
 
     impl ChipPins {
         fn new() -> Self {
-            Self { connected: RefCell::new([Connected::ToKeys; PINS]), buses_opened: Cell::new(0) }
+            Self {
+                connected: RefCell::new([Connected::ToKeys; PINS]),
+                buses_opened: Cell::new(0),
+                display: Cell::new(None),
+            }
         }
 
         fn connect(&self, pins: I2cPins, to: Connected) {
@@ -343,6 +386,9 @@ mod tests {
             }
         }
         fn settle(&mut self) {}
+        fn i2c_pins(&self) -> Option<(u64, u64)> {
+            Some((0b0101_0101, 0b1010_1010))
+        }
     }
 
     impl<'a> PointerPort for &'a ChipPins {
@@ -359,7 +405,7 @@ mod tests {
         }
     }
 
-    /// An I2C bus on which nothing answers. It has its pins until it is dropped.
+    /// An I2C bus on which nothing but the display answers. It has its pins until it is dropped.
     struct EmptyBus<'a> {
         chip: &'a ChipPins,
         pins: I2cPins,
@@ -376,8 +422,16 @@ mod tests {
     }
 
     impl I2c for EmptyBus<'_> {
-        async fn transaction(&mut self, _: u8, _: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
-            Err(ErrorKind::Other)
+        async fn transaction(&mut self, address: u8, operations: &mut [Operation<'_>]) -> Result<(), ErrorKind> {
+            if self.chip.display.get() != Some(address) {
+                return Err(ErrorKind::Other);
+            }
+            for operation in operations {
+                if let Operation::Read(bytes) = operation {
+                    bytes.fill(0x68);
+                }
+            }
+            Ok(())
         }
     }
 
@@ -452,7 +506,7 @@ mod tests {
     async fn ask(config: &ConfigQueues, request: Request) -> Response {
         // A frame takes at least this long over USB.
         Timer::after_millis(1).await;
-        let mut frames = Vec::new();
+        let mut frames = std::vec::Vec::new();
         frame::encode(&request, |frame| frames.push(*frame)).unwrap();
         for frame in frames {
             config.from_usb(frame).await;
@@ -483,6 +537,26 @@ mod tests {
             ask(&config, Request::GetPointers).await;
             assert_eq!(chip.of(pins), [Connected::ToKeys; 2]);
         });
+    }
+
+    #[test]
+    fn a_display_on_the_bus_of_a_trackpad_is_found() {
+        let chip = ChipPins::new();
+        chip.display.set(Some(0x3C));
+        let config = ConfigQueues::new();
+        run_with(&chip, &config, async {
+            let trackpad = Pointer::new(PointerWiring::new(PointerChip::Iqs5xx, Bus::I2c(I2cPins { sda: 2, scl: 3 })));
+            assert_eq!(ask(&config, Request::SetPointers([trackpad].into_iter().collect())).await, Response::Ok);
+            ask(&config, Request::GetPointers).await;
+
+            let found = FoundSensor { address: 0x3C, sda: 2, scl: 3 };
+            assert_eq!(ask(&config, Request::FindSensors).await, Response::Sensors([found].into_iter().collect()));
+
+            assert_eq!(ask(&config, Request::SetDisplay(Some(DisplayConfig::new(2, 3)))).await, Response::Ok);
+            assert_eq!(ask(&config, Request::FindSensors).await, Response::Sensors(Vec::new()));
+        });
+        // The trackpad kept its bus, and the display shares it.
+        assert_eq!(chip.buses_opened.get(), 1);
     }
 
     /// How often the driver of a trackpad starts when `setting` is changed

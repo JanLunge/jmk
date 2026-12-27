@@ -15,6 +15,11 @@ use core::fmt;
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_time::{
+    with_timeout,
+    Duration,
+    Timer,
+};
 use embedded_hal_async::i2c::{
     Error,
     ErrorKind,
@@ -22,6 +27,7 @@ use embedded_hal_async::i2c::{
     I2c,
     Operation,
 };
+use heapless::Vec;
 use jmk_proto::{
     Pin,
     SpiPins,
@@ -36,6 +42,13 @@ use crate::spi::{
 
 /// Every pointing device and the display on a bus of its own.
 const MAX_BUSES: usize = MAX_POINTERS + 1;
+
+/// An Azoteq trackpad now and then does not answer although it is there, so
+/// an address is asked this many times, with a pause between.
+const ASK_TRIES: usize = 5;
+const ASK_PAUSE: Duration = Duration::from_millis(3);
+/// Longest wait for one answer, the turns of the other devices included.
+const ASK_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub struct Buses<P: PointerPort> {
     port: RefCell<P>,
@@ -84,6 +97,11 @@ impl<P: PointerPort> Buses<P> {
         *bus = Some(self.port.borrow_mut().open_i2c(sda, scl).ok_or(no_bus)?);
         room.pins.set(pins);
         Ok(SharedI2c::new(self, room))
+    }
+
+    /// The data and clock pins of the I2C buses that devices have.
+    pub fn i2c_in_use(&self) -> Vec<(Pin, Pin), MAX_BUSES> {
+        self.i2c.iter().filter(|bus| bus.users.get() != 0).filter_map(|bus| bus.pins.get()).collect()
     }
 
     /// Close the I2C buses that no device has any more, which lets their
@@ -136,6 +154,18 @@ impl<'a, P: PointerPort> SharedI2c<'a, P> {
     fn new(buses: &'a Buses<P>, shared: &'a I2cBus<P::I2c>) -> Self {
         shared.users.set(shared.users.get() + 1);
         Self { buses, shared }
+    }
+
+    /// Whether a device answers at this address.
+    pub async fn answers(&mut self, address: u8) -> bool {
+        for _ in 0..ASK_TRIES {
+            let mut byte = [0u8];
+            if let Ok(Ok(())) = with_timeout(ASK_TIMEOUT, self.read(address, &mut byte)).await {
+                return true;
+            }
+            Timer::after(ASK_PAUSE).await;
+        }
+        false
     }
 
     /// Close the bus and open it again, which frees it if it is stuck.

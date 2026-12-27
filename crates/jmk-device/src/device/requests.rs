@@ -191,7 +191,9 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 }
                 Ok(Response::Ok)
             }
-            Request::FindSensors => self.find_sensors(),
+            // `jmk_embassy::run` answers this itself, and asks on the buses in use
+            // too. It only gets here when passed on over the split cable.
+            Request::FindSensors => self.search_free_pins().map(Response::Sensors),
             Request::HoldLow(Some(pin)) => self.hold_low(pin, out),
             // `jmk_embassy::run` answers this itself, from its log. It only gets here
             // without one: in the simulator, or passed on over the split cable.
