@@ -118,7 +118,7 @@ test('split keyboard: new boards are found, flashed and joined without questions
   // One board can still be set up by itself.
   await page.click('[data-test=set-up-alone]')
   await page.click('[data-test=next]')
-  await expect(page.locator('h1')).toHaveText('Press every key once.')
+  await expect(page.locator('[data-test=keys-heading]')).toHaveText('Press every key once.')
 })
 
 test('split keyboard: a copy that ends in an error although the halves restart still sets them up together', async ({ page }) => {
@@ -145,7 +145,7 @@ test('split setup waits for the second half', async ({ page }) => {
   await expect(guide.locator('[data-test=cable-need-both]')).toBeVisible()
   // Going back, the board is set up on its own as before.
   await page.click('[data-test=back]')
-  await expect(page.locator('h1')).toHaveText('Press every key once.')
+  await expect(page.locator('[data-test=keys-heading]')).toHaveText('Press every key once.')
 
   // With both halves open every step ticks off by itself.
   await page.goto('/')
