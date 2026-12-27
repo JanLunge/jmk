@@ -2773,6 +2773,27 @@ fn changed_glide_settings_stop_a_glide_and_the_same_ones_do_not() {
 }
 
 #[test]
+fn a_removed_trackpad_lets_go_of_the_button_it_held() {
+    let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
+    rig.ok(Request::SetHardware(direct(&[2, 3, 4])));
+    rig.ok(pointers(&[pad(false)]));
+    rig.run(10);
+    // A tap, then a touch that stays: a drag.
+    rig.kb.touch_pointer(0, true);
+    rig.run(50);
+    rig.kb.touch_pointer(0, false);
+    rig.run(50);
+    rig.kb.touch_pointer(0, true);
+    rig.run(300);
+    rig.kb.touch_pointer(0, true);
+    rig.run(5);
+    assert_eq!(mouse_buttons(&mut rig).last(), Some(&1));
+    rig.ok(pointers(&[]));
+    rig.run(5);
+    assert_eq!(mouse_buttons(&mut rig).last(), Some(&0));
+}
+
+#[test]
 fn a_trackpads_pins_are_its_own() {
     let mut rig = Rig::new(Wiring::direct(&[2, 3, 4]));
     rig.ok(Request::SetHardware(direct(&[2, 3, 4])));

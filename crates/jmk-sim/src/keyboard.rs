@@ -373,7 +373,12 @@ impl VirtualKeyboard {
             let event = |event| push(to_host, &DeviceMessage::Event(event));
             // As the port's main loop does, for every trackpad.
             for (index, gestures) in gestures.iter_mut().enumerate() {
-                let Some(pointer) = device.pointers().get(index) else { continue };
+                let Some(pointer) = device.pointers().get(index) else {
+                    // A removed trackpad takes its gestures along.
+                    *gestures = Gestures::default();
+                    device.add_movement(index, Movement::default(), 0);
+                    continue;
+                };
                 gestures.configure(pointer);
                 let movement = gestures.step(device.roles(), *now);
                 device.add_movement(index, movement, gestures.buttons(*now));

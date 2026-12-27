@@ -38,17 +38,6 @@ impl Pointing {
         Self { sensors: core::array::from_fn(|_| Sensor::default()) }
     }
 
-    /// Start afresh with the pointers `after` in place of `before`: nothing
-    /// stays held. A device that keeps its wiring still answers.
-    pub fn reconfigure(&mut self, before: &[Pointer], after: &[Pointer]) {
-        let mut new = Self::new();
-        for (sensor, pointer) in new.sensors.iter_mut().zip(after) {
-            let old = before.iter().position(|old| old.wiring == pointer.wiring);
-            sensor.found = old.is_some_and(|index| self.found(index));
-        }
-        *self = new;
-    }
-
     pub fn found(&self, index: usize) -> bool {
         self.sensors.get(index).is_some_and(|sensor| sensor.found)
     }
@@ -117,18 +106,7 @@ impl Sensor {
 
 #[cfg(test)]
 mod tests {
-    use jmk_proto::{
-        Bus,
-        Chip,
-        I2cPins,
-        PointerWiring,
-    };
-
     use super::*;
-
-    fn pad(sda: u8) -> Pointer {
-        Pointer::new(PointerWiring::new(Chip::Iqs5xx, Bus::I2c(I2cPins { sda, scl: sda + 1 })))
-    }
 
     #[test]
     fn a_device_that_stops_answering_holds_nothing() {
@@ -140,17 +118,5 @@ mod tests {
         assert_eq!(pointing.buttons(), 0b001);
         pointing.set_found([false; MAX_POINTERS]);
         assert_eq!(pointing.buttons(), 0);
-    }
-
-    #[test]
-    fn a_device_that_keeps_its_wiring_still_answers_in_another_place() {
-        let (first, second) = (pad(2), pad(4));
-        let before = [first, second.clone()];
-        let mut pointing = Pointing::new();
-        let mut found = [false; MAX_POINTERS];
-        found[1] = true;
-        pointing.set_found(found);
-        pointing.reconfigure(&before, &[second]);
-        assert!(pointing.found(0) && !pointing.found(1));
     }
 }
