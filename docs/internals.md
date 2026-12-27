@@ -181,7 +181,8 @@ A `Category` keeps the devices that run the same as the ones that are
 configured, and starts and stops only those that differ. What it runs is an
 `AttachedDevice`. Devices on the same two pins share an I2C bus. Each has a
 channel, through which it and the main loop (`run.rs`) exchange data. The files
-are in `crates/jmk-embassy/src`.
+are in `crates/jmk-embassy/src`, what is special to a chip in its directories
+`pointers` and `display`.
 
 ## Trackballs and trackpads
 
@@ -192,8 +193,8 @@ bus (`PointerWiring`):
 
 - a trackball's sensor on SPI
 - a Cirque on I2C or on SPI as its module is set (one driver,
-  `jmk-embassy/src/cirque.rs`, over either bus behind its `Registers`)
-- an Azoteq on I2C (`jmk-embassy/src/iqs5xx.rs`)
+  `jmk-embassy/src/pointers/cirque.rs`, over either bus behind its `Registers`)
+- an Azoteq on I2C (`jmk-embassy/src/pointers/iqs5xx.rs`)
 
 Each may have a ready pin, which counts as used but which the drivers do
 not read yet.
@@ -236,7 +237,7 @@ is clocked by hand (`crates/jmk-embassy/src/spi.rs`), as the SPI blocks only
 reach fixed pins; the port only supplies the four pins
 (`firmware/rp2040/src/spi.rs`). The clock's mode is chosen when the device
 is opened (mode 3 for the PMW), so other SPI chips can use the same code.
-The driver itself (`crates/jmk-embassy/src/pmw33xx.rs`) is shared by every
+The driver itself (`crates/jmk-embassy/src/pointers/pmw33xx.rs`) is shared by every
 Embassy port. It wakes the sensor, tells the models apart by their product
 ID, sets the sensitivity and reads a motion burst once a millisecond. A burst
 that moves further than a hand could in the time since the last one is a

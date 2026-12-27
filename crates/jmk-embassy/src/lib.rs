@@ -12,13 +12,10 @@
 
 pub mod attached;
 pub mod buses;
-pub mod cirque;
 pub mod devices;
 pub mod display;
-pub mod iqs5xx;
 pub mod link;
 pub mod logger;
-pub mod pmw33xx;
 pub mod pointers;
 pub mod queue;
 pub mod run;

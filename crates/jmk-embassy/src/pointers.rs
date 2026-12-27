@@ -15,14 +15,24 @@
 //! What a device sees goes into its [`Report`], where the main loop finds it.
 //! `docs/internals.md` has a diagram, under "Attached devices".
 
+pub mod cirque;
+pub mod iqs5xx;
+pub mod pmw33xx;
+
 use core::cell::{
     Cell,
     RefCell,
 };
 
+use cirque::{
+    Cirque,
+    OnI2c,
+    OnSpi,
+};
 use embedded_hal_async::i2c::I2c;
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Deque;
+use iqs5xx::Iqs5xx;
 use jmk_core::Millis;
 use jmk_device::gesture::{
     Fingers,
@@ -42,6 +52,7 @@ use jmk_proto::{
     SpiPins,
     MAX_POINTERS,
 };
+use pmw33xx::Pmw33xx;
 
 use crate::attached::{
     AttachedDevice,
@@ -52,17 +63,6 @@ use crate::buses::{
     Buses,
     OwnSpi,
     SharedI2c,
-};
-use crate::cirque::{
-    self,
-    Cirque,
-    OnI2c,
-    OnSpi,
-};
-use crate::iqs5xx::Iqs5xx;
-use crate::pmw33xx::{
-    self,
-    Pmw33xx,
 };
 use crate::spi::{
     Mode,
