@@ -27,8 +27,8 @@ use crate::display::{
 use crate::pointers::{
     BusStuck,
     PointerAttachments,
+    PointerChannel,
     PointerPort,
-    Report,
 };
 use crate::wiring::{
     Parts,
@@ -70,27 +70,27 @@ impl<'a, P: PointerPort> AttachmentManager<'a, P> {
 
 /// Where the main loop finds the channels of the devices that run. A port that
 /// runs none gives it `()`.
-pub trait Reports {
-    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>>;
-    fn display(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>>;
+pub trait Channels {
+    fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, PointerChannel>>;
+    fn display_channel_for(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>>;
 }
 
-impl<P: PointerPort> Reports for AttachmentManager<'_, P> {
-    fn report_for(&self, pointer: &Pointer) -> Option<Ref<'_, Report>> {
+impl<P: PointerPort> Channels for AttachmentManager<'_, P> {
+    fn pointer_channel_for(&self, pointer: &Pointer) -> Option<Ref<'_, PointerChannel>> {
         self.pointer_attachments.channel_for(pointer)
     }
 
-    fn display(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>> {
+    fn display_channel_for(&self, display: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>> {
         self.display_attachments.channel_for(display)
     }
 }
 
-impl Reports for () {
-    fn report_for(&self, _: &Pointer) -> Option<Ref<'_, Report>> {
+impl Channels for () {
+    fn pointer_channel_for(&self, _: &Pointer) -> Option<Ref<'_, PointerChannel>> {
         None
     }
 
-    fn display(&self, _: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>> {
+    fn display_channel_for(&self, _: &DisplayConfig) -> Option<Ref<'_, DisplayChannel>> {
         None
     }
 }

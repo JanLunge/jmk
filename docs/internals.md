@@ -202,13 +202,13 @@ not read yet.
 From the chip to the pointer:
 
 ```
-driver ──► Report ──► main loop ──► Device ──► pointer or wheel
-           pointers.rs              jmk-device: gestures, glide
+driver ──► PointerChannel ──► main loop ──► Device ──► pointer or wheel
+           pointers.rs                      jmk-device: gestures, glide
 ```
 
 What fingers mean is worked out on the keyboard, not by the chips' own
 gestures. A driver only says what its chip saw: a trackball how far it turned
-(`MovementReport`), a trackpad which fingers are where (`GestureReport`).
+(`MovementChannel`), a trackpad which fingers are where (`GestureChannel`).
 `jmk-device/src/pointing.rs` makes movement of both. Fingers go through
 `gesture.rs` first, which makes pointing, two-finger scrolling and clicks of
 them (one-finger taps are in `tap.rs`; a Cirque sees one finger only), and

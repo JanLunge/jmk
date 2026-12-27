@@ -2,7 +2,7 @@
 //! TPS43), on I2C. The chip reports how far the finger moved since its last
 //! cycle, how many fingers touch and where they are;
 //! [`jmk_device::gesture`] turns that into pointing, scrolling and clicks for
-//! this module's [`GestureReport`]. The chip's own gestures are off.
+//! this module's [`GestureChannel`]. The chip's own gestures are off.
 //!
 //! The chip talks only in a window that opens once a cycle (every 10 ms
 //! here) and closes with a write to [`END_COMMS`]. Its RDY pin shows the
@@ -35,7 +35,7 @@ use jmk_device::gesture::{
 
 use crate::pointers::{
     BusStuck,
-    GestureReport,
+    GestureChannel,
 };
 
 /// The chip's 7-bit address on I2C.
@@ -161,14 +161,14 @@ impl<B: I2c> Iqs5xx<B> {
     /// A chip that does not answer is tried again every second. Ends only
     /// when a transfer does not end: retrying on that bus would not help.
     #[allow(clippy::await_holding_refcell_ref)]
-    pub async fn run(&self, report: &GestureReport) -> BusStuck {
+    pub async fn run(&self, channel: &GestureChannel) -> BusStuck {
         let bus = &mut *self.bus.borrow_mut();
         loop {
             let problem = match start(bus).await {
                 Ok(module) => {
                     log::info!("trackpad found: {module:?}");
-                    report.set_found(true);
-                    let Err(problem) = track(report, bus).await;
+                    channel.set_found(true);
+                    let Err(problem) = track(channel, bus).await;
                     log::warn!("lost the trackpad: {}", Described(&problem));
                     problem
                 }
@@ -177,7 +177,7 @@ impl<B: I2c> Iqs5xx<B> {
                     problem
                 }
             };
-            report.set_found(false);
+            channel.set_found(false);
             if let Problem::Timeout = problem {
                 return BusStuck;
             }
@@ -312,8 +312,8 @@ fn is_nowhere(finger: &[u8]) -> bool {
     position(finger).is_some_and(|(x, y)| x == NOWHERE as i32 || -y == NOWHERE as i32)
 }
 
-/// Hand every cycle's fingers to `report` until something goes wrong.
-async fn track<B: I2c>(report: &GestureReport, bus: &mut B) -> Result<core::convert::Infallible, Problem<B::Error>> {
+/// Hand every cycle's fingers to `channel` until something goes wrong.
+async fn track<B: I2c>(channel: &GestureChannel, bus: &mut B) -> Result<core::convert::Infallible, Problem<B::Error>> {
     let mut ticker = Ticker::every(POLL);
     let mut heard = Instant::now();
     loop {
@@ -329,7 +329,7 @@ async fn track<B: I2c>(report: &GestureReport, bus: &mut B) -> Result<core::conv
         if cycle.restarted {
             return Err(Problem::Restarted);
         }
-        report.fingers(cycle.fingers);
+        channel.fingers(cycle.fingers);
     }
 }
 
@@ -447,9 +447,9 @@ mod tests {
         let count = Cell::new(0);
         let buses = Buses::new(Tps65(&count));
         let trackpad = Iqs5xx::new(buses.i2c(2, 3).unwrap());
-        let report = GestureReport::default();
-        block_on(select(trackpad.run(&report), async {
-            while !report.found() {
+        let channel = GestureChannel::default();
+        block_on(select(trackpad.run(&channel), async {
+            while !channel.found() {
                 Timer::after_millis(1).await;
             }
             for fingers in [0, 1, 0] {
@@ -458,7 +458,7 @@ mod tests {
             }
         }));
         let (none, one) = (Fingers::Lifted, Fingers::One { x: 0, y: 0 });
-        assert_eq!([(); 4].map(|()| report.next()), [Some(none), Some(one), Some(none), None]);
+        assert_eq!([(); 4].map(|()| channel.next()), [Some(none), Some(one), Some(none), None]);
     }
 
     #[test]

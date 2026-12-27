@@ -12,7 +12,7 @@
 //! - a place in [`jmk_proto::Chip`]
 //! - a line in [`Driver`], and in `create` and `run` of [`PointerAttachment`]
 //!
-//! What a device sees goes into its [`Report`], where the main loop finds it.
+//! What a device sees goes into its [`PointerChannel`], where the main loop finds it.
 //! `docs/internals.md` has a diagram, under "Attachments".
 
 pub mod cirque;
@@ -87,7 +87,7 @@ enum Driver<'a, P: PointerPort> {
 // NOTE: it would be nice if we could simplify drivers so that they were each an Attachment
 impl<'a, P: PointerPort> Attachment<'a, P> for PointerAttachment<'a, P> {
     type Settings = Pointer;
-    type Channel = Report;
+    type Channel = PointerChannel;
 
     fn create(pointer: &Pointer, buses: &'a Buses<P>) -> Created<Self> {
         let driver = match (pointer.wiring.chip, pointer.wiring.bus) {
@@ -124,12 +124,12 @@ impl<'a, P: PointerPort> Attachment<'a, P> for PointerAttachment<'a, P> {
         // NOTE: new driver added here (3 of 4)
     }
 
-    async fn run(&self, report: &Report) -> BusStuck {
+    async fn run(&self, channel: &PointerChannel) -> BusStuck {
         match &self.driver {
-            Driver::TrackballOnSpi(trackball) => trackball.run(&report.movement).await,
-            Driver::CirqueOnSpi(trackpad) => trackpad.run(&report.gestures).await,
-            Driver::CirqueOnI2c(trackpad) => trackpad.run(&report.gestures).await,
-            Driver::AzoteqOnI2c(trackpad) => trackpad.run(&report.gestures).await,
+            Driver::TrackballOnSpi(trackball) => trackball.run(&channel.movement).await,
+            Driver::CirqueOnSpi(trackpad) => trackpad.run(&channel.gestures).await,
+            Driver::CirqueOnI2c(trackpad) => trackpad.run(&channel.gestures).await,
+            Driver::AzoteqOnI2c(trackpad) => trackpad.run(&channel.gestures).await,
             // NOTE: new driver added here (4 of 4)
         }
     }
@@ -158,12 +158,12 @@ pub trait PointerPort {
 /// the other stays empty.
 // FIXME: Collapse gestures down, see `Gesture management is collapsed`
 #[derive(Default)]
-pub struct Report {
-    movement: MovementReport,
-    gestures: GestureReport,
+pub struct PointerChannel {
+    movement: MovementChannel,
+    gestures: GestureChannel,
 }
 
-impl Report {
+impl PointerChannel {
     /// Whether the device answers on its pins.
     pub(crate) fn found(&self) -> bool {
         self.movement.found() || self.gestures.found()
@@ -181,12 +181,12 @@ impl Report {
 
 /// How far a device moved that knows no fingers, such as a trackball.
 #[derive(Default)]
-pub struct MovementReport {
+pub struct MovementChannel {
     found: Cell<bool>,
     movement: Cell<Movement>,
 }
 
-impl MovementReport {
+impl MovementChannel {
     pub fn set_found(&self, found: bool) {
         self.found.set(found);
     }
@@ -215,14 +215,14 @@ const WAITING: usize = 8;
 /// The fingers a trackpad saw. What they mean is worked out by the keyboard:
 /// see [`jmk_device::gesture`].
 #[derive(Default)]
-pub struct GestureReport {
+pub struct GestureChannel {
     found: Cell<bool>,
     /// Oldest first: a finger that lands and lifts before the main loop
     /// looks is a tap.
     fingers: RefCell<Deque<Fingers, WAITING>>,
 }
 
-impl GestureReport {
+impl GestureChannel {
     pub fn set_found(&self, found: bool) {
         self.found.set(found);
     }

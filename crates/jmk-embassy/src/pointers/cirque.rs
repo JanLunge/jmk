@@ -1,6 +1,6 @@
 //! A Cirque Pinnacle trackpad (1CA027, as on the GlidePoint modules), in
 //! absolute mode. The chip reports where the finger is and how firmly it
-//! touches, and when it lifts, which goes into this module's [`GestureReport`];
+//! touches, and when it lifts, which goes into this module's [`GestureChannel`];
 //! [`jmk_device::gesture`] turns it into pointing and clicks. The chip sees
 //! one finger only, so it never scrolls or taps with two. Knowing when a
 //! finger lifts is what inertia needs; relative mode, where the chip taps by
@@ -32,7 +32,7 @@ use jmk_device::gesture::Fingers;
 
 use crate::pointers::{
     BusStuck,
-    GestureReport,
+    GestureChannel,
 };
 use crate::spi::{
     Mode,
@@ -183,22 +183,22 @@ impl<B: Registers> Cirque<B> {
     }
 
     #[allow(clippy::await_holding_refcell_ref)]
-    pub async fn run(&self, report: &GestureReport) -> BusStuck {
-        drive(&mut *self.bus.borrow_mut(), report).await
+    pub async fn run(&self, channel: &GestureChannel) -> BusStuck {
+        drive(&mut *self.bus.borrow_mut(), channel).await
     }
 }
 
 /// A chip that does not answer is tried again every second. Ends only when a
 /// transfer does not end: retrying on that bus would not help.
-async fn drive(bus: &mut impl Registers, report: &GestureReport) -> BusStuck {
+async fn drive(bus: &mut impl Registers, channel: &GestureChannel) -> BusStuck {
     // The chip needs a moment after power-up before it talks.
     Timer::after_millis(50).await;
     loop {
         let problem = match start(bus).await {
             Ok(()) => {
                 log::info!("trackpad found");
-                report.set_found(true);
-                let Err(problem) = read(report, bus).await;
+                channel.set_found(true);
+                let Err(problem) = read(channel, bus).await;
                 log::warn!("lost the trackpad: {}", Described(&problem));
                 problem
             }
@@ -207,7 +207,7 @@ async fn drive(bus: &mut impl Registers, report: &GestureReport) -> BusStuck {
                 problem
             }
         };
-        report.set_found(false);
+        channel.set_found(false);
         if let Problem::Timeout = problem {
             return BusStuck;
         }
@@ -316,9 +316,9 @@ async fn wait_for<R: Registers>(bus: &mut R, register: u8, bits: u8) -> Result<(
 /// is retried on the next poll: the chip now and then does not acknowledge.
 const GIVE_UP: u32 = 10;
 
-/// Hand every packet to `report` until something goes wrong.
+/// Hand every packet to `channel` until something goes wrong.
 async fn read<R: Registers>(
-    report: &GestureReport,
+    channel: &GestureChannel,
     bus: &mut R,
 ) -> Result<core::convert::Infallible, Problem<R::Error>> {
     let mut ticker = Ticker::every(POLL);
@@ -376,7 +376,7 @@ async fn read<R: Registers>(
                         Fingers::One { x, y }
                     }
                 };
-                report.fingers(fingers);
+                channel.fingers(fingers);
             }
             Err(problem) => {
                 failed += 1;

@@ -25,7 +25,7 @@ use jmk_proto::SensorModel;
 
 use crate::pointers::{
     BusStuck,
-    MovementReport,
+    MovementChannel,
 };
 use crate::spi::{
     Mode,
@@ -68,13 +68,13 @@ impl<B: Spi> Pmw33xx<B> {
 
     /// Never ends: the sensor's bus is driven pin by pin and cannot get stuck.
     #[allow(clippy::await_holding_refcell_ref)]
-    pub async fn run(&self, report: &MovementReport) -> BusStuck {
+    pub async fn run(&self, channel: &MovementChannel) -> BusStuck {
         let bus = &mut *self.bus.borrow_mut();
         loop {
             let model = start(bus).await;
-            report.set_found(model.is_some());
+            channel.set_found(model.is_some());
             if let Some(model) = model {
-                follow(bus, report, model, &self.wanted_cpi).await;
+                follow(bus, channel, model, &self.wanted_cpi).await;
             }
             Timer::after_secs(1).await;
         }
@@ -113,7 +113,7 @@ async fn set_resolution(bus: &mut impl Spi, model: SensorModel, cpi: u16) {
 /// Read the movement once a millisecond and hand it to the main loop, with
 /// the sensor set to the `wanted_cpi`, also when that changes. Returns if the
 /// sensor stops answering sensibly.
-async fn follow(bus: &mut impl Spi, report: &MovementReport, model: SensorModel, wanted_cpi: &Cell<u16>) {
+async fn follow(bus: &mut impl Spi, channel: &MovementChannel, model: SensorModel, wanted_cpi: &Cell<u16>) {
     // What the sensor is set to.
     let mut set_to = None;
     let mut ticker = Ticker::every(Duration::from_millis(1));
@@ -146,7 +146,7 @@ async fn follow(bus: &mut impl Spi, report: &MovementReport, model: SensorModel,
         bus.select(false);
         Timer::after_micros(1).await;
         match read_burst(&burst) {
-            Burst::Moved(x, y) if plausible(x, y, cpi, since) => report.moved(x, y),
+            Burst::Moved(x, y) if plausible(x, y, cpi, since) => channel.moved(x, y),
             // A misread burst: one bad byte makes a leap, often the wrong way.
             Burst::Moved(..) => {
                 in_burst = false;
@@ -272,8 +272,8 @@ mod tests {
 
     #[test]
     fn the_sensitivity_reaches_the_sensor_at_the_start_and_when_it_changes() {
-        let (mut bus, report, wanted_cpi) = (Still::default(), MovementReport::default(), Cell::new(800));
-        block_on(select(follow(&mut bus, &report, SensorModel::Pmw3360, &wanted_cpi), async {
+        let (mut bus, channel, wanted_cpi) = (Still::default(), MovementChannel::default(), Cell::new(800));
+        block_on(select(follow(&mut bus, &channel, SensorModel::Pmw3360, &wanted_cpi), async {
             Timer::after_millis(5).await;
             wanted_cpi.set(1600);
             Timer::after_millis(20).await;

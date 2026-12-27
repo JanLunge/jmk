@@ -72,27 +72,27 @@ All touchpad processing in one place, as it all needs the same short history:
 when a finger landed, how far and how fast it moved, whether it lifted.
 
 ```
-     GestureReport                 MovementReport
+     GestureChannel                MovementChannel
 fingers ──► gestures ──► glide ──► movement ──► pointer or wheel
                                       ▲
 trackball ────────────────────────────┘
 ```
 
 - Driver: reads the chip, says where the fingers are
-- `GestureReport`: keeps the history; taps, scrolling, glide and their settings
-- `MovementReport`: gets movement and buttons, from a trackball or from
-  `GestureReport`; knows nothing about fingers
+- `GestureChannel`: keeps the history; taps, scrolling, glide and their settings
+- `MovementChannel`: gets movement and buttons, from a trackball or from
+  `GestureChannel`; knows nothing about fingers
 
 Steps:
 
-1. Move it all behind `GestureReport`; taps and glide work as before
+1. Move it all behind `GestureChannel`; taps and glide work as before
 2. Merge the separate bits of history, where that is simpler
 
 Open:
 
 - How and where to cancel a glide, such as when a key swaps pointing and
   scrolling
-- How `GestureReport` learns whether the computer takes high-resolution
+- How `GestureChannel` learns whether the computer takes high-resolution
   scrolling; without it, a scroll glide has to stop earlier
 
 ## Steps

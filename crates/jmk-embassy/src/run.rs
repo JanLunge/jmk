@@ -36,7 +36,7 @@ use jmk_proto::{
     MAX_POINTERS,
 };
 
-use crate::attachment_manager::Reports;
+use crate::attachment_manager::Channels;
 use crate::queue::ConfigQueues;
 use crate::wiring::{
     Parts,
@@ -82,7 +82,7 @@ pub async fn run<P: Pins, F: NorFlash>(
     mut link: impl Link,
     config: &ConfigQueues,
     wiring: &Wiring,
-    reports: &impl Reports,
+    channels: &impl Channels,
     chip: Chip<impl FnMut(), impl Fn() -> HostState>,
 ) -> ! {
     let Chip { mut feed_watchdog, host, reboot, sleep } = chip;
@@ -130,9 +130,9 @@ pub async fn run<P: Pins, F: NorFlash>(
                 device.set_host(host());
                 device.set_locks(crate::usb::locks());
                 device.set_fine_wheel(crate::usb::fine_wheel());
-                take_reports(device, reports, now.as_millis());
+                read_channels(device, channels, now.as_millis());
                 device.poll(now.as_millis(), &mut out, &mut link, |event| send(&DeviceMessage::Event(event)));
-                update_display(device, reports);
+                update_display(device, channels);
                 if let Some((at, bootloader)) = reboot_at {
                     if now >= at {
                         reboot(bootloader);
@@ -213,21 +213,22 @@ pub async fn run<P: Pins, F: NorFlash>(
 }
 
 /// Hand the device what its pointing devices saw since the last time.
-fn take_reports<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, reports: &impl Reports, now: Millis) {
+fn read_channels<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: &impl Channels, now: Millis) {
     let mut found = [false; MAX_POINTERS];
     for (index, found) in found.iter_mut().enumerate() {
-        let Some(report) = device.pointers().get(index).and_then(|pointer| reports.report_for(pointer)) else {
+        let Some(channel) = device.pointers().get(index).and_then(|pointer| channels.pointer_channel_for(pointer))
+        else {
             continue;
         };
-        *found = report.found();
-        report.hand_over(device, index, now);
+        *found = channel.found();
+        channel.hand_over(device, index, now);
     }
     device.set_found(found);
 }
 
 /// Hand the display what it is to show, and the device whether it answers.
-fn update_display<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, reports: &impl Reports) {
-    let channel = device.display().and_then(|display| reports.display(display));
+fn update_display<P: Pins, F: NorFlash>(device: &mut Device<'_, P, F>, channels: &impl Channels) {
+    let channel = device.display().and_then(|display| channels.display_channel_for(display));
     if let Some(channel) = &channel {
         channel.set_screen(device.screen());
         channel.set_picture(device.picture_revision(), device.display_picture());
