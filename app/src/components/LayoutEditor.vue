@@ -21,7 +21,7 @@ const FIELDS = { x: 'Left', y: 'Top', w: 'Width', h: 'Height', r: 'Angle °' } a
 type Field = keyof typeof FIELDS
 const copy = (layout: KeyGeometry[]): KeyGeometry[] => layout.map((key) => (key.second ? { ...key, second: { ...key.second } } : { ...key }))
 
-const draft = ref(copy(props.session.layout))
+const draft = ref(copy(props.session.settings.layout))
 /** The part of the picture shown. It only changes between gestures, so keys do not slide away mid-drag. */
 const frame = ref(bounds(draft.value))
 const followPresses = ref(true)
@@ -59,7 +59,7 @@ const heading = computed(() => (only.value === undefined ? (picked.value.length 
 
 // The layout on the keyboard can change underneath (an undo, the other half added).
 watch(
-  () => props.session.layout,
+  () => props.session.settings.layout,
   (layout) => {
     if (dragging) return
     draft.value = copy(layout)
@@ -74,7 +74,7 @@ function commit() {
   const tidy = normalised(draft.value.map(tidySecond))
   draft.value = copy(tidy)
   frame.value = bounds(tidy)
-  if (JSON.stringify(tidy) !== JSON.stringify(props.session.layout)) attempt(() => setLayout(props.session, tidy))
+  if (JSON.stringify(tidy) !== JSON.stringify(props.session.settings.layout)) attempt(() => setLayout(props.session, tidy))
 }
 
 /** Put a knob on the selected key, or take the one there off again. */

@@ -40,9 +40,9 @@ const selected = computed<number | undefined>({
   get: () => selection.value[selection.value.length - 1],
   set: (pos) => (selection.value = pos === undefined ? [] : [pos]),
 })
-watch(() => props.session.layers.length, (count) => (layer.value = Math.min(layer.value, count - 1)))
+watch(() => props.session.settings.layers.length, (count) => (layer.value = Math.min(layer.value, count - 1)))
 
-const actions = computed(() => props.session.layers[layer.value] ?? [])
+const actions = computed(() => props.session.settings.layers[layer.value] ?? [])
 const keyLegend = (pos: number) => layerLegend(props.session, layer.value, pos)
 /** While arranging, every key also says which position of the keymap it is. */
 const boardLegend = (pos: number) => {
@@ -69,9 +69,9 @@ const held = computed(() => {
 const layerActive = (index: number) => props.session.layerAware && (props.session.activeLayers & (1 << index)) !== 0
 
 /** Knob directions live after this half's switches in the keymap. */
-const knobs = computed(() => knobsAt(localPositions(props.session.hardware), props.session.hardware.encoders.length))
+const knobs = computed(() => knobsAt(localPositions(props.session.settings.hardware), props.session.settings.hardware.encoders.length))
 /** Knobs without a place in the picture get buttons under it. */
-const looseKnobs = computed(() => knobs.value.filter((knob) => !hasKey(props.session.layout[knob.ccw])))
+const looseKnobs = computed(() => knobs.value.filter((knob) => !hasKey(props.session.settings.layout[knob.ccw])))
 
 /** The picker's change, on every selected key: as one edit, and for a change to part of a key, each key keeps the rest of what it does. */
 async function change(action: Action, each?: (before: Action) => Action) {
@@ -194,9 +194,9 @@ const countingLayers = ref(false)
 async function changeLayers(by: number) {
   if (countingLayers.value) return
   countingLayers.value = true
-  await attempt(() => setLayerCount(props.session, props.session.layers.length + by))
+  await attempt(() => setLayerCount(props.session, props.session.settings.layers.length + by))
   countingLayers.value = false
-  if (by > 0) layer.value = props.session.layers.length - 1
+  if (by > 0) layer.value = props.session.settings.layers.length - 1
   view.value = 'edit'
 }
 /** The dialog of whole keymaps usual for this keyboard's shape. */
@@ -213,7 +213,7 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
       <div class="layers row" data-test="layers">
         <TransitionGroup name="pop">
           <button
-            v-for="(_, index) in session.layers"
+            v-for="(_, index) in session.settings.layers"
             :key="index"
             class="layer"
             :class="{ on: view !== 'all' && layer === index, live: index > 0 && layerActive(index) }"
@@ -231,8 +231,8 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
             <svg v-if="view === 'edit' && layer === index" class="more" :class="{ open: coloring }" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5" /></svg>
           </button>
         </TransitionGroup>
-        <button class="btn small ghost" title="Add a layer" :disabled="countingLayers || session.layers.length >= maxLayers" data-test="add-layer" @click="addLayer">+</button>
-        <button v-if="session.layers.length > 1" class="btn small ghost" title="Remove the last layer" :disabled="countingLayers" data-test="remove-layer" @click="removeLayer">−</button>
+        <button class="btn small ghost" title="Add a layer" :disabled="countingLayers || session.settings.layers.length >= maxLayers" data-test="add-layer" @click="addLayer">+</button>
+        <button v-if="session.settings.layers.length > 1" class="btn small ghost" title="Remove the last layer" :disabled="countingLayers" data-test="remove-layer" @click="removeLayer">−</button>
         <span class="grow" />
         <!-- Helpers for filling in the keys; they only make sense while doing that. -->
         <template v-if="view === 'edit'">
@@ -289,7 +289,7 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
                   v-for="(color, index) in LAYER_COLORS"
                   :key="color.name"
                   class="color"
-                  :class="{ on: layerColorNumber(session.layerColors, layer) === index + 1 }"
+                  :class="{ on: layerColorNumber(session.settings.layerColors, layer) === index + 1 }"
                   :style="{ background: color.hex }"
                   :title="color.name"
                   :data-test="'color-' + (index + 1)"
@@ -298,10 +298,10 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
               </div>
               <span v-if="!canColorLayers(session)" class="muted small">Update the firmware under Hardware for the keyboard to remember it.</span>
             </div>
-            <div v-if="layer > 0 && session.layers.length > 3 && canJoinLayers(session)" class="col part">
+            <div v-if="layer > 0 && session.settings.layers.length > 3 && canJoinLayers(session)" class="col part">
               <span class="muted small">Also on while these are on together</span>
               <div class="row swatches">
-                <template v-for="(_, other) in session.layers" :key="other">
+                <template v-for="(_, other) in session.settings.layers" :key="other">
                   <button v-if="other > 0 && other !== layer" class="btn small" :class="{ primary: joined & (1 << other) }" :data-test="'join-' + other" @click="toggleJoined(other)">
                     Layer {{ other }}
                   </button>
@@ -319,7 +319,7 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
         <!-- One keyboard for both: arranging it puts it on a grid, and nothing moves. -->
         <div ref="board" class="board" :class="{ gridded: arranger }" :title="arranger ? '' : 'Drag a key onto another to swap them. Shift-click or drag across keys to change several at once.'" @pointerdown="bandDown">
           <KeyboardView
-            :layout="arranger?.draft ?? session.layout"
+            :layout="arranger?.draft ?? session.settings.layout"
             :frame="arranger?.frame"
             :grid="!!arranger"
             :legend="boardLegend"
@@ -365,10 +365,10 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
     <BottomSheet v-else-if="view === 'edit'" v-model:minimized="minimized" data-test="picker">
       <ActionPicker
         :action="selectedAction"
-        :layer-count="session.layers.length"
+        :layer-count="session.settings.layers.length"
         :current-layer="layer"
         :session="session"
-        :layer-colors="session.layerColors"
+        :layer-colors="session.settings.layerColors"
         :count="selection.length"
         :mixed="mixed"
         :minimized="minimized"
@@ -396,7 +396,7 @@ const mixed = computed(() => new Set(selection.value.map((pos) => JSON.stringify
               <template v-if="!canKeepLetterRows(session)">This keyboard's firmware does not remember the rows yet: update it under Hardware.</template>
             </p>
           </div>
-          <LetterRows v-model:rows="letterRowsDraft" v-model:alphas="alphasDraft" :layout="session.layout" :knobs="knobPositions(session)" />
+          <LetterRows v-model:rows="letterRowsDraft" v-model:alphas="alphasDraft" :layout="session.settings.layout" :knobs="knobPositions(session)" />
           <div class="row">
             <span class="grow" />
             <button class="btn ghost" @click="lettersOpen = false">Cancel</button>

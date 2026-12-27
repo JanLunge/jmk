@@ -41,7 +41,7 @@ const emit = defineEmits<{ change: [action: Action, each?: (before: Action) => A
 const holdTapOf = (action: Action) => (typeof action === 'object' && 'HoldTap' in action ? action.HoldTap : undefined)
 const danceOf = (action: Action) => (typeof action === 'object' && 'TapDance' in action ? action.TapDance : undefined)
 const basicOf = (action: Action): Basic =>
-  typeof action === 'object' && 'Basic' in action ? action.Basic : (holdTapOf(action)?.tap ?? (danceOf(action) === undefined ? 'None' : (props.session.tapDances[danceOf(action)!]?.taps[0] ?? 'None')))
+  typeof action === 'object' && 'Basic' in action ? action.Basic : (holdTapOf(action)?.tap ?? (danceOf(action) === undefined ? 'None' : (props.session.settings.tapDances[danceOf(action)!]?.taps[0] ?? 'None')))
 
 const search = ref('')
 // Looking for a key means wanting to see what is found.
@@ -63,7 +63,7 @@ watch(holdTap, (now) => !now && (slot.value = 'tap'))
 // --- Tap dance ---------------------------------------------------------------
 /** The number of the tap dance on the selected key, if it has one. */
 const danceIndex = computed(() => (props.action === undefined ? undefined : danceOf(props.action)))
-const dance = computed<TapDance | undefined>(() => (danceIndex.value === undefined ? undefined : (props.session.tapDances[danceIndex.value] ?? NO_DANCE)))
+const dance = computed<TapDance | undefined>(() => (danceIndex.value === undefined ? undefined : (props.session.settings.tapDances[danceIndex.value] ?? NO_DANCE)))
 /** Which part of a tap dance is being chosen: what that many taps do, or a hold after that many taps. */
 const danceSlot = ref<{ hold: boolean; taps: number }>({ hold: false, taps: 0 })
 /** Where to start once the key just made a tap dance shows as one: at two taps, as one tap is what it did. */
@@ -268,8 +268,8 @@ const home = computed<TabId | undefined>(() => {
 const summary = computed(() => {
   if (props.action === undefined) return 'Click a key above'
   if ((props.count ?? 1) > 1 && props.mixed) return 'different things'
-  if (chosenMacro.value !== undefined && !holdTap.value && props.session.macroNames[chosenMacro.value]) return `Macro: ${macroLabel(props.session, chosenMacro.value)}`
-  return describeAction(props.action, props.session.tapDances)
+  if (chosenMacro.value !== undefined && !holdTap.value && props.session.settings.macroNames[chosenMacro.value]) return `Macro: ${macroLabel(props.session, chosenMacro.value)}`
+  return describeAction(props.action, props.session.settings.tapDances)
 })
 </script>
 
@@ -496,7 +496,7 @@ const summary = computed(() => {
       <section v-else-if="tab === 'macros'" class="macros">
         <div class="macro-list scroll">
           <button
-            v-for="(steps, index) in session.macros"
+            v-for="(steps, index) in session.settings.macros"
             :key="index"
             class="macro-item"
             :class="{ on: same({ Macro: index }), open: openMacro === index, faint: !steps.length }"
@@ -507,7 +507,7 @@ const summary = computed(() => {
             @click="pickMacro(index)"
           >
             <span class="num">M{{ index + 1 }}</span>
-            <span class="nm">{{ session.macroNames[index] || (steps.length ? 'unnamed' : 'empty') }}</span>
+            <span class="nm">{{ session.settings.macroNames[index] || (steps.length ? 'unnamed' : 'empty') }}</span>
           </button>
         </div>
         <div class="macro-edit scroll">

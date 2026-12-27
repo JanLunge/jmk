@@ -353,13 +353,15 @@ describe('a freeform run', () => {
 describe('a layer as it is drawn', () => {
   const NONE: Action = { Basic: 'None' }
   const session = {
-    layers: [
-      [key(A), key(0x05), key(0x2c), { HoldTap: { tap: { Key: 0x07 }, hold: { MomentaryLayer: 1 }, profile: 0 } } as unknown as Action],
-      ['Transparent', key(0x1e), { Basic: { ModKey: { mods: 0x02, key: 0x1e } } }, 'Transparent'] as Action[],
-      ['Transparent', NONE, key(0x1f), 'Transparent'] as Action[],
-    ],
-    layersWith: [0, 0, 0],
-    macroNames: [],
+    settings: {
+      layers: [
+        [key(A), key(0x05), key(0x2c), { HoldTap: { tap: { Key: 0x07 }, hold: { MomentaryLayer: 1 }, profile: 0 } } as unknown as Action],
+        ['Transparent', key(0x1e), { Basic: { ModKey: { mods: 0x02, key: 0x1e } } }, 'Transparent'] as Action[],
+        ['Transparent', NONE, key(0x1f), 'Transparent'] as Action[],
+      ],
+      layersWith: [0, 0, 0],
+      macroNames: [],
+    },
   }
 
   it('lets a see-through key do what the layer under it says', () => {

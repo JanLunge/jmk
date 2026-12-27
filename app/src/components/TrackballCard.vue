@@ -15,13 +15,13 @@ import PointerSettings from './PointerSettings.vue'
 const props = defineProps<{ session: Session }>()
 
 const info = props.session.info
-const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
+const board = computed(() => findBoard(props.session.settings.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
 
-const pointers = computed(() => props.session.pointers.map((status) => status.pointer))
+const pointers = computed(() => props.session.settings.pointers.map((status) => status.pointer))
 /** The trackball's place in the list, or -1 without one. */
 const index = computed(() => pointers.value.findIndex(isTrackball))
-const status = computed(() => props.session.pointers[index.value])
+const status = computed(() => props.session.settings.pointers[index.value])
 const config = computed(() => status.value?.pointer)
 const sensor = computed(() => (config.value ? sensorOf(config.value) : null))
 /** Pins the sensor can go on: those nothing else uses, and its own. */
@@ -63,7 +63,7 @@ const clampCpi = (cpi: number) => Math.min(range.max, Math.max(range.min, Math.r
     <h3>Trackball</h3>
     <label class="row check">
       <input type="checkbox" :checked="sensor !== null" data-test="trackball-on" @change="turnOn(($event.target as HTMLInputElement).checked)" />
-      This {{ session.split.connected || session.hardware.split !== 'None' ? 'half' : 'keyboard' }} has a trackball (PixArt PMW3360 or PMW3389)
+      This {{ session.split.connected || session.settings.hardware.split !== 'None' ? 'half' : 'keyboard' }} has a trackball (PixArt PMW3360 or PMW3389)
     </label>
 
     <template v-if="sensor && config">

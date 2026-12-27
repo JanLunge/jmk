@@ -89,7 +89,7 @@ it('takes changes back one step at a time, on the keyboard too, and makes them a
   await during(setLayerCount(session, 2))
   await during(setAction(session, 1, 0, starterAction(9)))
   await rest()
-  const moved = session.layout.map((key, pos) => (pos === 0 ? { ...key, x: key.x + 40 } : key))
+  const moved = session.settings.layout.map((key, pos) => (pos === 0 ? { ...key, x: key.x + 40 } : key))
   await during(setLayout(session, moved))
   await rest()
   expect(state.undo).toBe(3)
@@ -98,16 +98,16 @@ it('takes changes back one step at a time, on the keyboard too, and makes them a
   await during(save(session))
 
   expect(await during(undo(session))).toBe(true)
-  expect(session.layout[0].x).toBe(0)
+  expect(session.settings.layout[0].x).toBe(0)
   expect((await during(session.client.layout()))[0].x).toBe(0)
 
   expect(await during(undo(session))).toBe(true)
-  expect(session.layers.length).toBe(1)
+  expect(session.settings.layers.length).toBe(1)
   expect(await during(session.client.layerCount())).toBe(1)
 
   expect(await during(undo(session))).toBe(true)
-  expect(session.layers[0].slice(0, 3)).toEqual([starterAction(0), 'Transparent', 'Transparent'])
-  expect((await during(session.client.actions(0, 3)))).toEqual(session.layers[0].slice(0, 3))
+  expect(session.settings.layers[0].slice(0, 3)).toEqual([starterAction(0), 'Transparent', 'Transparent'])
+  expect((await during(session.client.actions(0, 3)))).toEqual(session.settings.layers[0].slice(0, 3))
   expect(await during(undo(session))).toBe(false)
   expect(state).toMatchObject({ undo: 0, redo: 3 })
 
@@ -128,7 +128,7 @@ it('forgets the oldest step when there are more than it keeps', async () => {
   const state = historyOf(session)
   const name = async () => (await during(session.client.meta())).name
   for (const number of [1, 2, 3, 4, 5, 6, 7]) {
-    await during(setMeta(session, { ...session.meta, name: `Name ${number}` }))
+    await during(setMeta(session, { ...session.settings.meta, name: `Name ${number}` }))
     await rest()
     expect(state.undo).toBe(Math.min(number, 5))
   }
@@ -151,10 +151,10 @@ it('forgets the oldest step when there are more than it keeps', async () => {
 
 /** Every setting as the keyboard itself has it, not as the app remembers it. */
 async function held(session: Session): Promise<Record<SettingName, unknown>> {
-  const copy: Session = { ...session, pressed: new Set(), usedLayer: new Map() }
+  const copy: Session = { ...session, settings: { ...session.settings }, pressed: new Set(), usedLayer: new Map() }
   await during(refresh(copy))
-  const { hardware, meta, layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows } = copy
-  const { lighting, indicators, lightPower, power, pointers, display, displayLook, displayPicture } = copy
+  const { hardware, meta, layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows } = copy.settings
+  const { lighting, indicators, lightPower, power, pointers, display, displayLook, displayPicture } = copy.settings
   return {
     hardware, meta, layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows,
     lighting, indicators, lightPower, power, displayLook, displayPicture,
@@ -165,25 +165,25 @@ async function held(session: Session): Promise<Record<SettingName, unknown>> {
 
 /** One change to each setting. The type check fails while one is missing. */
 const CHANGES: Record<SettingName, (session: Session) => Promise<unknown>> = {
-  hardware: (session) => setHardware(session, { ...session.hardware, debounce_ms: 9 }),
-  meta: (session) => setMeta(session, { ...session.meta, name: 'Another name' }),
-  layout: (session) => setLayout(session, session.layout.map((key) => ({ ...key, x: key.x + 40 }))),
+  hardware: (session) => setHardware(session, { ...session.settings.hardware, debounce_ms: 9 }),
+  meta: (session) => setMeta(session, { ...session.settings.meta, name: 'Another name' }),
+  layout: (session) => setLayout(session, session.settings.layout.map((key) => ({ ...key, x: key.x + 40 }))),
   layers: (session) => setAction(session, 0, 1, starterAction(1)),
   layerColors: (session) => setLayerColor(session, 0, 3),
   layersWith: (session) => setLayerWith(session, 2, 0b011),
-  profiles: (session) => setProfile(session, 0, { ...session.profiles[0], tapping_term_ms: 321 }),
+  profiles: (session) => setProfile(session, 0, { ...session.settings.profiles[0], tapping_term_ms: 321 }),
   combos: (session) => setCombos(session, [{ keys: [0, 1], action: starterAction(4), timeout_ms: 40 }]),
   macros: (session) => setMacro(session, 1, [{ DelayMs: 70 }]),
   macroNames: (session) => setMacroName(session, 1, 'Wait'),
-  tapDances: (session) => setTapDance(session, 0, { ...session.tapDances[0], tapping_term_ms: 321 }),
+  tapDances: (session) => setTapDance(session, 0, { ...session.settings.tapDances[0], tapping_term_ms: 321 }),
   letterRows: (session) => setLetterRows(session, [[0, 1], [2], []]),
-  lighting: (session) => setLighting(session, { ...session.lighting, pin: 10 }),
-  indicators: (session) => setIndicators(session, { ...session.indicators, pin: 11 }),
+  lighting: (session) => setLighting(session, { ...session.settings.lighting, pin: 10 }),
+  indicators: (session) => setIndicators(session, { ...session.settings.indicators, pin: 11 }),
   lightPower: (session) => setLightPower(session, 12),
   power: (session) => setPower(session, { battery: { Divider: { pin: 26, ratio_permille: 2000, enable_low: null } }, sleep_after_min: 7 }),
   pointers: (session) => setPointers(session, [newPointer(i2cTrackpadWiring(2, 3, 'Iqs5xx'))]),
   display: (session) => setDisplay(session, newDisplay(6, 7)),
-  displayLook: (session) => setDisplayLook(session, { ...session.displayLook, brightness: 10 }),
+  displayLook: (session) => setDisplayLook(session, { ...session.settings.displayLook, brightness: 10 }),
   displayPicture: (session) => setDisplayPicture(session, { width: 8, height: 1, bits: [170] }),
 }
 
@@ -218,7 +218,7 @@ it('takes back an added key, with its wiring', async () => {
   await rest()
   const before = await held(session)
   // On a column of its own, so the keys after it get other numbers.
-  const plan = planAddedKey(session.hardware, { kind: 'link', driven: 16, sensed: 21, diode: true })
+  const plan = planAddedKey(session.settings.hardware, { kind: 'link', driven: 16, sensed: 21, diode: true })
   if (!plan.ok) throw new Error(plan.problem)
   expect(plan.rewired).toBe(true)
   await during(addKey(session, plan))
@@ -228,21 +228,21 @@ it('takes back an added key, with its wiring', async () => {
 
   expect(await during(undo(session))).toBe(true)
   expect(await held(session)).toMatchObject({ hardware: before.hardware, layout: before.layout, combos: before.combos })
-  expect(session.layers[0].slice(0, 6)).toEqual((before.layers as Action[][])[0].slice(0, 6))
+  expect(session.settings.layers[0].slice(0, 6)).toEqual((before.layers as Action[][])[0].slice(0, 6))
   expect(await during(redo(session))).toBe(true)
   expect(await held(session)).toEqual(after)
 })
 
 it('gives keys and lights their pins back when they swapped them', async () => {
   const session = await pad()
-  await during(setLighting(session, { ...session.lighting, pin: 10 }))
+  await during(setLighting(session, { ...session.settings.lighting, pin: 10 }))
   await rest()
   const before = await held(session)
   // One step: the lights go to a free pin, and a column of keys takes theirs.
   const matrix = { Matrix: { rows: [16, 17], cols: [18, 19, 10], diodes: 'Col2Row' as const } }
-  await during(setLighting(session, { ...session.lighting, pin: null }))
-  await during(setHardware(session, { ...session.hardware, matrix }))
-  await during(setLighting(session, { ...session.lighting, pin: 20 }))
+  await during(setLighting(session, { ...session.settings.lighting, pin: null }))
+  await during(setHardware(session, { ...session.settings.hardware, matrix }))
+  await during(setLighting(session, { ...session.settings.lighting, pin: 20 }))
   await rest()
   const after = await held(session)
   expect(historyOf(session).undo).toBe(2)
@@ -257,18 +257,18 @@ it('starts afresh when the link between two halves changes, or the number of key
   const session = await pad()
   const half = (offset: number) => ({ Half: { link: { Uart: { tx: 0, rx: 1 } }, offset } })
   const change = async () => {
-    await during(setAction(session, 0, 1, session.layers[0][1] === 'Transparent' ? starterAction(1) : 'Transparent'))
+    await during(setAction(session, 0, 1, session.settings.layers[0][1] === 'Transparent' ? starterAction(1) : 'Transparent'))
     await rest()
     expect(historyOf(session).undo).toBeGreaterThan(0)
   }
   await change()
-  await during(setHardware(session, { ...session.hardware, split: half(0) }))
+  await during(setHardware(session, { ...session.settings.hardware, split: half(0) }))
   expect(historyOf(session).undo).toBe(0)
   await change()
-  await during(setHardware(session, { ...session.hardware, debounce_ms: 9 }))
+  await during(setHardware(session, { ...session.settings.hardware, debounce_ms: 9 }))
   await rest()
   expect(historyOf(session).undo).toBe(2)
-  await during(setHardware(session, { ...session.hardware, matrix: { Matrix: { rows: [16, 17], cols: [18, 19], diodes: 'Col2Row' } } }))
+  await during(setHardware(session, { ...session.settings.hardware, matrix: { Matrix: { rows: [16, 17], cols: [18, 19], diodes: 'Col2Row' } } }))
   expect(historyOf(session).undo).toBe(0)
 })
 
@@ -287,7 +287,7 @@ it('takes back a trackpad setting, and leaves the key changed before it', async 
 
   expect(await during(undo(session))).toBe(true)
   expect(await trackpads(session)).toEqual([trackpad])
-  expect(session.pointers[0].pointer).toEqual(trackpad)
+  expect(session.settings.pointers[0].pointer).toEqual(trackpad)
   expect((await during(session.client.actions(0, 2)))[1]).toEqual(starterAction(1))
 
   expect(await during(redo(session))).toBe(true)
@@ -320,7 +320,7 @@ it('brings back a removed trackpad whose pins the display has now', async () => 
 it('takes back changes to the display', async () => {
   const session = await pad()
   const display = newDisplay(2, 3)
-  const look = session.displayLook
+  const look = session.settings.displayLook
   await during(setDisplay(session, display))
   await rest()
   await during(setDisplay(session, { ...display, height: 64 }))

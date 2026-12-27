@@ -74,10 +74,10 @@ describe('the keyboard scrolling through the app', () => {
   it('reads whether a board has a trackball', async () => {
     const { session } = await open()
     // Read when the session opened, before the test set the ball up.
-    expect(session.pointers).toEqual([])
+    expect(session.settings.pointers).toEqual([])
     expect((await during(session.client.pointers()))[0].pointer.scroll).toBe(true)
     expect(hasTrackball([session])).toBe(false)
-    session.pointers = [{ pointer: newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 })), found: true }]
+    session.settings.pointers = [{ pointer: newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 })), found: true }]
     expect(hasTrackball([session])).toBe(true)
   })
 })

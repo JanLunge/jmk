@@ -76,7 +76,7 @@ export const scrollAccess = ref<ScrollAccess>()
 export const canSmoothScroll = (session: Session) => !!desktop?.scroll && session.info.protocol >= HOST_SCROLL_PROTOCOL
 
 /** A sensor is set up on one of these boards (the halves of one keyboard). */
-export const hasTrackball = (boards: Session[]) => boards.some((board) => board.pointers.some((status) => isTrackball(status.pointer)))
+export const hasTrackball = (boards: Session[]) => boards.some((board) => board.settings.pointers.some((status) => isTrackball(status.pointer)))
 
 /**
  * Which way and how far to scroll for sensor counts (right and down

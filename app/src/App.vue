@@ -23,7 +23,7 @@ const keyboards = computed(() => {
   }
   return list
 })
-const nameOf = (halves: Session[]) => halves.find((half) => half.meta.name)?.meta.name || (halves.length > 1 ? 'Split keyboard' : halves[0].transport.label)
+const nameOf = (halves: Session[]) => halves.find((half) => half.settings.meta.name)?.settings.meta.name || (halves.length > 1 ? 'Split keyboard' : halves[0].transport.label)
 /** The typing test for any keyboard is in front, whatever is open. */
 const testing = ref(false)
 /** Bring a keyboard to the front: the half that is in front already, else one that is plugged in. */
@@ -77,7 +77,7 @@ onMounted(() => {
     <header v-if="desktop" class="titlebar" :class="'on-' + desktop.platform" data-test="titlebar">
       <span class="title">
         <strong>POG</strong><span class="version" title="The second POG, built on JMK firmware">v2</span>
-        <template v-if="current"> · {{ current.meta.name || current.transport.label }}</template>
+        <template v-if="current"> · {{ current.settings.meta.name || current.transport.label }}</template>
       </span>
       <button v-if="appUpdate?.kind === 'ready'" class="app-update" data-test="app-update" @click="desktop.update.install()">
         Restart to update to {{ appUpdate.next }}

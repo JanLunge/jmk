@@ -22,20 +22,20 @@ const FLAVORS: { id: HoldTapFlavor; name: string; text: string }[] = [
   { id: 'HoldPreferred', name: 'Eager', text: 'Counts as held as soon as any other key goes down. Best for a thumb layer key.' },
 ]
 const updateProfile = (index: number, change: Partial<HoldTapProfile>) =>
-  attempt(() => setProfile(props.session, index, { ...props.session.profiles[index], ...change }))
+  attempt(() => setProfile(props.session, index, { ...props.session.settings.profiles[index], ...change }))
 
 // --- Combos ------------------------------------------------------------------
 const comboIndex = ref(0)
-const combo = computed<Combo | undefined>(() => props.session.combos[comboIndex.value])
+const combo = computed<Combo | undefined>(() => props.session.settings.combos[comboIndex.value])
 const saveCombos = (combos: Combo[]) => attempt(() => setCombos(props.session, combos))
 
 async function addCombo() {
-  await saveCombos([...props.session.combos, { keys: [], action: { Basic: { Key: 0x29 } }, timeout_ms: 50 }])
-  comboIndex.value = props.session.combos.length - 1
+  await saveCombos([...props.session.settings.combos, { keys: [], action: { Basic: { Key: 0x29 } }, timeout_ms: 50 }])
+  comboIndex.value = props.session.settings.combos.length - 1
 }
 
 function patchCombo(change: Partial<Combo>) {
-  const combos = props.session.combos.map((c, i) => {
+  const combos = props.session.settings.combos.map((c, i) => {
     if (i !== comboIndex.value) return c
     // What is not set is left out, so a plain combo reads as it always did.
     const { layers, sequence, ...rest } = { ...c, ...change }
@@ -71,23 +71,23 @@ const toggleComboLayer = (layer: number) => patchCombo({ layers: (combo.value?.l
 const comboName = (c: Combo) => c.keys.map((k) => baseLegend(k)?.main || k).join(c.sequence ? ' → ' : ' + ')
 
 async function removeCombo() {
-  await saveCombos(props.session.combos.filter((_, i) => i !== comboIndex.value))
+  await saveCombos(props.session.settings.combos.filter((_, i) => i !== comboIndex.value))
   comboIndex.value = Math.max(0, comboIndex.value - 1)
 }
 
-const baseLegend = (pos: number) => (props.session.layers[0]?.[pos] ? legend(props.session.layers[0][pos], props.session.tapDances) : undefined)
+const baseLegend = (pos: number) => (props.session.settings.layers[0]?.[pos] ? legend(props.session.settings.layers[0][pos], props.session.settings.tapDances) : undefined)
 
 // --- Tap dances ---------------------------------------------------------------
 const isDance = (action: Action | undefined, index: number) => typeof action === 'object' && 'TapDance' in action && action.TapDance === index
 /** Where each tap dance is: the keys on each layer, and the combos, that have it. */
 const danceUses = (index: number) => [
-  ...props.session.layers.flatMap((layer, number) => layer.flatMap((action, pos) => (isDance(action, index) ? [{ layer: number, pos }] : []))),
+  ...props.session.settings.layers.flatMap((layer, number) => layer.flatMap((action, pos) => (isDance(action, index) ? [{ layer: number, pos }] : []))),
 ]
-const comboUses = (index: number) => props.session.combos.filter((combo) => isDance(combo.action, index)).length
+const comboUses = (index: number) => props.session.settings.combos.filter((combo) => isDance(combo.action, index)).length
 /** The tap dances a key or combo has. */
 const dances = computed(() => {
   const used = usedTapDances(props.session)
-  return props.session.tapDances.flatMap((dance, index) => (used.has(index) ? [{ dance, index }] : []))
+  return props.session.settings.tapDances.flatMap((dance, index) => (used.has(index) ? [{ dance, index }] : []))
 })
 const danceKeys = computed(() => [...new Set(dances.value.flatMap(({ index }) => danceUses(index).filter((use) => use.layer === 0).map((use) => use.pos)))])
 const danceSlots = (dance: TapDance) => [
@@ -103,11 +103,11 @@ const whereText = (index: number) => {
   const places = [...danceUses(index).map(whereName), ...(combos ? [combos === 1 ? 'a combo' : `${combos} combos`] : [])]
   return `On ${places.join(', ')}`
 }
-const updateDance = (index: number, change: Partial<TapDance>) => attempt(() => setTapDance(props.session, index, { ...props.session.tapDances[index], ...change }))
+const updateDance = (index: number, change: Partial<TapDance>) => attempt(() => setTapDance(props.session, index, { ...props.session.settings.tapDances[index], ...change }))
 /** Sets a typed or slid wait, or puts the field back when it holds no number. */
 function typeDanceTerm(index: number, event: Event) {
   const field = event.target as HTMLInputElement
-  const now = props.session.tapDances[index].tapping_term_ms
+  const now = props.session.settings.tapDances[index].tapping_term_ms
   const ms = danceTerm(field.value)
   field.value = String(ms ?? now)
   if (ms !== undefined && ms !== now) updateDance(index, { tapping_term_ms: ms })
@@ -136,7 +136,7 @@ const macroIndex = ref(0)
           </p>
         </div>
         <div class="profiles">
-          <div v-for="(profile, index) in session.profiles" :key="index" class="card col">
+          <div v-for="(profile, index) in session.settings.profiles" :key="index" class="card col">
             <h3>Feel {{ index + 1 }}</h3>
             <div class="col flavors">
               <label v-for="flavor in FLAVORS" :key="flavor.id" class="flavor" :class="{ on: profile.flavor === flavor.id }">
@@ -166,7 +166,7 @@ const macroIndex = ref(0)
         </div>
         <p v-if="!canTapDance(session)" class="note">Update the firmware to use tap dances.</p>
         <template v-else>
-          <KeyboardView v-if="danceKeys.length" class="dance-board" :layout="session.layout" :legend="baseLegend" :selected="danceKeys" :pressed="session.pressed" :knobs="knobPositions(session)" />
+          <KeyboardView v-if="danceKeys.length" class="dance-board" :layout="session.settings.layout" :legend="baseLegend" :selected="danceKeys" :pressed="session.pressed" :knobs="knobPositions(session)" />
           <p v-if="!dances.length" class="note">No key has a tap dance yet.</p>
           <div class="profiles">
             <div v-for="{ dance, index } in dances" :key="index" class="card col dance-card" :data-test="'dance-' + index">
@@ -200,10 +200,10 @@ const macroIndex = ref(0)
             <p class="muted">Press keys together to get something else, for example J and K for Escape. A combo can also be keys pressed one after the other.</p>
           </div>
           <div class="row wrap">
-            <button v-for="(c, index) in session.combos" :key="index" class="btn small" :class="{ primary: comboIndex === index }" @click="comboIndex = index">
+            <button v-for="(c, index) in session.settings.combos" :key="index" class="btn small" :class="{ primary: comboIndex === index }" @click="comboIndex = index">
               {{ c.keys.length ? comboName(c) : 'new combo' }}
             </button>
-            <button class="btn small" :disabled="session.combos.length >= LIMITS.combos" data-test="add-combo" @click="addCombo">+ combo</button>
+            <button class="btn small" :disabled="session.settings.combos.length >= LIMITS.combos" data-test="add-combo" @click="addCombo">+ combo</button>
           </div>
           <template v-if="combo">
             <div v-if="tunable" class="row wrap">
@@ -216,7 +216,7 @@ const macroIndex = ref(0)
               {{ combo.sequence ? 'Click the keys in the order they are pressed' : 'Click the keys that trigger it' }}
               ({{ combo.keys.length }} of up to {{ keyLimit }}).
             </p>
-            <KeyboardView :layout="session.layout" :legend="baseLegend" :selected="combo.keys" :pressed="session.pressed" :knobs="knobPositions(session)" interactive data-test="combo-board" @down="toggleComboKey" />
+            <KeyboardView :layout="session.settings.layout" :legend="baseLegend" :selected="combo.keys" :pressed="session.pressed" :knobs="knobPositions(session)" interactive data-test="combo-board" @down="toggleComboKey" />
             <p v-if="combo.keys.length < 2" class="note warn">Pick at least two keys, otherwise the combo replaces that key.</p>
             <p v-if="combo.sequence && combo.keys.length" class="small" data-test="combo-order">Order: {{ comboName(combo) }}</p>
             <p v-if="combo.sequence" class="note">
@@ -226,10 +226,10 @@ const macroIndex = ref(0)
             <label class="field">{{ combo.sequence ? 'Each key must follow the one before within' : 'All keys must go down within' }} {{ combo.timeout_ms }} ms
               <input type="range" :min="timing.min" :max="timing.max" :step="timing.step" :value="combo.timeout_ms" data-test="combo-time" @change="patchCombo({ timeout_ms: Number(($event.target as HTMLInputElement).value) })" />
             </label>
-            <div v-if="tunable && session.layers.length > 1" class="row wrap">
+            <div v-if="tunable && session.settings.layers.length > 1" class="row wrap">
               <span class="muted small">Works on</span>
               <button class="btn small" :class="{ primary: !combo.layers }" data-test="combo-all-layers" @click="patchCombo({ layers: 0 })">every layer</button>
-              <button v-for="(_, layer) in session.layers" :key="layer" class="btn small" :class="{ primary: onLayer(layer) }" :data-test="'combo-layer-' + layer" @click="toggleComboLayer(layer)">
+              <button v-for="(_, layer) in session.settings.layers" :key="layer" class="btn small" :class="{ primary: onLayer(layer) }" :data-test="'combo-layer-' + layer" @click="toggleComboLayer(layer)">
                 Layer {{ layer }}
               </button>
             </div>
@@ -241,7 +241,7 @@ const macroIndex = ref(0)
           </template>
         </div>
         <aside v-if="combo" class="card">
-          <ActionPicker :action="combo.action" :layer-count="session.layers.length" :current-layer="-1" :session="session" :layer-colors="session.layerColors" @change="(action: Action) => patchCombo({ action })" />
+          <ActionPicker :action="combo.action" :layer-count="session.settings.layers.length" :current-layer="-1" :session="session" :layer-colors="session.settings.layerColors" @change="(action: Action) => patchCombo({ action })" />
         </aside>
       </div>
 
@@ -252,9 +252,9 @@ const macroIndex = ref(0)
             <h2>Macros</h2>
             <p class="muted">One key that presses a whole series of keys for you. Make one here, then put it on a key in the keymap.</p>
           </div>
-          <button v-for="(m, index) in session.macros" :key="index" class="macro-item" :class="{ on: macroIndex === index, faint: !m.length }" :data-test="'macro-slot-' + index" @click="macroIndex = index">
+          <button v-for="(m, index) in session.settings.macros" :key="index" class="macro-item" :class="{ on: macroIndex === index, faint: !m.length }" :data-test="'macro-slot-' + index" @click="macroIndex = index">
             <span class="num">M{{ index + 1 }}</span>
-            <span class="grow nm">{{ session.macroNames[index] || (m.length ? 'unnamed' : 'empty') }}</span>
+            <span class="grow nm">{{ session.settings.macroNames[index] || (m.length ? 'unnamed' : 'empty') }}</span>
             <span v-if="m.length" class="muted small">{{ m.length }}</span>
           </button>
         </div>

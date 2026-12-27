@@ -33,7 +33,7 @@ const overCable = props.session.transport.kind === 'cable'
 
 // --- The halves of a Bluetooth split --------------------------------------------
 /** This half talks to the other one by Bluetooth: whether it is the main half. */
-const radio = computed(() => radioLink(props.session.hardware))
+const radio = computed(() => radioLink(props.session.settings.hardware))
 /** The other half, open in the app through its own USB cable or through this half. */
 const partner = computed(() => partnerOf(props.session))
 const swapping = ref(false)
@@ -46,14 +46,14 @@ async function swapMain() {
   swapping.value = true
   await attempt(async () => {
     await swapMainHalf(near, other)
-    toast(`${radioLink(props.session.hardware)?.main ? 'This' : 'The other'} half is the main one now. Pair your computers with it.`)
+    toast(`${radioLink(props.session.settings.hardware)?.main ? 'This' : 'The other'} half is the main one now. Pair your computers with it.`)
   })
   swapping.value = false
 }
 
 const info = props.session.info
-const hardware = computed(() => props.session.hardware)
-const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
+const hardware = computed(() => props.session.settings.hardware)
+const board = computed(() => findBoard(props.session.settings.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
 /** The boards this chip comes on, to fix the one the setup guessed. */
 const controllers = [...boardsFor(info.mcu), { id: 'generic', name: 'Other board' }]
@@ -64,7 +64,7 @@ function pickController(event: Event) {
 
 // --- Battery and sleep ---------------------------------------------------------
 const hasPower = computed(() => hasWirelessKeys(props.session))
-const power = computed(() => props.session.power)
+const power = computed(() => props.session.settings.power)
 type BatteryKind = 'None' | 'Vddh' | 'Divider'
 const batteryKind = computed<BatteryKind>(() => (typeof power.value.battery === 'object' ? 'Divider' : power.value.battery))
 const divider = computed(() => (typeof power.value.battery === 'object' ? power.value.battery.Divider : undefined))
@@ -104,12 +104,12 @@ const roles = computed(() => {
   }
   const link = linkPins(hardware.value)
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
-  props.session.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
-  const display = props.session.display.config
+  props.session.settings.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
+  const display = props.session.settings.display.config
   if (display) displayPins(display).forEach((pin) => map.set(pin, 'display'))
   return map
 })
-const hasPointers = computed(() => props.session.pointers.length > 0)
+const hasPointers = computed(() => props.session.settings.pointers.length > 0)
 
 /** One group of switches in a sentence. */
 function describe(part: MatrixConfig): string {
@@ -206,7 +206,7 @@ async function onAddProbe(contacts: Contact[]) {
     addProblem.value = plan.problem
     return
   }
-  const layout = props.session.layout
+  const layout = props.session.settings.layout
   if (!plan.rewired && layout[plan.pos] && layout[plan.pos].w > 0) {
     addProblem.value = 'That key is already part of the keyboard. Press the one that is missing.'
     return
@@ -295,7 +295,7 @@ const pairs = (half: Session) => hasRadio(half) && half.info.protocol >= PAIRING
 /** The half that computers pair with, where it can be asked: the keyboard itself, or the main half of a split. */
 const radioHalf = computed(() => {
   const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].filter(pairs)
-  return halves.find((half) => role(half) === 'single' || radioLink(half.hardware)?.main || !radioLink(half.hardware))
+  return halves.find((half) => role(half) === 'single' || radioLink(half.settings.hardware)?.main || !radioLink(half.settings.hardware))
 })
 /** A keyboard with a radio whose main half is not here. */
 const radioElsewhere = computed(() => !radioHalf.value && pairs(props.session))
@@ -674,7 +674,7 @@ async function toBootloader(erase = false) {
         <span class="chip"><i style="background: #ff8fb1" />cable</span>
         <span class="chip"><i style="background: var(--danger)" />protected</span>
         <span v-if="hasPointers" class="chip"><i style="background: #3cc8b4" />trackball / trackpad</span>
-        <span v-if="session.display.config" class="chip"><i style="background: #e0c341" />display</span>
+        <span v-if="session.settings.display.config" class="chip"><i style="background: #e0c341" />display</span>
       </div>
     </div>
   </div>

@@ -18,8 +18,8 @@ const props = defineProps<{
   guide?: boolean
 }>()
 
-const steps = computed(() => props.session.macros[props.index] ?? [])
-const stepsUsed = computed(() => props.session.macros.reduce((sum, m) => sum + m.length, 0))
+const steps = computed(() => props.session.settings.macros[props.index] ?? [])
+const stepsUsed = computed(() => props.session.settings.macros.reduce((sum, m) => sum + m.length, 0))
 const saveSteps = (next: MacroStep[]) => attempt(() => setMacro(props.session, props.index, next))
 /** A change made by hand: the recording is then no longer what the macro is. */
 function edit(next: MacroStep[]) {
@@ -32,16 +32,16 @@ function edit(next: MacroStep[]) {
 const nameDraft = ref('')
 const naming = ref(false)
 watch(
-  () => [props.index, props.session.macroNames[props.index]] as const,
+  () => [props.index, props.session.settings.macroNames[props.index]] as const,
   ([, name]) => !naming.value && (nameDraft.value = name ?? ''),
   { immediate: true },
 )
 async function rename() {
   naming.value = false
   const name = nameDraft.value.trim()
-  if (name === (props.session.macroNames[props.index] ?? '')) return
+  if (name === (props.session.settings.macroNames[props.index] ?? '')) return
   await attempt(() => setMacroName(props.session, props.index, name))
-  nameDraft.value = props.session.macroNames[props.index] ?? ''
+  nameDraft.value = props.session.settings.macroNames[props.index] ?? ''
 }
 
 // --- Recording -----------------------------------------------------------------

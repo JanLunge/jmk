@@ -18,13 +18,13 @@ const knobs = computed(() => knobPositions(props.session))
 /** The positions that are a switch: every one drawn, but the knobs' two each. */
 const keys = computed(() => {
   const ofKnobs = new Set(knobs.value.flatMap((pos) => [pos, pos + 1]))
-  return props.session.layout.flatMap((key, pos) => (key.w > 0 && !ofKnobs.has(pos) ? [pos] : []))
+  return props.session.settings.layout.flatMap((key, pos) => (key.w > 0 && !ofKnobs.has(pos) ? [pos] : []))
 })
-const fits = computed(() => fitKeyboard(props.session.layout, keys.value))
+const fits = computed(() => fitKeyboard(props.session.settings.layout, keys.value))
 const chosenId = ref<string>()
 const chosen = computed(() => fits.value.find((each) => each.suggestion.id === chosenId.value) ?? fits.value[0])
 
-const alphasId = ref(guessAlphas(props.session.layers[0], props.session.letterRows).id)
+const alphasId = ref(guessAlphas(props.session.settings.layers[0], props.session.settings.letterRows).id)
 const forMac = ref(/Mac|iPhone|iPad/.test(navigator.platform))
 const homeRowModsChosen = ref<boolean>()
 const homeRowMods = computed({
@@ -56,13 +56,13 @@ async function apply() {
   applying.value = true
   const done = await attempt(async () => {
     const count = Math.min(layers.value.length, session.info.max_layers)
-    if (count > session.layers.length) await setLayerCount(session, count)
+    if (count > session.settings.layers.length) await setLayerCount(session, count)
     if (arrange.value) await setLayout(session, fit.layout)
     for (const [index, filled] of layers.value.slice(0, count).entries()) {
       // Knobs and anything else that is not one of the keys stays as it is.
-      const next: Action[] = session.layers[index].map((before, pos) => filled[pos] ?? before)
+      const next: Action[] = session.settings.layers[index].map((before, pos) => filled[pos] ?? before)
       await session.client.setActions(index, 0, next)
-      session.layers[index].splice(0, next.length, ...next)
+      session.settings.layers[index].splice(0, next.length, ...next)
     }
     if (canKeepLetterRows(session)) await setLetterRows(session, fit.letterRows)
     touch(session)
@@ -108,7 +108,7 @@ async function apply() {
         </label>
       </div>
       <div class="picture">
-        <KeyboardView :layout="arrange ? chosen.layout : session.layout" :legend="legendOf" :dim="through" :knobs="knobs" :max-unit="50" data-test="starter-board" />
+        <KeyboardView :layout="arrange ? chosen.layout : session.settings.layout" :legend="legendOf" :dim="through" :knobs="knobs" :max-unit="50" data-test="starter-board" />
       </div>
       <div v-if="names.length > 1" class="pills row small-pills" data-test="starter-layers">
         <button v-for="(name, index) in names" :key="name" class="pill" :class="{ on: layer === index }" @click="layer = index">{{ name }}</button>
