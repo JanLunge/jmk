@@ -17,13 +17,13 @@ import TouchSettings from './TouchSettings.vue'
 const props = defineProps<{ session: Session }>()
 
 const info = props.session.info
-const board = computed(() => findBoard(props.session.meta.controller, info.mcu, info.usable_pins))
+const board = computed(() => findBoard(props.session.settings.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
-const part = computed(() => (props.session.split.connected || props.session.hardware.split !== 'None' ? 'half' : 'keyboard'))
+const part = computed(() => (props.session.split.connected || props.session.settings.hardware.split !== 'None' ? 'half' : 'keyboard'))
 
 /** The trackpads, with their places in the board's list of pointers. */
 const pads = computed(() =>
-  props.session.pointers.flatMap((status, index) => (isTrackpad(status.pointer) ? [{ index, pointer: status.pointer, found: status.found }] : [])),
+  props.session.settings.pointers.flatMap((status, index) => (isTrackpad(status.pointer) ? [{ index, pointer: status.pointer, found: status.found }] : [])),
 )
 /** Where a trackpad is wired, in words: its two I2C pins, or its four SPI pins. */
 function wiredTo(pointer: Pointer): string {

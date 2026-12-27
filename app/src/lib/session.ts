@@ -43,13 +43,8 @@ import { bounds, gridLayout, hasKey, NO_KEY, UNIT } from './layout'
 import type { Transport } from './transport'
 import { VirtualTransport } from './transport'
 
-export interface Session {
-  id: string
-  client: Raw<KeyboardClient>
-  transport: Raw<Transport>
-  /** The clickable picture of a virtual keyboard. */
-  demo?: DemoHalf
-  info: Info
+/** Everything the keyboard is set up to do; undo covers all of it. */
+export interface Settings {
   hardware: HardwareConfig
   meta: Meta
   layout: KeyGeometry[]
@@ -67,7 +62,6 @@ export interface Session {
   tapDances: TapDance[]
   /** The key positions of the top, home and bottom row of letters; empty rows when never told. */
   letterRows: number[][]
-  split: SplitStatus
   lighting: LightingConfig
   /** Lights that show caps lock or a layer. */
   indicators: Indicators
@@ -83,6 +77,17 @@ export interface Session {
   power: PowerConfig
   /** The pin that switches the light chain's power; null for none, or on firmware from before it. */
   lightPower: Pin | null
+}
+
+export interface Session {
+  id: string
+  client: Raw<KeyboardClient>
+  transport: Raw<Transport>
+  /** The clickable picture of a virtual keyboard. */
+  demo?: DemoHalf
+  info: Info
+  settings: Settings
+  split: SplitStatus
   /** The batteries as last asked for; on boards with a radio. */
   batteries?: Batteries
   /** The light pin the firmware started with; before protocol 9 a change needs a restart. */
@@ -200,7 +205,7 @@ async function sendNewest(session: Session, what: string, send: () => Promise<vo
 
 /** Change the lights. Shows at once, a changed data pin too (see `followsPins`). */
 export function setLighting(session: Session, lighting: LightingConfig): Promise<void> {
-  session.lighting = lighting
+  session.settings.lighting = lighting
   return sendNewest(session, 'lighting', () => session.client.setLighting(lighting))
 }
 
@@ -210,8 +215,8 @@ export const canJoinLayers = (session: Session) => session.info.protocol >= LAYE
 
 /** Say which layers, one bit each, turn `layer` on while all of them are on; 0 for none. */
 export function setLayerWith(session: Session, layer: number, mask: number): Promise<void> {
-  const masks = session.layers.map((_, index) => (index === layer ? mask : (session.layersWith[index] ?? 0)))
-  session.layersWith = masks
+  const masks = session.settings.layers.map((_, index) => (index === layer ? mask : (session.settings.layersWith[index] ?? 0)))
+  session.settings.layersWith = masks
   return sendNewest(session, 'layersWith', () => session.client.setLayersWith(masks))
 }
 
@@ -220,13 +225,13 @@ export const INDICATOR_PROTOCOL = 13
 export const canIndicate = (session: Session) => session.info.protocol >= INDICATOR_PROTOCOL
 
 export function setIndicators(session: Session, indicators: Indicators): Promise<void> {
-  session.indicators = indicators
+  session.settings.indicators = indicators
   return sendNewest(session, 'indicators', () => session.client.setIndicators(indicators))
 }
 
 /** How the battery is measured and when the board sleeps. Takes effect at once; saved with the rest. */
 export function setLightPower(session: Session, pin: Pin | null): Promise<void> {
-  session.lightPower = pin
+  session.settings.lightPower = pin
   return sendNewest(session, 'lightPower', () => session.client.setLightPower(pin))
 }
 
@@ -234,14 +239,14 @@ export function setLightPower(session: Session, pin: Pin | null): Promise<void> 
 export const canPowerLights = (session: Session) => session.info.protocol >= LIGHT_POWER_PROTOCOL
 
 export function setPower(session: Session, power: PowerConfig): Promise<void> {
-  session.power = power
+  session.settings.power = power
   return sendNewest(session, 'power', () => session.client.setPower(power))
 }
 
 /** Give a layer a colour number (see layers.ts). Firmware from before layer colours keeps it only until the app closes. */
 export function setLayerColor(session: Session, layer: number, color: number): Promise<void> {
-  const colors = [...Array(session.layers.length).keys()].map((index) => (index === layer ? color : (session.layerColors[index] ?? 0)))
-  session.layerColors = colors
+  const colors = [...Array(session.settings.layers.length).keys()].map((index) => (index === layer ? color : (session.settings.layerColors[index] ?? 0)))
+  session.settings.layerColors = colors
   if (!canColorLayers(session)) return Promise.resolve()
   return sendNewest(session, 'layerColors', () => session.client.setLayerColors(colors))
 }
@@ -258,9 +263,9 @@ export const canKeepLetterRows = (session: Session) => session.info.protocol >= 
 const fitRows = (rows: number[][] | undefined): number[][] => [0, 1, 2].map((row) => (rows?.[row] ?? []).filter((pos) => pos >= 0 && pos < 255).slice(0, 10))
 /** Remember where the letters are. Older firmware forgets it when the app closes. */
 export function setLetterRows(session: Session, rows: number[][]): Promise<void> {
-  session.letterRows = fitRows(rows)
+  session.settings.letterRows = fitRows(rows)
   if (!canKeepLetterRows(session)) return Promise.resolve()
-  return sendNewest(session, 'letterRows', () => session.client.setLetterRows(session.letterRows))
+  return sendNewest(session, 'letterRows', () => session.client.setLetterRows(session.settings.letterRows))
 }
 /** Bytes, not letters: the keyboard stores UTF-8. */
 function fitName(name: string): string {
@@ -269,7 +274,7 @@ function fitName(name: string): string {
   return fitted
 }
 /** What to call a macro: its name, or its number while it has none. */
-export const macroLabel = (session: Session, index: number) => session.macroNames[index] || `Macro ${index + 1}`
+export const macroLabel = (session: Session, index: number) => session.settings.macroNames[index] || `Macro ${index + 1}`
 
 const NO_SPLIT: SplitStatus = { connected: false, remote_positions: 0, leading: true,
   sync: 'Unknown',
@@ -298,10 +303,10 @@ export function linkPins(hardware: HardwareConfig): { tx: Pin; rx: Pin } | undef
  * `except` are the pins of the part being chosen for, which it may keep.
  */
 export function pinsInUse(
-  session: Pick<Session, 'hardware' | 'lighting' | 'indicators' | 'power' | 'pointers' | 'lightPower'> & Partial<Pick<Session, 'display'>>,
+  session: Pick<Session, 'settings'>,
   except: (Pin | null)[] = [],
 ): Set<Pin> {
-  const { hardware, lighting, indicators, power, pointers, lightPower, display } = session
+  const { hardware, lighting, indicators, power, pointers, lightPower, display } = session.settings
   const used = new Set<Pin>(hardware.reserved_pins)
   wiringParts(hardware).flatMap(partPins).forEach((pin) => used.add(pin))
   hardware.encoders.flatMap(encoderPins).forEach((pin) => used.add(pin))
@@ -316,7 +321,7 @@ export function pinsInUse(
     if (enable_low !== null) used.add(enable_low)
   }
   pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => used.add(pin))
-  if (display?.config) displayPins(display.config).forEach((pin) => used.add(pin))
+  if (display.config) displayPins(display.config).forEach((pin) => used.add(pin))
   except.forEach((pin) => pin !== null && used.delete(pin))
   return used
 }
@@ -338,14 +343,14 @@ export function reserveBoardPins(reserved: Pin[], board: Board, inUse: Set<Pin>)
  * have, and is written with the next save, or done again the next time.
  */
 async function reserveOwnPins(session: Session): Promise<void> {
-  const board = BOARDS.find((each) => each.id === session.meta.controller)
+  const board = BOARDS.find((each) => each.id === session.settings.meta.controller)
   if (!board) return
-  const reserved_pins = reserveBoardPins(session.hardware.reserved_pins, board, pinsInUse(session))
-  if (reserved_pins.length === session.hardware.reserved_pins.length) return
-  const hardware = { ...session.hardware, reserved_pins }
+  const reserved_pins = reserveBoardPins(session.settings.hardware.reserved_pins, board, pinsInUse(session))
+  if (reserved_pins.length === session.settings.hardware.reserved_pins.length) return
+  const hardware = { ...session.settings.hardware, reserved_pins }
   try {
     await session.client.setHardware(hardware)
-    session.hardware = hardware
+    session.settings.hardware = hardware
   } catch {
     // Refused: the keyboard stays as it was, and so does the search.
   }
@@ -372,12 +377,12 @@ export const hasWirelessKeys = (session: Session) => hasRadio(session) && sessio
  * the far half can still be saved over it.
  */
 export async function swapMainHalf(near: Session, far: Session): Promise<void> {
-  const nearRole = radioLink(near.hardware)
-  const farRole = radioLink(far.hardware)
+  const nearRole = radioLink(near.settings.hardware)
+  const farRole = radioLink(far.settings.hardware)
   if (!nearRole || !farRole || nearRole.main === farRole.main) throw new Error('These are not the two halves of a Bluetooth split.')
   for (const half of [far, near]) {
-    const split = half.hardware.split as { Half: { link: LinkConfig; offset: number } }
-    await setHardware(half, { ...half.hardware, split: { Half: { ...split.Half, link: { Ble: { main: !radioLink(half.hardware)!.main } } } } })
+    const split = half.settings.hardware.split as { Half: { link: LinkConfig; offset: number } }
+    await setHardware(half, { ...half.settings.hardware, split: { Half: { ...split.Half, link: { Ble: { main: !radioLink(half.settings.hardware)!.main } } } } })
     await save(half)
   }
 }
@@ -412,20 +417,20 @@ export const splitOffset = (hardware: HardwareConfig) => (hardware.split === 'No
 
 /** Positions in the keymap: this half's own plus the other half's. */
 export function positionCount(session: Session): number {
-  const own = localPositions(session.hardware)
-  if (session.hardware.split === 'None') return own
-  const offset = splitOffset(session.hardware)
+  const own = localPositions(session.settings.hardware)
+  if (session.settings.hardware.split === 'None') return own
+  const offset = splitOffset(session.settings.hardware)
   return offset > 0 ? offset + own : own + session.split.remote_positions
 }
 
 export function isConfigured(session: Session): boolean {
-  return session.hardware.matrix !== 'None'
+  return session.settings.hardware.matrix !== 'None'
 }
 
 /** One piece, or which half of a split: the first half's keys come first in the keymap. */
 export function role(session: Session): 'single' | 'first' | 'second' {
-  if (session.hardware.split === 'None') return 'single'
-  return splitOffset(session.hardware) === 0 ? 'first' : 'second'
+  if (session.settings.hardware.split === 'None') return 'single'
+  return splitOffset(session.settings.hardware) === 0 ? 'first' : 'second'
 }
 
 export async function openSession(transport: Transport, demo?: DemoHalf): Promise<Session> {
@@ -438,27 +443,29 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     transport: markRaw(transport),
     demo,
     info,
-    hardware: await client.hardware(),
-    meta: { name: '', controller: '' },
-    layout: [],
-    layers: [],
-    layerColors: [],
-    layersWith: [],
-    profiles: [],
-    combos: [],
-    macros: [],
-    macroNames: [],
-    tapDances: [],
-    letterRows: [[], [], []],
+    settings: {
+      hardware: await client.hardware(),
+      meta: { name: '', controller: '' },
+      layout: [],
+      layers: [],
+      layerColors: [],
+      layersWith: [],
+      profiles: [],
+      combos: [],
+      macros: [],
+      macroNames: [],
+      tapDances: [],
+      letterRows: [[], [], []],
+      lighting: noLighting(),
+      indicators: { pin: null, active_low: false, list: [] },
+      pointers: [],
+      display: { config: null, found: false },
+      displayLook: { ...DEFAULT_LOOK },
+      displayPicture: { ...NO_PICTURE },
+      power: { ...DEFAULT_POWER },
+      lightPower: null,
+    },
     split: { ...NO_SPLIT },
-    lighting: noLighting(),
-    indicators: { pin: null, active_low: false, list: [] },
-    pointers: [],
-    display: { config: null, found: false },
-    displayLook: { ...DEFAULT_LOOK },
-    displayPicture: { ...NO_PICTURE },
-    power: { ...DEFAULT_POWER },
-    lightPower: null,
     bootLightPin: null,
     lights: [],
     pressed: new Set<number>(),
@@ -501,14 +508,14 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
   }
   await refresh(session)
   await reserveOwnPins(session)
-  session.bootLink = linkOf(session.hardware)
-  session.bootLightPin = session.lighting.pin
+  session.bootLink = linkOf(session.settings.hardware)
+  session.bootLightPin = session.settings.lighting.pin
   await client.watchKeys(true)
   session.setup = !isConfigured(session)
-  if (isConfigured(session) && session.layout.length === 0) {
+  if (isConfigured(session) && session.settings.layout.length === 0) {
     // Set up by other means (command line, older app): draw a grid so the
     // keys can be seen and arranged.
-    await setLayout(session, starterLayout(session.hardware))
+    await setLayout(session, starterLayout(session.settings.hardware))
   }
   return session
 }
@@ -516,38 +523,38 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
 /** Read the whole configuration back from the keyboard. */
 export async function refresh(session: Session): Promise<void> {
   const { client } = session
-  session.hardware = await client.hardware()
+  session.settings.hardware = await client.hardware()
   session.split = session.info.protocol >= SPLIT_PROTOCOL ? await client.splitStatus() : { ...NO_SPLIT }
-  session.meta = await client.meta()
-  session.layout = await client.layout()
-  session.profiles = await client.profiles()
-  session.combos = await client.combos()
+  session.settings.meta = await client.meta()
+  session.settings.layout = await client.layout()
+  session.settings.profiles = await client.profiles()
+  session.settings.combos = await client.combos()
   const layerCount = await client.layerCount()
   // Read as many positions as could be in use, so nothing is lost when the
   // other half is not attached right now.
-  const positions = Math.max(positionCount(session), session.layout.length)
+  const positions = Math.max(positionCount(session), session.settings.layout.length)
   const layers: Action[][] = []
   for (let layer = 0; layer < layerCount; layer++) layers.push(await client.actions(layer, positions))
-  session.layers = layers
+  session.settings.layers = layers
   const macros: MacroStep[][] = []
   for (let index = 0; index < LIMITS.macros; index++) macros.push(await client.macro(index))
-  session.macros = macros
+  session.settings.macros = macros
   const names: string[] = []
   if (canNameMacros(session)) for (let index = 0; index < LIMITS.macros; index++) names.push(await client.macroName(index))
-  session.macroNames = names
-  session.tapDances = await client.tapDances()
-  session.letterRows = canKeepLetterRows(session) ? await client.letterRows() : [[], [], []]
-  session.lighting = canLight(session) ? await client.lighting() : noLighting()
-  if (canIndicate(session)) session.indicators = await client.indicators()
-  if (hasWirelessKeys(session)) session.power = await client.power()
-  if (canPowerLights(session)) session.lightPower = await client.lightPower()
-  if (canColorLayers(session)) session.layerColors = await client.layerColors()
-  if (canJoinLayers(session)) session.layersWith = await client.layersWith()
-  if (canSetPointers(session)) session.pointers = await client.pointers()
-  if (canDisplay(session)) session.display = await client.display()
+  session.settings.macroNames = names
+  session.settings.tapDances = await client.tapDances()
+  session.settings.letterRows = canKeepLetterRows(session) ? await client.letterRows() : [[], [], []]
+  session.settings.lighting = canLight(session) ? await client.lighting() : noLighting()
+  if (canIndicate(session)) session.settings.indicators = await client.indicators()
+  if (hasWirelessKeys(session)) session.settings.power = await client.power()
+  if (canPowerLights(session)) session.settings.lightPower = await client.lightPower()
+  if (canColorLayers(session)) session.settings.layerColors = await client.layerColors()
+  if (canJoinLayers(session)) session.settings.layersWith = await client.layersWith()
+  if (canSetPointers(session)) session.settings.pointers = await client.pointers()
+  if (canDisplay(session)) session.settings.display = await client.display()
   if (canStyleDisplay(session)) {
-    session.displayLook = await client.displayLook()
-    session.displayPicture = await client.displayPicture()
+    session.settings.displayLook = await client.displayLook()
+    session.settings.displayPicture = await client.displayPicture()
   }
   session.pressed.clear()
   session.usedLayer.clear()
@@ -556,8 +563,8 @@ export async function refresh(session: Session): Promise<void> {
 
 /** Make sure every layer has an entry for every position. */
 export async function fitLayers(session: Session): Promise<void> {
-  const positions = Math.max(positionCount(session), session.layout.length)
-  for (const [index, layer] of session.layers.entries()) {
+  const positions = Math.max(positionCount(session), session.settings.layout.length)
+  for (const [index, layer] of session.settings.layers.entries()) {
     if (layer.length < positions) {
       const more = await session.client.actions(index, positions)
       layer.splice(0, layer.length, ...more)
@@ -577,8 +584,8 @@ function rewired(before: HardwareConfig, after: HardwareConfig): ChangeKind {
 
 export async function setHardware(session: Session, hardware: HardwareConfig): Promise<void> {
   await session.client.setHardware(hardware)
-  const kind = rewired(session.hardware, hardware)
-  session.hardware = hardware
+  const kind = rewired(session.settings.hardware, hardware)
+  session.settings.hardware = hardware
   session.pressed.clear()
   session.usedLayer.clear()
   await fitLayers(session)
@@ -592,23 +599,23 @@ export async function setHardware(session: Session, hardware: HardwareConfig): P
  */
 export async function setPointers(session: Session, pointers: Pointer[]): Promise<void> {
   await session.client.setPointers(pointers)
-  const before = session.pointers
+  const before = session.settings.pointers
   const found = (pointer: Pointer) => before.some((status) => status.found && JSON.stringify(status.pointer.wiring) === JSON.stringify(pointer.wiring))
-  session.pointers = pointers.map((pointer) => ({ pointer, found: found(pointer) }))
+  session.settings.pointers = pointers.map((pointer) => ({ pointer, found: found(pointer) }))
   touch(session)
   await new Promise((resolve) => setTimeout(resolve, 400))
-  session.pointers = await session.client.pointers()
+  session.settings.pointers = await session.client.pointers()
 }
 
 /** Change the pointer at `index` of the board's list by `patch`; the others stay as they are. */
 export function changePointer(session: Session, index: number, patch: Partial<Pointer>): Promise<void> {
-  const pointers = session.pointers.map((status, at) => (at === index ? { ...status.pointer, ...patch } : status.pointer))
+  const pointers = session.settings.pointers.map((status, at) => (at === index ? { ...status.pointer, ...patch } : status.pointer))
   return setPointers(session, pointers)
 }
 
 /** Take the pointer at `index` out of the board's list. */
 export function removePointer(session: Session, index: number): Promise<void> {
-  return setPointers(session, session.pointers.filter((_, at) => at !== index).map((status) => status.pointer))
+  return setPointers(session, session.settings.pointers.filter((_, at) => at !== index).map((status) => status.pointer))
 }
 
 /**
@@ -621,7 +628,7 @@ export async function addFoundTrackpads(session: Session): Promise<number | null
   if (!canSetPointers(session)) return null
   const found = await session.client.findSensors().catch(() => null)
   if (!found) return null
-  const now = session.pointers.map((status) => status.pointer)
+  const now = session.settings.pointers.map((status) => status.pointer)
   const pointers = withFoundTrackpads(now, found)
   if (pointers.length > now.length) await setPointers(session, pointers)
   return pointers.length - now.length
@@ -638,10 +645,10 @@ export const canDisplay = (session: Pick<Session, 'info'>) => drivesDisplay(sess
 export async function setDisplay(session: Session, config: DisplayConfig | null): Promise<void> {
   await session.client.setDisplay(config)
   const same = (a: DisplayConfig | null, b: DisplayConfig | null) => !!a && !!b && JSON.stringify(a.bus) === JSON.stringify(b.bus) && a.address === b.address
-  session.display = { config, found: session.display.found && same(session.display.config, config) }
+  session.settings.display = { config, found: session.settings.display.found && same(session.settings.display.config, config) }
   touch(session)
   await new Promise((resolve) => setTimeout(resolve, 400))
-  session.display = await session.client.display()
+  session.settings.display = await session.client.display()
 }
 
 /** From protocol 33 the display's brightness, text size and times to dim and go dark can be set. */
@@ -653,14 +660,14 @@ export const canStyleDisplay = (session: Pick<Session, 'info'>) => canDisplay(se
  * second change made meanwhile builds on this one; a refused one is undone.
  */
 export async function setDisplayLook(session: Session, look: DisplayLook): Promise<void> {
-  const before = session.displayLook
+  const before = session.settings.displayLook
   const change = (lookChanges.get(session) ?? 0) + 1
   lookChanges.set(session, change)
-  session.displayLook = look
+  session.settings.displayLook = look
   try {
     await session.client.setDisplayLook(look)
   } catch (error) {
-    if (lookChanges.get(session) === change) session.displayLook = before
+    if (lookChanges.get(session) === change) session.settings.displayLook = before
     throw error
   }
   touch(session)
@@ -668,7 +675,7 @@ export async function setDisplayLook(session: Session, look: DisplayLook): Promi
 /** Set the display's picture, or remove it with NO_PICTURE; kept by Save. */
 export async function setDisplayPicture(session: Session, picture: DisplayPicture): Promise<void> {
   await session.client.setDisplayPicture(picture)
-  session.displayPicture = picture
+  session.settings.displayPicture = picture
   touch(session)
 }
 
@@ -677,11 +684,11 @@ export async function setDisplayPicture(session: Session, picture: DisplayPictur
  * the quarter turn part of its look, so both change when needed.
  */
 export async function setOrientation(session: Session, degrees: number): Promise<void> {
-  const config = session.display.config
+  const config = session.settings.display.config
   if (!config) return
   const flip = degrees >= 180
   const portrait = degrees % 180 === 90
-  if (portrait !== session.displayLook.portrait) await setDisplayLook(session, { ...session.displayLook, portrait })
+  if (portrait !== session.settings.displayLook.portrait) await setDisplayLook(session, { ...session.settings.displayLook, portrait })
   if (flip !== config.flip) await setDisplay(session, { ...config, flip })
 }
 
@@ -711,9 +718,9 @@ export const setAction = (session: Session, layer: number, pos: number, action: 
  * together), and are one step to undo and one save.
  */
 export async function setActions(session: Session, layer: number, changes: [pos: number, action: Action][]): Promise<void> {
-  const fresh = [...new Map(changes).entries()].filter(([pos, action]) => JSON.stringify(session.layers[layer]?.[pos]) !== JSON.stringify(action)).sort((a, b) => a[0] - b[0])
+  const fresh = [...new Map(changes).entries()].filter(([pos, action]) => JSON.stringify(session.settings.layers[layer]?.[pos]) !== JSON.stringify(action)).sort((a, b) => a[0] - b[0])
   if (!fresh.length) return
-  for (const [pos, action] of fresh) session.layers[layer][pos] = action
+  for (const [pos, action] of fresh) session.settings.layers[layer][pos] = action
   session.unsaved = true
   const runs: { pos: number; actions: Action[] }[] = []
   for (const [pos, action] of fresh) {
@@ -733,21 +740,21 @@ export async function setActions(session: Session, layer: number, changes: [pos:
 
 export async function setLayerCount(session: Session, count: number): Promise<void> {
   await session.client.setLayerCount(count)
-  const positions = Math.max(positionCount(session), session.layout.length)
-  while (session.layers.length > count) session.layers.pop()
-  while (session.layers.length < count) {
-    const index = session.layers.length
+  const positions = Math.max(positionCount(session), session.settings.layout.length)
+  while (session.settings.layers.length > count) session.settings.layers.pop()
+  while (session.settings.layers.length < count) {
+    const index = session.settings.layers.length
     // A new layer starts see-through, whatever was stored there before.
     const blank: Action[] = Array(positions).fill('Transparent')
     await session.client.setActions(index, 0, blank)
-    session.layers.push(blank)
+    session.settings.layers.push(blank)
   }
   touch(session)
 }
 
 /** Change the picture of the keys. Shows at once; of several changes in a row only the newest is sent. */
 export function setLayout(session: Session, layout: KeyGeometry[]): Promise<void> {
-  session.layout = layout
+  session.settings.layout = layout
   return sendNewest(session, 'layout', async () => {
     await session.client.setLayout(layout)
     await fitLayers(session)
@@ -765,17 +772,17 @@ export async function removeKeys(session: Session, positions: number[]): Promise
   try {
     // Only the selected places: another removal may have changed the rest
     // since this one started.
-    for (let layer = 0; layer < session.layers.length; layer++) {
+    for (let layer = 0; layer < session.settings.layers.length; layer++) {
       await setActions(session, layer, [...gone].map((pos) => [pos, { Basic: 'None' as const }]))
     }
-    const rows = session.letterRows.map((row) => row.filter((pos) => !gone.has(pos)))
-    if (rows.some((row, index) => row.length !== session.letterRows[index].length)) await setLetterRows(session, rows)
-    if (session.combos.some((combo) => combo.keys.some((pos) => gone.has(pos)))) {
-      await setCombos(session, session.combos.filter((combo) => !combo.keys.some((pos) => gone.has(pos))))
+    const rows = session.settings.letterRows.map((row) => row.filter((pos) => !gone.has(pos)))
+    if (rows.some((row, index) => row.length !== session.settings.letterRows[index].length)) await setLetterRows(session, rows)
+    if (session.settings.combos.some((combo) => combo.keys.some((pos) => gone.has(pos)))) {
+      await setCombos(session, session.settings.combos.filter((combo) => !combo.keys.some((pos) => gone.has(pos))))
     }
     await setLayout(
       session,
-      session.layout.map((key, pos) => (gone.has(pos) ? { ...NO_KEY } : key)),
+      session.settings.layout.map((key, pos) => (gone.has(pos) ? { ...NO_KEY } : key)),
     )
   } catch (error) {
     // Some writes may have got through: show what the keyboard really has.
@@ -786,7 +793,7 @@ export async function removeKeys(session: Session, positions: number[]): Promise
 
 export async function setMeta(session: Session, meta: Meta): Promise<void> {
   await session.client.setMeta(meta)
-  session.meta = meta
+  session.settings.meta = meta
   touch(session)
 }
 
@@ -797,39 +804,39 @@ export async function setMeta(session: Session, meta: Meta): Promise<void> {
  */
 export async function setController(session: Session, controller: string): Promise<void> {
   const boardOf = (id: string) => findBoard(id, session.info.mcu, session.info.usable_pins)
-  const before = new Set(boardOf(session.meta.controller).internal.map((part) => part.pin))
-  const kept = session.hardware.reserved_pins.filter((pin) => !before.has(pin))
+  const before = new Set(boardOf(session.settings.meta.controller).internal.map((part) => part.pin))
+  const kept = session.settings.hardware.reserved_pins.filter((pin) => !before.has(pin))
   // The old board's own pins count as free: the new board may keep one of them for itself.
   const reserved_pins = reserveBoardPins(kept, boardOf(controller), pinsInUse(session, [...before]))
-  if (JSON.stringify(reserved_pins) !== JSON.stringify(session.hardware.reserved_pins)) await setHardware(session, { ...session.hardware, reserved_pins })
-  await setMeta(session, { ...session.meta, controller })
+  if (JSON.stringify(reserved_pins) !== JSON.stringify(session.settings.hardware.reserved_pins)) await setHardware(session, { ...session.settings.hardware, reserved_pins })
+  await setMeta(session, { ...session.settings.meta, controller })
 }
 
 export async function setProfile(session: Session, index: number, profile: HoldTapProfile): Promise<void> {
   await session.client.setProfile(index, profile)
-  session.profiles[index] = profile
+  session.settings.profiles[index] = profile
   touch(session)
 }
 
 export function setCombos(session: Session, combos: Combo[]): Promise<void> {
-  session.combos = combos
+  session.settings.combos = combos
   return sendNewest(session, 'combos', () => session.client.setCombos(combos))
 }
 
 export function setMacro(session: Session, index: number, steps: MacroStep[]): Promise<void> {
-  session.macros[index] = steps
+  session.settings.macros[index] = steps
   return sendNewest(session, 'macro' + index, () => session.client.setMacro(index, steps))
 }
 
 export function setTapDance(session: Session, index: number, dance: TapDance): Promise<void> {
-  session.tapDances[index] = dance
+  session.settings.tapDances[index] = dance
   return sendNewest(session, 'tapDance' + index, () => session.client.setTapDance(index, dance))
 }
 
 /** The numbers of the tap dances a key or combo has. */
-export function usedTapDances(session: Pick<Session, 'layers' | 'combos'>): Set<number> {
-  const used = new Set(session.layers.flat().flatMap((action) => (typeof action === 'object' && 'TapDance' in action ? [action.TapDance] : [])))
-  for (const combo of session.combos) if (typeof combo.action === 'object' && 'TapDance' in combo.action) used.add(combo.action.TapDance)
+export function usedTapDances(session: { settings: Pick<Settings, 'layers' | 'combos'> }): Set<number> {
+  const used = new Set(session.settings.layers.flat().flatMap((action) => (typeof action === 'object' && 'TapDance' in action ? [action.TapDance] : [])))
+  for (const combo of session.settings.combos) if (typeof combo.action === 'object' && 'TapDance' in combo.action) used.add(combo.action.TapDance)
   return used
 }
 
@@ -840,8 +847,8 @@ export function usedTapDances(session: Pick<Session, 'layers' | 'combos'>): Set<
  */
 export function freeTapDance(session: Session): number | undefined {
   const used = usedTapDances(session)
-  const free = [...session.tapDances.keys()].filter((index) => !used.has(index))
-  return free.find((index) => isNoDance(session.tapDances[index])) ?? free[0]
+  const free = [...session.settings.tapDances.keys()].filter((index) => !used.has(index))
+  return free.find((index) => isNoDance(session.settings.tapDances[index])) ?? free[0]
 }
 
 /** What a tap dance's single tap does: what a key gets on firmware that has no tap dances. */
@@ -852,7 +859,7 @@ export function withoutTapDances(action: Action, dances: TapDance[] | undefined)
 
 export function setMacroName(session: Session, index: number, name: string): Promise<void> {
   const fitted = fitName(name)
-  session.macroNames[index] = fitted
+  session.settings.macroNames[index] = fitted
   if (!canNameMacros(session)) return Promise.resolve()
   return sendNewest(session, 'macroName' + index, () => session.client.setMacroName(index, fitted))
 }
@@ -864,20 +871,20 @@ export function setMacroName(session: Session, index: number, name: string): Pro
  */
 export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true }>): Promise<number> {
   const { client } = session
-  const oldLength = Math.max(positionCount(session), session.layout.length, ...session.layers.map((l) => l.length))
+  const oldLength = Math.max(positionCount(session), session.settings.layout.length, ...session.settings.layers.map((l) => l.length))
   const length = Math.max(plan.pos, ...[...Array(oldLength).keys()].map(plan.move)) + 1
   const layout: KeyGeometry[] = Array.from({ length }, () => ({ ...NO_KEY }))
-  session.layout.forEach((key, old) => (layout[plan.move(old)] = key))
+  session.settings.layout.forEach((key, old) => (layout[plan.move(old)] = key))
   if (hasKey(layout[plan.pos])) throw new Error('That key is already part of the keyboard.')
-  layout[plan.pos] = freeSpot(session.layout, plan)
-  const layers = session.layers.map((layer) => {
+  layout[plan.pos] = freeSpot(session.settings.layout, plan)
+  const layers = session.settings.layers.map((layer) => {
     const moved: Action[] = Array(length).fill('Transparent')
     layer.forEach((action, old) => (moved[plan.move(old)] = action))
     return moved
   })
-  const combos = session.combos.map((combo) => ({ ...combo, keys: combo.keys.map(plan.move) }))
+  const combos = session.settings.combos.map((combo) => ({ ...combo, keys: combo.keys.map(plan.move) }))
   try {
-    if (plan.rewired || plan.hardware !== session.hardware) await client.setHardware(plan.hardware)
+    if (plan.rewired || plan.hardware !== session.settings.hardware) await client.setHardware(plan.hardware)
     await client.setLayout(layout)
     for (const [index, layer] of layers.entries()) await client.setActions(index, 0, layer)
     if (plan.rewired && combos.length) await client.setCombos(combos)
@@ -886,11 +893,11 @@ export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true
     await refresh(session).catch(() => {})
     throw error
   }
-  const kind = rewired(session.hardware, plan.hardware)
-  session.hardware = plan.hardware
-  session.layout = layout
-  session.layers = layers
-  session.combos = combos
+  const kind = rewired(session.settings.hardware, plan.hardware)
+  session.settings.hardware = plan.hardware
+  session.settings.layout = layout
+  session.settings.layers = layers
+  session.settings.combos = combos
   session.pressed.clear()
   session.usedLayer.clear()
   touch(session, kind)
@@ -925,7 +932,7 @@ export const followsPins = (session: Session) => session.info.protocol >= LIVE_P
 
 /** Older firmware: the cable setting or light pin was changed and saved, but it still runs the one it started with. */
 export function needsRestart(session: Session): boolean {
-  return !followsPins(session) && !session.unsaved && (linkOf(session.hardware) !== session.bootLink || session.lighting.pin !== session.bootLightPin)
+  return !followsPins(session) && !session.unsaved && (linkOf(session.settings.hardware) !== session.bootLink || session.settings.lighting.pin !== session.bootLightPin)
 }
 
 /**
@@ -937,8 +944,8 @@ export async function restart(session: Session): Promise<void> {
   await session.client.reboot(false)
   if (session.transport instanceof VirtualTransport) {
     await refresh(session)
-    session.bootLink = linkOf(session.hardware)
-    session.bootLightPin = session.lighting.pin
+    session.bootLink = linkOf(session.settings.hardware)
+    session.bootLightPin = session.settings.lighting.pin
     await session.client.watchKeys(true)
   }
 }
@@ -946,15 +953,15 @@ export async function restart(session: Session): Promise<void> {
 export function exportKeymap(session: Session): Keymap {
   return JSON.parse(
     JSON.stringify({
-      layers: session.layers,
-      profiles: session.profiles,
-      combos: session.combos,
-      macros: session.macros,
-      layerColors: session.layerColors.slice(0, session.layers.length),
-      layersWith: session.layers.map((_, layer) => session.layersWith[layer] ?? 0),
-      macroNames: [...Array(LIMITS.macros).keys()].map((index) => session.macroNames[index] ?? ''),
+      layers: session.settings.layers,
+      profiles: session.settings.profiles,
+      combos: session.settings.combos,
+      macros: session.settings.macros,
+      layerColors: session.settings.layerColors.slice(0, session.settings.layers.length),
+      layersWith: session.settings.layers.map((_, layer) => session.settings.layersWith[layer] ?? 0),
+      macroNames: [...Array(LIMITS.macros).keys()].map((index) => session.settings.macroNames[index] ?? ''),
       // Only when there are any, so a keymap without them reads as before.
-      tapDances: session.tapDances.some((dance) => !isNoDance(dance)) ? session.tapDances : undefined,
+      tapDances: session.settings.tapDances.some((dance) => !isNoDance(dance)) ? session.settings.tapDances : undefined,
     }),
   )
 }
@@ -982,20 +989,20 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
  * hardware so the file can set up both.
  */
 export function exportDefinition(session: Session, otherHalf?: HardwareConfig, otherLights?: LightingConfig): Definition {
-  const own = session.pointers.length ? session.pointers.map((status) => status.pointer) : undefined
-  const halves: Definition['halves'] = [{ hardware: session.hardware, pointers: own }]
+  const own = session.settings.pointers.length ? session.settings.pointers.map((status) => status.pointer) : undefined
+  const halves: Definition['halves'] = [{ hardware: session.settings.hardware, pointers: own }]
   if (otherHalf) halves.push({ hardware: otherHalf, lighting: otherLights?.pin === null ? undefined : otherLights })
   return JSON.parse(
     JSON.stringify({
       schema: DEFINITION_SCHEMA,
-      name: session.meta.name || 'My keyboard',
-      controller: session.meta.controller,
+      name: session.settings.meta.name || 'My keyboard',
+      controller: session.settings.meta.controller,
       mcu: session.info.mcu,
       halves,
-      layout: session.layout,
+      layout: session.settings.layout,
       keymap: exportKeymap(session),
-      letterRows: session.letterRows.some((row) => row.length) ? session.letterRows : undefined,
-      lighting: session.lighting.pin === null ? undefined : session.lighting,
+      letterRows: session.settings.letterRows.some((row) => row.length) ? session.settings.letterRows : undefined,
+      lighting: session.settings.lighting.pin === null ? undefined : session.settings.lighting,
     }),
   )
 }
@@ -1031,8 +1038,8 @@ export function starterLayout(hardware: HardwareConfig, populated?: number[]): K
 
 /** Key positions that are a knob's picture: the first of its two positions. */
 export function knobPositions(session: Session): number[] {
-  const count = session.hardware.encoders.length
-  const first = splitOffset(session.hardware) + localPositions(session.hardware) - 2 * count
+  const count = session.settings.hardware.encoders.length
+  const first = splitOffset(session.settings.hardware) + localPositions(session.settings.hardware) - 2 * count
   return [...Array(count).keys()].map((index) => first + 2 * index)
 }
 
@@ -1053,9 +1060,9 @@ function sharedPart(session: Session, lights: boolean): string {
   const keymap = exportKeymap(session)
   // No colour chosen and colour 0 are the same thing.
   const part = [
-    session.layout,
+    session.settings.layout,
     { ...keymap, layerColors: keymap.layers.map((_, layer) => keymap.layerColors?.[layer] ?? 0) },
-    lights ? [session.lighting.keys, session.lighting.underglow] : [],
+    lights ? [session.settings.lighting.keys, session.settings.lighting.underglow] : [],
   ]
   // What was read from a keyboard and what was made here list their fields in different orders.
   const sorted = (_: string, value: unknown) =>
@@ -1078,24 +1085,24 @@ export async function alignHalves(from: Session, to: Session): Promise<boolean> 
     if (to.stale) await refresh(to)
     to.stale = false
     let changed = false
-    const [first, second] = splitOffset(from.hardware) <= splitOffset(to.hardware) ? [from, to] : [to, from]
-    const offset = localPositions(first.hardware)
-    const split = second.hardware.split
+    const [first, second] = splitOffset(from.settings.hardware) <= splitOffset(to.settings.hardware) ? [from, to] : [to, from]
+    const offset = localPositions(first.settings.hardware)
+    const split = second.settings.hardware.split
     if (split !== 'None' && split.Half.offset !== offset) {
-      await setHardware(second, { ...second.hardware, split: { Half: { ...split.Half, offset } } })
+      await setHardware(second, { ...second.settings.hardware, split: { Half: { ...split.Half, offset } } })
       changed = true
     }
     const lights = sharesLights(from) && sharesLights(to)
     if (sharedPart(from, lights) !== sharedPart(to, lights)) {
-      await to.client.setLayout(from.layout)
+      await to.client.setLayout(from.settings.layout)
       await applyKeymap(to, exportKeymap(from))
       await refresh(to)
-      if (lights) await setLighting(to, { ...to.lighting, keys: from.lighting.keys, underglow: from.lighting.underglow })
+      if (lights) await setLighting(to, { ...to.settings.lighting, keys: from.settings.lighting.keys, underglow: from.settings.lighting.underglow })
       touch(to, 'reset')
       changed = true
     }
-    if (from.meta.name !== to.meta.name) {
-      await setMeta(to, { ...to.meta, name: from.meta.name })
+    if (from.settings.meta.name !== to.settings.meta.name) {
+      await setMeta(to, { ...to.settings.meta, name: from.settings.meta.name })
       changed = true
     }
     return changed

@@ -19,7 +19,7 @@ export function useLayerOptions(options: {
     await attempt(() => setLayerColor(session(), layer.value, number))
   }
   /** The layers that turn the open one on while they are on together, one bit each. */
-  const joined = computed(() => session().layersWith[layer.value] ?? 0)
+  const joined = computed(() => session().settings.layersWith[layer.value] ?? 0)
   const toggleJoined = (other: number) => attempt(() => setLayerWith(session(), layer.value, joined.value ^ (1 << other)))
   /** Where the open layer's options hang: under its button, within the row of layers. */
   const popAt = ref({ left: 0, top: 0 })

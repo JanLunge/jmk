@@ -134,10 +134,10 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   await until(() => !session.setup)
   const [a, b] = CHEAPINO.turns
   const knob = [{ a, b, steps_per_detent: 4 }]
-  expect(session.hardware.encoders).toEqual(knob)
+  expect(session.settings.hardware.encoders).toEqual(knob)
   // The knob and its press are one in the picture: the press is the crossing of the row with only the knob.
   const [dial] = knobPositions(session)
-  const press = knobKey(session.layout, [dial], dial)
+  const press = knobKey(session.settings.layout, [dial], dial)
   transport.setKey(CHEAPINO.press, true)
   pass(100)
   expect([...session.pressed]).toEqual([press])
@@ -155,7 +155,7 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   const copyTransport = new VirtualTransport('Copy', { switches: CHEAPINO.switches, encoders: [] }, 2)
   const copy = await during(openSession(copyTransport))
   await during(applyDefinition(copy, file))
-  expect(copy.hardware.encoders).toEqual(knob)
+  expect(copy.settings.hardware.encoders).toEqual(knob)
 
   // Wiring the keyboard refuses leaves everything as it was.
   const before = await during(session.client.hardware())

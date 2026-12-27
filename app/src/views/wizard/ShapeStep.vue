@@ -165,7 +165,7 @@ const { session, info, board, nameOf, isUsb, canSplit, stale, cableOf, radioOf, 
       </ol>
       <div v-if="cable.state !== 'searching'" class="row wrap">
         <button v-if="isSplit && other && isFresh(other) && !radioOf(session)" class="btn small ghost" data-test="find-cable-again" @click="findCable()">Look for the cable again</button>
-        <button v-if="isSplit || session.hardware.split !== 'None'" class="btn small ghost" data-test="set-up-alone" @click="setUpAlone">
+        <button v-if="isSplit || session.settings.hardware.split !== 'None'" class="btn small ghost" data-test="set-up-alone" @click="setUpAlone">
           Set this board up on its own instead
         </button>
       </div>

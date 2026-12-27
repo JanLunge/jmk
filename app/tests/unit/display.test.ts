@@ -109,11 +109,11 @@ describe('a display on a keyboard', () => {
     const session = await macropad()
     expect(canDisplay(session)).toBe(true)
     await during(setDisplay(session, newDisplay(14, 15)))
-    expect(session.display).toEqual({ config: newDisplay(14, 15), found: true })
+    expect(session.settings.display).toEqual({ config: newDisplay(14, 15), found: true })
     expect(pinsInUse(session).has(14)).toBe(true)
     expect(pinsInUse(session).has(15)).toBe(true)
     await during(setDisplay(session, null))
-    expect(session.display).toEqual({ config: null, found: false })
+    expect(session.settings.display).toEqual({ config: null, found: false })
     expect(pinsInUse(session).has(14)).toBe(false)
   })
 
@@ -123,25 +123,25 @@ describe('a display on a keyboard', () => {
     expect(await during(addFoundDisplay(session))).toBe(false)
     finds(session, [{ address: 0x3c, sda: 14, scl: 15 }])
     expect(await during(addFoundDisplay(session))).toBe(true)
-    expect(session.display.config).toEqual(newDisplay(14, 15))
+    expect(session.settings.display.config).toEqual(newDisplay(14, 15))
   })
 
   it('takes a look of its own and keeps it', async () => {
     const session = await macropad()
     expect(canStyleDisplay(session)).toBe(true)
-    expect(session.displayLook).toEqual(DEFAULT_LOOK)
+    expect(session.settings.displayLook).toEqual(DEFAULT_LOOK)
     const look = { ...DEFAULT_LOOK, brightness: 40, text_size: 3, dim_after_s: 30, off_after_s: 300 }
     await during(setDisplayLook(session, look))
-    expect(session.displayLook).toEqual(look)
+    expect(session.settings.displayLook).toEqual(look)
     expect(await during(session.client.displayLook())).toEqual(look)
     await expect(during(setDisplayLook(session, { ...look, text_size: 4 }))).rejects.toThrow()
-    expect(session.displayLook).toEqual(look)
+    expect(session.settings.displayLook).toEqual(look)
   })
 
   it('takes a picture in parts and keeps it', async () => {
     const session = await macropad()
     await during(setDisplay(session, newDisplay(14, 15)))
-    expect(session.displayPicture).toEqual(NO_PICTURE)
+    expect(session.settings.displayPicture).toEqual(NO_PICTURE)
     // A whole 128 by 64 picture is four parts.
     const picture = { width: 128, height: 64, bits: Array.from({ length: 1024 }, (_, at) => at % 251) }
     await during(setDisplayPicture(session, picture))
@@ -155,10 +155,10 @@ describe('a display on a keyboard', () => {
     await during(setDisplay(session, newDisplay(14, 15)))
     for (const { degrees, portrait, flip } of ORIENTATIONS) {
       await during(setOrientation(session, degrees))
-      expect([session.display.config?.flip, session.displayLook.portrait]).toEqual([flip, portrait])
+      expect([session.settings.display.config?.flip, session.settings.displayLook.portrait]).toEqual([flip, portrait])
       expect(orientationOf(flip, portrait)).toBe(degrees)
     }
-    expect(await during(session.client.displayLook())).toEqual(session.displayLook)
+    expect(await during(session.client.displayLook())).toEqual(session.settings.displayLook)
   })
 })
 

@@ -33,7 +33,7 @@ export function useTypeToAssign(options: {
   const typing = ref(localStorage.getItem(TYPING_KEY) === 'on')
   watch(typing, (on) => localStorage.setItem(TYPING_KEY, on ? 'on' : 'off'))
 
-  const nextKey = (pos: number) => nextKeyIn(session().layout, knobs.value, pos)
+  const nextKey = (pos: number) => nextKeyIn(session().settings.layout, knobs.value, pos)
 
   /** Put a typed key on the selected key and move on to the next one. With several selected it goes on all of them, and they stay selected. */
   function assignTyped(basic: Basic) {
@@ -42,7 +42,7 @@ export function useTypeToAssign(options: {
     if (pos === undefined || typedByJmkKeyboard()) return
     const onLayer = layer.value
     const typed = keys.flatMap((key) => {
-      const before = session().layers[onLayer]?.[key]
+      const before = session().settings.layers[onLayer]?.[key]
       if (before === undefined) return []
       // The tap half of a hold-tap is the key; its hold half stays.
       const action: Action = typedOn(before, basic)

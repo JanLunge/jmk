@@ -36,15 +36,15 @@ onMounted(() => {
 onBeforeUnmount(() => observer?.disconnect())
 
 const source = computed((): PosterSource => ({
-  name: props.session.meta.name,
-  layout: props.session.layout,
-  layers: props.session.layers,
-  layerColors: props.session.layerColors,
-  layersWith: props.session.layersWith,
+  name: props.session.settings.meta.name,
+  layout: props.session.settings.layout,
+  layers: props.session.settings.layers,
+  layerColors: props.session.settings.layerColors,
+  layersWith: props.session.settings.layersWith,
   knobs: knobPositions(props.session),
-  combos: props.session.combos,
+  combos: props.session.settings.combos,
 }))
-const layerCount = computed(() => props.session.layers.length)
+const layerCount = computed(() => props.session.settings.layers.length)
 const columns = computed(() => {
   if (mode.value !== 'grid') return undefined
   if (columnsChoice.value) return Math.min(columnsChoice.value, layerCount.value)
@@ -89,7 +89,7 @@ const shown = computed(() => {
   if (scale < MIN_FIT) return { width: '100%', height: 'auto' }
   return { width: `${Math.floor(onScreen.value.width * scale)}px`, height: `${Math.floor(onScreen.value.height * scale)}px` }
 })
-const fileName = computed(() => (props.session.meta.name || 'keyboard').replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '-keymap')
+const fileName = computed(() => (props.session.settings.meta.name || 'keyboard').replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '-keymap')
 
 async function savePng() {
   const blob = await attempt(() => posterPng(poster.value))

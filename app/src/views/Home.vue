@@ -196,7 +196,7 @@ function describe(session: (typeof app.sessions)[number]): string {
   if (session.closed) return session.restarting ? 'restarting…' : 'unplugged'
   if (!isConfigured(session)) return 'new, not set up yet'
   const kind = role(session) === 'single' ? '' : 'half of a split, '
-  return `${kind}${session.layout.filter((key) => key.w > 0).length} keys`
+  return `${kind}${session.settings.layout.filter((key) => key.w > 0).length} keys`
 }
 const serial = (session: (typeof app.sessions)[number]) =>
   session.info.uid.slice(-2).map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -239,7 +239,7 @@ const previews = computed(() =>
             <button v-for="session in app.sessions" :key="session.id" class="found-row card row" :data-test="'found-' + session.id" @click="app.currentId = session.id">
               <span class="status" :class="{ off: session.closed }" />
               <div class="col">
-                <strong>{{ session.meta.name || session.demo?.label || session.transport.label }}</strong>
+                <strong>{{ session.settings.meta.name || session.demo?.label || session.transport.label }}</strong>
                 <span class="muted small">
                   {{ describe(session) }} · firmware {{ session.info.firmware.join('.') }}
                   <template v-if="updateDue(session)"> · <span class="due" data-test="found-update-due">update ready, open to install</span></template>

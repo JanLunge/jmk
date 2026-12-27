@@ -32,37 +32,10 @@ import {
   setTapDance,
   touch,
   type Session,
+  type Settings,
 } from './session'
 
-/** What a session holds besides the keyboard's settings. */
-type NotASetting =
-  | 'id'
-  | 'client'
-  | 'transport'
-  | 'demo'
-  | 'info'
-  | 'split'
-  | 'batteries'
-  | 'bootLightPin'
-  | 'lights'
-  | 'pressed'
-  | 'layerAware'
-  | 'activeLayers'
-  | 'usedLayer'
-  | 'cable'
-  | 'radio'
-  | 'bootLink'
-  | 'lastKeyAt'
-  | 'stale'
-  | 'unsaved'
-  | 'edits'
-  | 'typed'
-  | 'closed'
-  | 'setup'
-  | 'restarting'
-
-/** Something new in `Session` is a setting, unless it is listed above. */
-export type SettingName = Exclude<keyof Session, NotASetting>
+export type SettingName = keyof Settings
 
 /** All settings as they were after a change, each as text: later changes in place cannot reach it. */
 type Snapshot = Record<SettingName, string>
@@ -75,27 +48,27 @@ const text = (value: unknown) =>
 
 function takeSnapshot(session: Session): Snapshot {
   return {
-    hardware: text(session.hardware),
-    meta: text(session.meta),
-    layout: text(session.layout),
-    layers: text(session.layers),
-    layerColors: text(session.layerColors),
-    layersWith: text(session.layersWith),
-    profiles: text(session.profiles),
-    combos: text(session.combos),
-    macros: text(session.macros),
-    macroNames: text(session.macroNames),
-    tapDances: text(session.tapDances),
-    letterRows: text(session.letterRows),
-    lighting: text(session.lighting),
-    indicators: text(session.indicators),
-    lightPower: text(session.lightPower),
-    power: text(session.power),
+    hardware: text(session.settings.hardware),
+    meta: text(session.settings.meta),
+    layout: text(session.settings.layout),
+    layers: text(session.settings.layers),
+    layerColors: text(session.settings.layerColors),
+    layersWith: text(session.settings.layersWith),
+    profiles: text(session.settings.profiles),
+    combos: text(session.settings.combos),
+    macros: text(session.settings.macros),
+    macroNames: text(session.settings.macroNames),
+    tapDances: text(session.settings.tapDances),
+    letterRows: text(session.settings.letterRows),
+    lighting: text(session.settings.lighting),
+    indicators: text(session.settings.indicators),
+    lightPower: text(session.settings.lightPower),
+    power: text(session.settings.power),
     // Whether each of them answers is not a setting.
-    pointers: text(session.pointers.map((status) => status.pointer)),
-    display: text(session.display.config),
-    displayLook: text(session.displayLook),
-    displayPicture: text(session.displayPicture),
+    pointers: text(session.settings.pointers.map((status) => status.pointer)),
+    display: text(session.settings.display.config),
+    displayLook: text(session.settings.displayLook),
+    displayPicture: text(session.settings.displayPicture),
   }
 }
 
@@ -204,10 +177,10 @@ const settingNames = Object.keys(setters) as SettingName[]
 
 /** How each part gives up its pins. The keys keep theirs, as they are written back before everything else. */
 const pinReleasers: Partial<Record<SettingName, (session: Session) => Promise<void>>> = {
-  lighting: (session) => setLighting(session, { ...session.lighting, pin: null }),
-  indicators: (session) => setIndicators(session, { ...session.indicators, pin: null }),
+  lighting: (session) => setLighting(session, { ...session.settings.lighting, pin: null }),
+  indicators: (session) => setIndicators(session, { ...session.settings.indicators, pin: null }),
   lightPower: (session) => setLightPower(session, null),
-  power: (session) => setPower(session, { ...session.power, battery: 'None' }),
+  power: (session) => setPower(session, { ...session.settings.power, battery: 'None' }),
   pointers: (session) => setPointers(session, []),
   display: (session) => setDisplay(session, null),
 }
@@ -233,9 +206,9 @@ async function releasePins(session: Session, wanted: Snapshot): Promise<void> {
 }
 
 async function writeLayers(session: Session, layers: Action[][]): Promise<void> {
-  if (session.layers.length !== layers.length) await setLayerCount(session, layers.length)
+  if (session.settings.layers.length !== layers.length) await setLayerCount(session, layers.length)
   for (const [index, wanted] of layers.entries()) {
-    const have = session.layers[index]
+    const have = session.settings.layers[index]
     // Positions of keys that are gone again are left empty.
     const actions: Action[] = [...wanted, ...have.slice(wanted.length).map((): Action => 'Transparent')]
     // Runs of keys that differ, so one key taken back is one short message.
@@ -253,40 +226,40 @@ async function writeLayers(session: Session, layers: Action[][]): Promise<void> 
 }
 
 async function writeLayerColors(session: Session, colors: number[]): Promise<void> {
-  for (const layer of session.layers.keys()) {
+  for (const layer of session.settings.layers.keys()) {
     const color = colors[layer] ?? 0
-    if ((session.layerColors[layer] ?? 0) !== color) await setLayerColor(session, layer, color)
+    if ((session.settings.layerColors[layer] ?? 0) !== color) await setLayerColor(session, layer, color)
   }
 }
 
 async function writeLayersWith(session: Session, masks: number[]): Promise<void> {
-  for (const layer of session.layers.keys()) {
+  for (const layer of session.settings.layers.keys()) {
     const mask = masks[layer] ?? 0
-    if ((session.layersWith[layer] ?? 0) !== mask) await setLayerWith(session, layer, mask)
+    if ((session.settings.layersWith[layer] ?? 0) !== mask) await setLayerWith(session, layer, mask)
   }
 }
 
 async function writeProfiles(session: Session, profiles: HoldTapProfile[]): Promise<void> {
   for (const [index, profile] of profiles.entries()) {
-    if (text(session.profiles[index]) !== text(profile)) await setProfile(session, index, profile)
+    if (text(session.settings.profiles[index]) !== text(profile)) await setProfile(session, index, profile)
   }
 }
 
 async function writeMacros(session: Session, macros: MacroStep[][]): Promise<void> {
   for (const [index, steps] of macros.entries()) {
-    if (text(session.macros[index]) !== text(steps)) await setMacro(session, index, steps)
+    if (text(session.settings.macros[index]) !== text(steps)) await setMacro(session, index, steps)
   }
 }
 
 async function writeMacroNames(session: Session, names: string[]): Promise<void> {
   for (const [index, name] of names.entries()) {
-    if (session.macroNames[index] !== name) await setMacroName(session, index, name)
+    if (session.settings.macroNames[index] !== name) await setMacroName(session, index, name)
   }
 }
 
 async function writeTapDances(session: Session, dances: TapDance[]): Promise<void> {
   for (const [index, dance] of dances.entries()) {
-    if (text(session.tapDances[index]) !== text(dance)) await setTapDance(session, index, dance)
+    if (text(session.settings.tapDances[index]) !== text(dance)) await setTapDance(session, index, dance)
   }
 }
 

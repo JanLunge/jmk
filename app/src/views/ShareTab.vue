@@ -10,7 +10,7 @@ import { applyDefinition, exportDefinition, type Session } from '../lib/session'
 const props = defineProps<{ session: Session }>()
 
 const partner = computed(() => partnerOf(props.session))
-const definition = () => exportDefinition(props.session, partner.value?.hardware, partner.value?.lighting)
+const definition = () => exportDefinition(props.session, partner.value?.settings.hardware, partner.value?.settings.lighting)
 
 // --- Files ---------------------------------------------------------------------
 function download() {
