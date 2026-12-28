@@ -23,7 +23,7 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { addFoundTrackpads, applyDefinition, canKeepLetterRows, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setHardware, setLayerCount, setLayout, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
+import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
@@ -1298,21 +1298,18 @@ export function createWizard(props: { session: Session }) {
         await setLayout(half, draft.layout)
         // With the keys' pins known, the search keeps off them.
         trackpads += (await addFoundTrackpads(half)) ?? 0
-        await half.client.setActions(0, 0, actions)
-        half.settings.layers[0].splice(0, actions.length, ...actions)
+        await setActions(half, 0, [...actions.entries()])
         // A suggestion fills the layers above the first too, as far as the keyboard has them.
         const wanted = Math.min(draft.suggested?.layers.length ?? 0, half.info.max_layers)
         if (wanted > half.settings.layers.length) await setLayerCount(half, wanted)
         for (const [layer, filled] of (draft.suggested?.layers ?? []).entries()) {
           if (layer === 0 || layer >= half.settings.layers.length) continue
-          await half.client.setActions(layer, 0, filled)
-          half.settings.layers[layer].splice(0, filled.length, ...filled)
+          await setActions(half, layer, [...filled.entries()])
         }
         // Kept on the keyboard, so another arrangement can be put on the same keys later.
         // The keyboard remembers the three letter rows; a number row is only filled in.
         const placed = draft.suggested?.letterRows ?? letterRows.value.slice(0, 3)
-        if (canKeepLetterRows(half)) await half.client.setLetterRows(placed)
-        half.settings.letterRows = placed
+        await setLetterRows(half, placed)
         await setMeta(half, { name: name.value.trim().slice(0, LIMITS.nameLength), controller: board.value.id })
         // Which keyboard of the catalogue this is, where the suggestion was taken: later screens offer what belongs to it.
         setModel(half, step.value === 'suggest' || celebrating.value ? pickedCard.value?.keyboard?.id : undefined)
