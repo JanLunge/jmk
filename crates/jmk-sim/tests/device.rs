@@ -3365,3 +3365,13 @@ fn a_tap_dance_counts_taps_and_follows_to_the_other_half() {
     run_both(&mut left, &mut right, 1500);
     assert_eq!(right.kb.request(Request::GetTapDance(0)), Response::TapDance(dance));
 }
+
+/// The computer would take it for the answer to its next question.
+#[test]
+fn an_answer_from_before_the_usb_cable_was_pulled_never_arrives() {
+    let mut rig = Rig::new(Wiring::direct(&[2]));
+    jmk_proto::frame::encode(&Request::GetInfo, |report| rig.kb.send_report(report)).unwrap();
+    rig.kb.set_usb(false);
+    rig.kb.set_usb(true);
+    assert!(rig.kb.take_reports().is_empty());
+}
