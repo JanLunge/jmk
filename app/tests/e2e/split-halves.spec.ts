@@ -149,8 +149,11 @@ test('wireless split: the halves join by Bluetooth, the main half is chosen in t
   const power = page.locator('[data-test=power]')
   await expect(power.locator('[data-test=battery-kind]')).toHaveValue('None')
   await power.locator('[data-test=battery-kind]').selectOption('Divider')
+  // The page redraws every second or so, and must leave the field alone while it is typed in.
   await power.locator('[data-test=battery-ratio]').fill('2.5')
-  await power.locator('[data-test=battery-ratio]').dispatchEvent('change')
+  await page.waitForTimeout(2500)
+  await expect(power.locator('[data-test=battery-ratio]')).toHaveValue('2.5')
+  await power.locator('[data-test=battery-ratio]').blur()
   await power.locator('[data-test=sleep-after]').selectOption('30')
   // Saved by itself, and kept: a setting the keyboard refused would be back as before.
   await expect(page.locator('[data-test=save]')).toHaveText('Saved')

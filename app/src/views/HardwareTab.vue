@@ -85,6 +85,8 @@ function chooseBattery(kind: BatteryKind) {
 }
 const changeDivider = (change: Partial<{ pin: Pin; ratio_permille: number; enable_low: Pin | null }>) =>
   divider.value && changePower({ Divider: { ...divider.value, ...change } })
+/** The battery's ratio while it is typed: the page redraws meanwhile, and must not put the old one back. */
+const ratioDraft = ref<string>()
 
 const roles = computed(() => {
   const map = new Map<Pin, PinRole>()
@@ -467,7 +469,7 @@ async function toBootloader(erase = false) {
             </label>
             <label class="field">
               Battery voltage ÷ pin voltage
-              <input class="input" type="number" min="1" max="20" step="0.01" :value="divider.ratio_permille / 1000" data-test="battery-ratio" @change="changeDivider({ ratio_permille: Math.round(Number(($event.target as HTMLInputElement).value) * 1000) })" />
+              <input class="input" type="number" min="1" max="20" step="0.01" :value="ratioDraft ?? divider.ratio_permille / 1000" data-test="battery-ratio" @input="ratioDraft = ($event.target as HTMLInputElement).value" @blur="ratioDraft = undefined" @change="changeDivider({ ratio_permille: Math.round(Number(($event.target as HTMLInputElement).value) * 1000) })" />
             </label>
             <label class="field">
               Switched on by pulling low
