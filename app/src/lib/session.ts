@@ -30,9 +30,7 @@ import type {
   DisplayConfig,
   DisplayLook,
   DisplayPicture,
-  DisplayStatus,
   Pointer,
-  PointerStatus,
   PowerConfig,
   Batteries,
   SplitStatus,
@@ -65,10 +63,10 @@ export interface Settings {
   lighting: LightingConfig
   /** Lights that show caps lock or a layer. */
   indicators: Indicators
-  /** This board's trackballs and trackpads, and whether each answers; empty on firmware from before trackballs. */
-  pointers: PointerStatus[]
-  /** This board's display and whether it answers; none on firmware or chips that cannot drive one. */
-  display: DisplayStatus
+  /** This board's trackballs and trackpads; empty on firmware from before trackballs. */
+  pointers: Pointer[]
+  /** This board's display; none on firmware or chips that cannot drive one. */
+  display: DisplayConfig | null
   /** How the display looks and when it rests; the usual look on firmware from before protocol 33. */
   displayLook: DisplayLook
   /** The display's picture; none on firmware from before protocol 33. */
@@ -87,6 +85,10 @@ export interface Session {
   demo?: DemoHalf
   info: Info
   settings: Settings
+  /** Whether each of `settings.pointers` answers, in the same order. */
+  pointersFound: boolean[]
+  /** Whether the display answers. */
+  displayFound: boolean
   split: SplitStatus
   /** The batteries as last asked for; on boards with a radio. */
   batteries?: Batteries
@@ -320,8 +322,8 @@ export function pinsInUse(
     used.add(pin)
     if (enable_low !== null) used.add(enable_low)
   }
-  pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => used.add(pin))
-  if (display.config) displayPins(display.config).forEach((pin) => used.add(pin))
+  pointers.flatMap(pointerPins).forEach((pin) => used.add(pin))
+  if (display) displayPins(display).forEach((pin) => used.add(pin))
   except.forEach((pin) => pin !== null && used.delete(pin))
   return used
 }
@@ -459,12 +461,14 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
       lighting: noLighting(),
       indicators: { pin: null, active_low: false, list: [] },
       pointers: [],
-      display: { config: null, found: false },
+      display: null,
       displayLook: { ...DEFAULT_LOOK },
       displayPicture: { ...NO_PICTURE },
       power: { ...DEFAULT_POWER },
       lightPower: null,
     },
+    pointersFound: [],
+    displayFound: false,
     split: { ...NO_SPLIT },
     bootLightPin: null,
     lights: [],
@@ -550,8 +554,8 @@ export async function refresh(session: Session): Promise<void> {
   if (canPowerLights(session)) session.settings.lightPower = await client.lightPower()
   if (canColorLayers(session)) session.settings.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.settings.layersWith = await client.layersWith()
-  if (canSetPointers(session)) session.settings.pointers = await client.pointers()
-  if (canDisplay(session)) session.settings.display = await client.display()
+  if (canSetPointers(session)) await readPointers(session)
+  if (canDisplay(session)) await readDisplay(session)
   if (canStyleDisplay(session)) {
     session.settings.displayLook = await client.displayLook()
     session.settings.displayPicture = await client.displayPicture()
@@ -599,23 +603,30 @@ export async function setHardware(session: Session, hardware: HardwareConfig): P
  */
 export async function setPointers(session: Session, pointers: Pointer[]): Promise<void> {
   await session.client.setPointers(pointers)
-  const before = session.settings.pointers
-  const found = (pointer: Pointer) => before.some((status) => status.found && JSON.stringify(status.pointer.wiring) === JSON.stringify(pointer.wiring))
-  session.settings.pointers = pointers.map((pointer) => ({ pointer, found: found(pointer) }))
+  const answered = session.settings.pointers.filter((_, index) => session.pointersFound[index]).map((pointer) => JSON.stringify(pointer.wiring))
+  session.settings.pointers = pointers
+  session.pointersFound = pointers.map((pointer) => answered.includes(JSON.stringify(pointer.wiring)))
   touch(session)
   await new Promise((resolve) => setTimeout(resolve, 400))
-  session.settings.pointers = await session.client.pointers()
+  await readPointers(session)
+}
+
+/** Ask for the trackballs and trackpads, and whether each answers. */
+async function readPointers(session: Session): Promise<void> {
+  const statuses = await session.client.pointers()
+  session.settings.pointers = statuses.map((status) => status.pointer)
+  session.pointersFound = statuses.map((status) => status.found)
 }
 
 /** Change the pointer at `index` of the board's list by `patch`; the others stay as they are. */
 export function changePointer(session: Session, index: number, patch: Partial<Pointer>): Promise<void> {
-  const pointers = session.settings.pointers.map((status, at) => (at === index ? { ...status.pointer, ...patch } : status.pointer))
+  const pointers = session.settings.pointers.map((pointer, at) => (at === index ? { ...pointer, ...patch } : pointer))
   return setPointers(session, pointers)
 }
 
 /** Take the pointer at `index` out of the board's list. */
 export function removePointer(session: Session, index: number): Promise<void> {
-  return setPointers(session, session.settings.pointers.filter((_, at) => at !== index).map((status) => status.pointer))
+  return setPointers(session, session.settings.pointers.filter((_, at) => at !== index))
 }
 
 /**
@@ -628,7 +639,7 @@ export async function addFoundTrackpads(session: Session): Promise<number | null
   if (!canSetPointers(session)) return null
   const found = await session.client.findSensors().catch(() => null)
   if (!found) return null
-  const now = session.settings.pointers.map((status) => status.pointer)
+  const now = session.settings.pointers
   const pointers = withFoundTrackpads(now, found)
   if (pointers.length > now.length) await setPointers(session, pointers)
   return pointers.length - now.length
@@ -645,10 +656,18 @@ export const canDisplay = (session: Pick<Session, 'info'>) => drivesDisplay(sess
 export async function setDisplay(session: Session, config: DisplayConfig | null): Promise<void> {
   await session.client.setDisplay(config)
   const same = (a: DisplayConfig | null, b: DisplayConfig | null) => !!a && !!b && JSON.stringify(a.bus) === JSON.stringify(b.bus) && a.address === b.address
-  session.settings.display = { config, found: session.settings.display.found && same(session.settings.display.config, config) }
+  session.displayFound = session.displayFound && same(session.settings.display, config)
+  session.settings.display = config
   touch(session)
   await new Promise((resolve) => setTimeout(resolve, 400))
-  session.settings.display = await session.client.display()
+  await readDisplay(session)
+}
+
+/** Ask for the display, and whether it answers. */
+async function readDisplay(session: Session): Promise<void> {
+  const status = await session.client.display()
+  session.settings.display = status.config
+  session.displayFound = status.found
 }
 
 /** From protocol 33 the display's brightness, text size and times to dim and go dark can be set. */
@@ -684,7 +703,7 @@ export async function setDisplayPicture(session: Session, picture: DisplayPictur
  * the quarter turn part of its look, so both change when needed.
  */
 export async function setOrientation(session: Session, degrees: number): Promise<void> {
-  const config = session.settings.display.config
+  const config = session.settings.display
   if (!config) return
   const flip = degrees >= 180
   const portrait = degrees % 180 === 90
@@ -989,7 +1008,7 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
  * hardware so the file can set up both.
  */
 export function exportDefinition(session: Session, otherHalf?: HardwareConfig, otherLights?: LightingConfig): Definition {
-  const own = session.settings.pointers.length ? session.settings.pointers.map((status) => status.pointer) : undefined
+  const own = session.settings.pointers.length ? session.settings.pointers : undefined
   const halves: Definition['halves'] = [{ hardware: session.settings.hardware, pointers: own }]
   if (otherHalf) halves.push({ hardware: otherHalf, lighting: otherLights?.pin === null ? undefined : otherLights })
   return JSON.parse(

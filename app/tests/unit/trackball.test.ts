@@ -48,12 +48,13 @@ describe('trackballs', () => {
     expect(canTrackball(session)).toBe(true)
     expect(session.settings.pointers).toEqual([])
     await during(setPointers(session, [BALL]))
-    expect(session.settings.pointers).toEqual([{ pointer: BALL, found: false }])
+    expect(session.settings.pointers).toEqual([BALL])
+    expect(session.pointersFound).toEqual([false])
     expect(session.unsaved).toBe(true)
     // A pin used twice is refused, and the setting stays as it was.
     const clash = { ...BALL, wiring: trackballWiring({ sck: 21, mosi: 21, miso: 22, cs: 23 }) }
     await expect(during(setPointers(session, [clash]))).rejects.toThrow()
-    expect(session.settings.pointers.map((status) => status.pointer)).toEqual([BALL])
+    expect(session.settings.pointers).toEqual([BALL])
   })
 
   it('should avoid using pins already in use', async () => {
@@ -94,7 +95,7 @@ describe('trackballs', () => {
 
     const other = await macropad()
     await during(applyDefinition(other, file))
-    expect(other.settings.pointers.map((status) => status.pointer)).toEqual([BALL, PAD])
+    expect(other.settings.pointers).toEqual([BALL, PAD])
   })
 
   it('come from a keyboard file made before the list of pointers', async () => {
@@ -103,7 +104,7 @@ describe('trackballs', () => {
     const { wiring: _, ...settings } = BALL
     file.halves[0] = { hardware: file.halves[0].hardware, pointing: { sensor: sensorOf(BALL), ...settings } }
     await during(applyDefinition(session, file))
-    expect(session.settings.pointers.map((status) => status.pointer)).toEqual([BALL])
+    expect(session.settings.pointers).toEqual([BALL])
   })
 
   it('leave a trackpad beside the trackball alone, and count its pins as used', async () => {
@@ -111,8 +112,8 @@ describe('trackballs', () => {
     await during(setPointers(session, [PAD, BALL]))
     expect([...pinsInUse(session)]).toEqual(expect.arrayContaining([14, 15, 20, 21, 22, 23]))
     // Turning the trackball off, as its card does, keeps the trackpad.
-    await during(setPointers(session, session.settings.pointers.map((status) => status.pointer).filter(isTrackpad)))
-    expect(session.settings.pointers.map((status) => status.pointer)).toEqual([PAD])
+    await during(setPointers(session, session.settings.pointers.filter(isTrackpad)))
+    expect(session.settings.pointers).toEqual([PAD])
   })
 
   it('have keys with names and short labels', () => {
