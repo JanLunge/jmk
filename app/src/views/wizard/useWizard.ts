@@ -13,6 +13,7 @@ import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
 import { encoderContacts, encoderPins, KeyCollector, KnobFinder, pinsOf } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
 import { inferWiring, type KeySignature } from '../../lib/infer'
+import { pointerPins } from '../../lib/pointers'
 import { ENCODERS_PROTOCOL, moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
@@ -240,6 +241,7 @@ export function createWizard(props: { session: Session }) {
   function cablePins(session: Session): Pin[] {
     const taken = new Set<Pin>(reserved)
     if (session.settings.lighting.pin !== null) taken.add(session.settings.lighting.pin)
+    attachmentPins(session).forEach((pin) => taken.add(pin))
     return reachable(session).filter((pin) => !taken.has(pin))
   }
 
@@ -648,10 +650,14 @@ export function createWizard(props: { session: Session }) {
     bump.value++
   }
 
+  /** The pins of a half's trackballs and trackpads. The keyboard refuses to look for keys or a cable there. */
+  const attachmentPins = (half: Session): Pin[] => half.settings.pointers.flatMap(pointerPins)
+
   const candidatesOf = (half: Session) => {
     const link = isSplit.value ? cableOf(half) : undefined
+    const attachments = attachmentPins(half)
     // The light chain's pin is driven by the firmware and never part of the key wiring.
-    return reachable(half).filter((pin) => !reserved.has(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.settings.lighting.pin)
+    return reachable(half).filter((pin) => !reserved.has(pin) && !attachments.includes(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.settings.lighting.pin)
   }
 
   /**
@@ -825,11 +831,29 @@ export function createWizard(props: { session: Session }) {
     strayKey.value = false
   })
 
+  // --- Trackpads ------------------------------------------------------------------
+  /** Set up the trackpads of each half before the keys are looked for: their pins would look like keys. */
+  async function prepareAttachments() {
+    for (const half of halves.value) {
+      // It still listens for keys if the app was closed during a setup, and does not search then.
+      await attempt(() => half.client.stopProbe())
+      await attempt(() => addFoundTrackpads(half))
+      // The setup went on to something else meanwhile.
+      if (!probing) return
+    }
+  }
+
   let probing = false
+  let preparing = Promise.resolve()
   /** How long a screen of the setup takes to come up. */
   const SCREEN_MS = 300
   const allCandidates = () => halves.value.map((half) => half.id + ':' + candidatesOf(half).join(',')).join(';')
   async function startProbing() {
+    probing = true
+    preparing = prepareAttachments()
+    await preparing
+    // The setup went on to something else meanwhile.
+    if (!probing) return
     // The keys found so far stay, except those on pins that are no longer
     // looked at (the cable's, say) and those of a board that left the setup.
     const pins = allCandidates()
@@ -847,7 +871,6 @@ export function createWizard(props: { session: Session }) {
       if (keyTotal.value === 0) firstId.value = undefined
     }
     mine.probed = pins
-    probing = true
     for (const half of halves.value) {
       ensure(half)
       // Nothing counts as a press until the screen has been there for a moment.
@@ -860,6 +883,7 @@ export function createWizard(props: { session: Session }) {
   async function stopProbing() {
     if (!probing) return
     probing = false
+    await preparing
     for (const half of halves.value) {
       setupOf(half).finder = undefined
       half.client.onProbe = () => {}
@@ -936,9 +960,9 @@ export function createWizard(props: { session: Session }) {
     if (!now.radio && mine.radios.has(now.id)) now.radio = mine.radios.get(now.id)
     led.set(now.id, props.session.id)
     if (step.value !== 'keys' || !probing) return
-    ensure(now)
-    now.client.onProbe = (contacts) => onProbe(now, contacts)
-    await attempt(() => now.client.startProbe(candidatesOf(now)))
+    // It lost power, and with it the trackpads that were set up: start over with those.
+    await stopProbing()
+    await startProbing()
   })
 
   onMounted(async () => {
@@ -1296,7 +1320,7 @@ export function createWizard(props: { session: Session }) {
         const { half, hardware } = plan!
         await setHardware(half, hardware)
         await setLayout(half, draft.layout)
-        // With the keys' pins known, the search keeps off them.
+        // Again: firmware without the retry can miss a trackpad in the search before the keys.
         trackpads += (await addFoundTrackpads(half)) ?? 0
         await setActions(half, 0, [...actions.entries()])
         // A suggestion fills the layers above the first too, as far as the keyboard has them.
