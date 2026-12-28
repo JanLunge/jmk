@@ -204,6 +204,8 @@ impl VirtualKeyboard {
     /// of a half powered through the cable from the other half).
     pub fn set_usb(&mut self, plugged: bool) {
         self.usb = plugged;
+        // What was still on its way to the computer is lost.
+        self.to_host.clear();
     }
 
     /// Put the computer this keyboard is plugged into to sleep, or wake it.
