@@ -104,8 +104,8 @@ const roles = computed(() => {
   }
   const link = linkPins(hardware.value)
   if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
-  props.session.settings.pointers.flatMap((status) => pointerPins(status.pointer)).forEach((pin) => map.set(pin, 'pointer'))
-  const display = props.session.settings.display.config
+  props.session.settings.pointers.flatMap(pointerPins).forEach((pin) => map.set(pin, 'pointer'))
+  const display = props.session.settings.display
   if (display) displayPins(display).forEach((pin) => map.set(pin, 'display'))
   return map
 })
@@ -674,7 +674,7 @@ async function toBootloader(erase = false) {
         <span class="chip"><i style="background: #ff8fb1" />cable</span>
         <span class="chip"><i style="background: var(--danger)" />protected</span>
         <span v-if="hasPointers" class="chip"><i style="background: #3cc8b4" />trackball / trackpad</span>
-        <span v-if="session.settings.display.config" class="chip"><i style="background: #e0c341" />display</span>
+        <span v-if="session.settings.display" class="chip"><i style="background: #e0c341" />display</span>
       </div>
     </div>
   </div>

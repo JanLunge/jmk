@@ -47,29 +47,7 @@ const text = (value: unknown) =>
   JSON.stringify(value, (_, part) => (part && typeof part === 'object' && !Array.isArray(part) ? sorted(part) : part))
 
 function takeSnapshot(session: Session): Snapshot {
-  return {
-    hardware: text(session.settings.hardware),
-    meta: text(session.settings.meta),
-    layout: text(session.settings.layout),
-    layers: text(session.settings.layers),
-    layerColors: text(session.settings.layerColors),
-    layersWith: text(session.settings.layersWith),
-    profiles: text(session.settings.profiles),
-    combos: text(session.settings.combos),
-    macros: text(session.settings.macros),
-    macroNames: text(session.settings.macroNames),
-    tapDances: text(session.settings.tapDances),
-    letterRows: text(session.settings.letterRows),
-    lighting: text(session.settings.lighting),
-    indicators: text(session.settings.indicators),
-    lightPower: text(session.settings.lightPower),
-    power: text(session.settings.power),
-    // Whether each of them answers is not a setting.
-    pointers: text(session.settings.pointers.map((status) => status.pointer)),
-    display: text(session.settings.display.config),
-    displayLook: text(session.settings.displayLook),
-    displayPicture: text(session.settings.displayPicture),
-  }
+  return Object.fromEntries(settingNames.map((name) => [name, text(session.settings[name])])) as Snapshot
 }
 
 interface History {

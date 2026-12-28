@@ -45,15 +45,15 @@ const board = computed(() => findBoard(props.session.settings.meta.controller, i
 const name = (pin: Pin) => pinLabel(board.value, pin)
 const part = computed(() => (props.session.split.connected || props.session.settings.hardware.split !== 'None' ? 'half' : 'keyboard'))
 
-const config = computed(() => props.session.settings.display.config)
+const config = computed(() => props.session.settings.display)
 /** Its two pins; the firmware drives a display on I2C only. */
 const i2c = computed(() => (config.value ? displayI2c(config.value) : null))
-const found = computed(() => props.session.settings.display.found)
+const found = computed(() => props.session.displayFound)
 
 /** Pins the display can go on: free ones, a trackpad's (they share the bus), and its own. */
 const pins = computed(() => {
   const own = config.value ? displayPins(config.value) : []
-  const pads = props.session.settings.pointers.filter((status) => isTrackpad(status.pointer)).flatMap((status) => pointerPins(status.pointer))
+  const pads = props.session.settings.pointers.filter(isTrackpad).flatMap(pointerPins)
   const used = pinsInUse(props.session, [...own, ...pads])
   return wirablePins(board.value, info.usable_pins).filter((pin) => !used.has(pin))
 })
@@ -195,7 +195,7 @@ async function nameOnBoth(names: string[]) {
   const own = config.value
   if (own && JSON.stringify(names) !== JSON.stringify(own.layer_names)) await setDisplay(props.session, { ...own, layer_names: names })
   const other = otherHalf.value
-  const theirs = other?.settings.display.config
+  const theirs = other?.settings.display
   if (other && theirs && JSON.stringify(names) !== JSON.stringify(theirs.layer_names)) await setDisplay(other, { ...theirs, layer_names: names })
 }
 function rename(layer: number, given: string) {
@@ -206,7 +206,7 @@ function rename(layer: number, given: string) {
 }
 /** A display set up on one half takes the names the other half's already has. */
 async function namesFromOtherHalf() {
-  const names = otherHalf.value?.settings.display.config?.layer_names
+  const names = otherHalf.value?.settings.display?.layer_names
   if (config.value && names?.length && !config.value.layer_names.length) await setDisplay(props.session, { ...config.value, layer_names: names })
 }
 
@@ -394,7 +394,7 @@ const shownBrightness = computed(() => brightness.value ?? shownLive.value?.scre
         </div>
         <p class="muted small">
           Up to {{ MAX_DISPLAY_NAME }} letters, digits or signs each. A layer without a name shows its number.
-          <template v-if="otherHalf?.settings.display.config">The other half's display gets the same names.</template>
+          <template v-if="otherHalf?.settings.display">The other half's display gets the same names.</template>
         </p>
       </details>
 

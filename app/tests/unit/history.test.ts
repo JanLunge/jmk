@@ -6,7 +6,6 @@ import { DEMOS } from '../../src/lib/demos'
 import { newDisplay } from '../../src/lib/display'
 import { historyOf, redo, startHistory, undo, type SettingName } from '../../src/lib/history'
 import { i2cTrackpadWiring, newPointer } from '../../src/lib/pointers'
-import type { Action } from '../../src/lib/protocol'
 import {
   addKey,
   changePointer,
@@ -37,6 +36,7 @@ import {
   setTapDance,
   starterLayout,
   type Session,
+  type Settings,
 } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
@@ -150,17 +150,10 @@ it('forgets the oldest step when there are more than it keeps', async () => {
 })
 
 /** Every setting as the keyboard itself has it, not as the app remembers it. */
-async function held(session: Session): Promise<Record<SettingName, unknown>> {
+async function held(session: Session): Promise<Settings> {
   const copy: Session = { ...session, settings: { ...session.settings }, pressed: new Set(), usedLayer: new Map() }
   await during(refresh(copy))
-  const { hardware, meta, layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows } = copy.settings
-  const { lighting, indicators, lightPower, power, pointers, display, displayLook, displayPicture } = copy.settings
-  return {
-    hardware, meta, layout, layers, layerColors, layersWith, profiles, combos, macros, macroNames, tapDances, letterRows,
-    lighting, indicators, lightPower, power, displayLook, displayPicture,
-    pointers: pointers.map((status) => status.pointer),
-    display: display.config,
-  }
+  return copy.settings
 }
 
 /** One change to each setting. The type check fails while one is missing. */
@@ -228,7 +221,7 @@ it('takes back an added key, with its wiring', async () => {
 
   expect(await during(undo(session))).toBe(true)
   expect(await held(session)).toMatchObject({ hardware: before.hardware, layout: before.layout, combos: before.combos })
-  expect(session.settings.layers[0].slice(0, 6)).toEqual((before.layers as Action[][])[0].slice(0, 6))
+  expect(session.settings.layers[0].slice(0, 6)).toEqual(before.layers[0].slice(0, 6))
   expect(await during(redo(session))).toBe(true)
   expect(await held(session)).toEqual(after)
 })
@@ -287,7 +280,7 @@ it('takes back a trackpad setting, and leaves the key changed before it', async 
 
   expect(await during(undo(session))).toBe(true)
   expect(await trackpads(session)).toEqual([trackpad])
-  expect(session.settings.pointers[0].pointer).toEqual(trackpad)
+  expect(session.settings.pointers[0]).toEqual(trackpad)
   expect((await during(session.client.actions(0, 2)))[1]).toEqual(starterAction(1))
 
   expect(await during(redo(session))).toBe(true)

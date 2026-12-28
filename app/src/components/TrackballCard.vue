@@ -18,11 +18,11 @@ const info = props.session.info
 const board = computed(() => findBoard(props.session.settings.meta.controller, info.mcu, info.usable_pins))
 const name = (pin: Pin) => pinLabel(board.value, pin)
 
-const pointers = computed(() => props.session.settings.pointers.map((status) => status.pointer))
+const pointers = computed(() => props.session.settings.pointers)
 /** The trackball's place in the list, or -1 without one. */
 const index = computed(() => pointers.value.findIndex(isTrackball))
-const status = computed(() => props.session.settings.pointers[index.value])
-const config = computed(() => status.value?.pointer)
+const found = computed(() => props.session.pointersFound[index.value])
+const config = computed(() => pointers.value[index.value])
 const sensor = computed(() => (config.value ? sensorOf(config.value) : null))
 /** Pins the sensor can go on: those nothing else uses, and its own. */
 const pins = computed(() => {
@@ -67,8 +67,8 @@ const clampCpi = (cpi: number) => Math.min(range.max, Math.max(range.min, Math.r
     </label>
 
     <template v-if="sensor && config">
-      <p data-test="trackball-found" :class="status?.found ? '' : 'note'">
-        <template v-if="status?.found">
+      <p data-test="trackball-found" :class="found ? '' : 'note'">
+        <template v-if="found">
           <strong>Sensor found.</strong>
           Roll the ball to try it.
         </template>

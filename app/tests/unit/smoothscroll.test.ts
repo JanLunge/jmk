@@ -77,7 +77,7 @@ describe('the keyboard scrolling through the app', () => {
     expect(session.settings.pointers).toEqual([])
     expect((await during(session.client.pointers()))[0].pointer.scroll).toBe(true)
     expect(hasTrackball([session])).toBe(false)
-    session.settings.pointers = [{ pointer: newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 })), found: true }]
+    session.settings.pointers = [newPointer(trackballWiring({ sck: 2, mosi: 3, miso: 4, cs: 5 }))]
     expect(hasTrackball([session])).toBe(true)
   })
 })
