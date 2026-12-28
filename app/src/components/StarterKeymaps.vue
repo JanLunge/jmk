@@ -7,7 +7,7 @@ import KeyboardView from './KeyboardView.vue'
 import { attempt, toast } from '../lib/app'
 import { legend } from '../lib/keycodes'
 import type { Action } from '../lib/protocol'
-import { canKeepLetterRows, knobPositions, setLayerCount, setLayout, setLetterRows, touch, type Session } from '../lib/session'
+import { canKeepLetterRows, knobPositions, setActions, setLayerCount, setLayout, setLetterRows, type Session } from '../lib/session'
 import { ALPHAS, guessAlphas } from '../lib/starter'
 import { fitKeyboard, type SuggestOptions } from '../lib/suggest'
 
@@ -61,11 +61,9 @@ async function apply() {
     for (const [index, filled] of layers.value.slice(0, count).entries()) {
       // Knobs and anything else that is not one of the keys stays as it is.
       const next: Action[] = session.settings.layers[index].map((before, pos) => filled[pos] ?? before)
-      await session.client.setActions(index, 0, next)
-      session.settings.layers[index].splice(0, next.length, ...next)
+      await setActions(session, index, [...next.entries()])
     }
     if (canKeepLetterRows(session)) await setLetterRows(session, fit.letterRows)
-    touch(session)
     return true
   })
   applying.value = false

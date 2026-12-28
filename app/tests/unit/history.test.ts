@@ -4,13 +4,12 @@ import { beforeAll, expect, it, vi } from 'vitest'
 import { planAddedKey } from '../../src/lib/addkey'
 import { DEMOS } from '../../src/lib/demos'
 import { newDisplay } from '../../src/lib/display'
-import { historyOf, redo, startHistory, undo, type SettingName } from '../../src/lib/history'
 import { i2cTrackpadWiring, newPointer } from '../../src/lib/pointers'
 import {
   addKey,
   changePointer,
   openSession,
-  refresh,
+  readSettings,
   removePointer,
   save,
   setAction,
@@ -38,6 +37,7 @@ import {
   type Session,
   type Settings,
 } from '../../src/lib/session'
+import type { SettingName } from '../../src/lib/settingsManager'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 import { starterAction } from './keys'
@@ -73,13 +73,13 @@ async function pad(radio = false): Promise<Session> {
   await during(setLayout(session, starterLayout(hardware)))
   await during(setAction(session, 0, 0, starterAction(0)))
   session.setup = false
-  startHistory(session)
+  session.settingsManager.startHistory()
   return session
 }
 
 it('takes changes back one step at a time, on the keyboard too, and makes them again', async () => {
   const session = await pad()
-  const state = historyOf(session)
+  const state = session.settingsManager.steps
   expect(state.undo).toBe(0)
 
   // Two keys at once are one step; a later change is another.
@@ -97,23 +97,23 @@ it('takes changes back one step at a time, on the keyboard too, and makes them a
   // Saved in between: undo still works, the list is the app's own.
   await during(save(session))
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(session.settings.layout[0].x).toBe(0)
   expect((await during(session.client.layout()))[0].x).toBe(0)
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(session.settings.layers.length).toBe(1)
   expect(await during(session.client.layerCount())).toBe(1)
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(session.settings.layers[0].slice(0, 3)).toEqual([starterAction(0), 'Transparent', 'Transparent'])
   expect((await during(session.client.actions(0, 3)))).toEqual(session.settings.layers[0].slice(0, 3))
-  expect(await during(undo(session))).toBe(false)
+  expect(await during(session.settingsManager.undo())).toBe(false)
   expect(state).toMatchObject({ undo: 0, redo: 3 })
 
-  expect(await during(redo(session))).toBe(true)
+  expect(await during(session.settingsManager.redo())).toBe(true)
   expect((await during(session.client.actions(0, 3)))).toEqual([starterAction(0), starterAction(1), starterAction(2)])
-  expect(await during(redo(session))).toBe(true)
+  expect(await during(session.settingsManager.redo())).toBe(true)
   expect((await during(session.client.actions(1, 1)))).toEqual([starterAction(9)])
 
   // A new change after going back drops what could be made again.
@@ -124,8 +124,8 @@ it('takes changes back one step at a time, on the keyboard too, and makes them a
 
 it('forgets the oldest step when there are more than it keeps', async () => {
   const session = await pad()
-  startHistory(session, 5)
-  const state = historyOf(session)
+  session.settingsManager.startHistory(5)
+  const state = session.settingsManager.steps
   const name = async () => (await during(session.client.meta())).name
   for (const number of [1, 2, 3, 4, 5, 6, 7]) {
     await during(setMeta(session, { ...session.settings.meta, name: `Name ${number}` }))
@@ -135,24 +135,24 @@ it('forgets the oldest step when there are more than it keeps', async () => {
 
   // Five steps back from the seventh name is the second; the first is forgotten.
   for (const number of [6, 5, 4, 3, 2]) {
-    expect(await during(undo(session))).toBe(true)
+    expect(await during(session.settingsManager.undo())).toBe(true)
     expect(await name()).toBe(`Name ${number}`)
   }
-  expect(await during(undo(session))).toBe(false)
+  expect(await during(session.settingsManager.undo())).toBe(false)
   expect(await name()).toBe('Name 2')
   expect(state).toMatchObject({ undo: 0, redo: 5 })
 
   for (const number of [3, 4, 5, 6, 7]) {
-    expect(await during(redo(session))).toBe(true)
+    expect(await during(session.settingsManager.redo())).toBe(true)
     expect(await name()).toBe(`Name ${number}`)
   }
-  expect(await during(redo(session))).toBe(false)
+  expect(await during(session.settingsManager.redo())).toBe(false)
 })
 
 /** Every setting as the keyboard itself has it, not as the app remembers it. */
 async function held(session: Session): Promise<Settings> {
   const copy: Session = { ...session, settings: { ...session.settings }, pressed: new Set(), usedLayer: new Map() }
-  await during(refresh(copy))
+  await during(readSettings(copy))
   return copy.settings
 }
 
@@ -185,8 +185,8 @@ it('takes back a change to each setting there is, and makes it again', async () 
   const session = await pad(true)
   await during(setLayerCount(session, 3))
   await rest()
-  startHistory(session)
-  const first = historyOf(session).undo
+  session.settingsManager.startHistory()
+  const first = session.settingsManager.steps.undo
   const before = await held(session)
 
   const names = Object.keys(CHANGES) as SettingName[]
@@ -196,12 +196,12 @@ it('takes back a change to each setting there is, and makes it again', async () 
   }
   const after = await held(session)
   for (const name of names) expect(after[name], name).not.toEqual(before[name])
-  expect(historyOf(session).undo - first).toBe(names.length)
+  expect(session.settingsManager.steps.undo - first).toBe(names.length)
 
-  for (const name of names) expect(await during(undo(session)), name).toBe(true)
+  for (const name of names) expect(await during(session.settingsManager.undo()), name).toBe(true)
   expect(await held(session)).toEqual(before)
 
-  for (const name of names) expect(await during(redo(session)), name).toBe(true)
+  for (const name of names) expect(await during(session.settingsManager.redo()), name).toBe(true)
   expect(await held(session)).toEqual(after)
 }, 60_000)
 
@@ -219,10 +219,10 @@ it('takes back an added key, with its wiring', async () => {
   const after = await held(session)
   expect(after.hardware).not.toEqual(before.hardware)
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(await held(session)).toMatchObject({ hardware: before.hardware, layout: before.layout, combos: before.combos })
   expect(session.settings.layers[0].slice(0, 6)).toEqual(before.layers[0].slice(0, 6))
-  expect(await during(redo(session))).toBe(true)
+  expect(await during(session.settingsManager.redo())).toBe(true)
   expect(await held(session)).toEqual(after)
 })
 
@@ -238,11 +238,11 @@ it('gives keys and lights their pins back when they swapped them', async () => {
   await during(setLighting(session, { ...session.settings.lighting, pin: 20 }))
   await rest()
   const after = await held(session)
-  expect(historyOf(session).undo).toBe(2)
+  expect(session.settingsManager.steps.undo).toBe(2)
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(await held(session)).toEqual(before)
-  expect(await during(redo(session))).toBe(true)
+  expect(await during(session.settingsManager.redo())).toBe(true)
   expect(await held(session)).toEqual(after)
 })
 
@@ -252,17 +252,17 @@ it('starts afresh when the link between two halves changes, or the number of key
   const change = async () => {
     await during(setAction(session, 0, 1, session.settings.layers[0][1] === 'Transparent' ? starterAction(1) : 'Transparent'))
     await rest()
-    expect(historyOf(session).undo).toBeGreaterThan(0)
+    expect(session.settingsManager.steps.undo).toBeGreaterThan(0)
   }
   await change()
   await during(setHardware(session, { ...session.settings.hardware, split: half(0) }))
-  expect(historyOf(session).undo).toBe(0)
+  expect(session.settingsManager.steps.undo).toBe(0)
   await change()
   await during(setHardware(session, { ...session.settings.hardware, debounce_ms: 9 }))
   await rest()
-  expect(historyOf(session).undo).toBe(2)
+  expect(session.settingsManager.steps.undo).toBe(2)
   await during(setHardware(session, { ...session.settings.hardware, matrix: { Matrix: { rows: [16, 17], cols: [18, 19], diodes: 'Col2Row' } } }))
-  expect(historyOf(session).undo).toBe(0)
+  expect(session.settingsManager.steps.undo).toBe(0)
 })
 
 /** The trackpads the keyboard has. */
@@ -278,18 +278,18 @@ it('takes back a trackpad setting, and leaves the key changed before it', async 
   await during(changePointer(session, 0, { settings: [{ GlideFriction: 200 }] }))
   await rest()
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(await trackpads(session)).toEqual([trackpad])
   expect(session.settings.pointers[0]).toEqual(trackpad)
   expect((await during(session.client.actions(0, 2)))[1]).toEqual(starterAction(1))
 
-  expect(await during(redo(session))).toBe(true)
+  expect(await during(session.settingsManager.redo())).toBe(true)
   expect((await trackpads(session))[0].settings).toEqual([{ GlideFriction: 200 }])
 
   // The key's own step leaves the trackpad alone.
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   const sent = vi.spyOn(session.client, 'setPointers')
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect((await during(session.client.actions(0, 2)))[1]).toBe('Transparent')
   expect(sent).not.toHaveBeenCalled()
 })
@@ -302,10 +302,10 @@ it('brings back a removed trackpad whose pins the display has now', async () => 
   // Together, so that both are one step. The display's bus shares one pin with the trackpad's.
   await during(Promise.all([removePointer(session, 0), setDisplay(session, newDisplay(2, 7))]))
   await rest()
-  expect(historyOf(session).undo).toBe(2)
+  expect(session.settingsManager.steps.undo).toBe(2)
   expect((await during(session.client.display())).config).toEqual(newDisplay(2, 7))
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(await trackpads(session)).toEqual([trackpad])
   expect((await during(session.client.display())).config).toBeNull()
 })
@@ -323,12 +323,12 @@ it('takes back changes to the display', async () => {
   await during(setDisplay(session, null))
   await rest()
 
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect((await during(session.client.display())).config).toEqual({ ...display, height: 64 })
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect(await during(session.client.displayLook())).toEqual(look)
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect((await during(session.client.display())).config).toEqual(display)
-  expect(await during(undo(session))).toBe(true)
+  expect(await during(session.settingsManager.undo())).toBe(true)
   expect((await during(session.client.display())).config).toBeNull()
 })
