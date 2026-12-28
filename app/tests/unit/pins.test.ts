@@ -39,7 +39,7 @@ describe('the pins a board uses', () => {
     session.settings.lightPower = 17
     session.settings.indicators = { ...session.settings.indicators, pin: 25 }
     session.settings.power = { ...session.settings.power, battery: { Divider: { pin: 29, ratio_permille: 2000, enable_low: 24 } } }
-    session.settings.pointers = [{ pointer: newPointer(i2cTrackpadWiring(14, 15)), found: true }]
+    session.settings.pointers = [newPointer(i2cTrackpadWiring(14, 15))]
     const used = pinsInUse(session)
     for (const pin of [2, 3, 4, 5, 10, 11, 16, 17, 25, 29, 24, 14, 15]) expect(used.has(pin), `GP${pin}`).toBe(true)
     expect(used.has(20)).toBe(false)
@@ -47,7 +47,7 @@ describe('the pins a board uses', () => {
 
   it('leave out the pins of the part being chosen for, and only those', async () => {
     const session = await macropad()
-    session.settings.pointers = [{ pointer: newPointer(i2cTrackpadWiring(14, 15)), found: true }]
+    session.settings.pointers = [newPointer(i2cTrackpadWiring(14, 15))]
     // Looking for a missing key: the keys' own pins may be probed, a trackpad's never.
     const used = pinsInUse(session, [2, 3, 4, 5])
     expect([2, 3, 4, 5].some((pin) => used.has(pin))).toBe(false)

@@ -109,11 +109,13 @@ describe('a display on a keyboard', () => {
     const session = await macropad()
     expect(canDisplay(session)).toBe(true)
     await during(setDisplay(session, newDisplay(14, 15)))
-    expect(session.settings.display).toEqual({ config: newDisplay(14, 15), found: true })
+    expect(session.settings.display).toEqual(newDisplay(14, 15))
+    expect(session.displayFound).toBe(true)
     expect(pinsInUse(session).has(14)).toBe(true)
     expect(pinsInUse(session).has(15)).toBe(true)
     await during(setDisplay(session, null))
-    expect(session.settings.display).toEqual({ config: null, found: false })
+    expect(session.settings.display).toBeNull()
+    expect(session.displayFound).toBe(false)
     expect(pinsInUse(session).has(14)).toBe(false)
   })
 
@@ -123,7 +125,7 @@ describe('a display on a keyboard', () => {
     expect(await during(addFoundDisplay(session))).toBe(false)
     finds(session, [{ address: 0x3c, sda: 14, scl: 15 }])
     expect(await during(addFoundDisplay(session))).toBe(true)
-    expect(session.settings.display.config).toEqual(newDisplay(14, 15))
+    expect(session.settings.display).toEqual(newDisplay(14, 15))
   })
 
   it('takes a look of its own and keeps it', async () => {
@@ -155,7 +157,7 @@ describe('a display on a keyboard', () => {
     await during(setDisplay(session, newDisplay(14, 15)))
     for (const { degrees, portrait, flip } of ORIENTATIONS) {
       await during(setOrientation(session, degrees))
-      expect([session.settings.display.config?.flip, session.settings.displayLook.portrait]).toEqual([flip, portrait])
+      expect([session.settings.display?.flip, session.settings.displayLook.portrait]).toEqual([flip, portrait])
       expect(orientationOf(flip, portrait)).toBe(degrees)
     }
     expect(await during(session.client.displayLook())).toEqual(session.settings.displayLook)
