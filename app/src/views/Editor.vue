@@ -5,7 +5,6 @@ import TryBox from '../components/TryBox.vue'
 import { attempt, cabled, halfChoices, openFarHalf, pairByCable, partnerOf, reconcile, resolveConflict, saveAll, sideOf, toast } from '../lib/app'
 import { hearVirtual, newTryout, setExpanded } from '../lib/tryout'
 import { carriedVersion, updateDue, updateFirmware, updating } from '../lib/firmware'
-import { historyOf, redo, startHistory, undo } from '../lib/history'
 import { legend } from '../lib/keycodes'
 import { hasKey } from '../lib/layout'
 import { LIMITS, type BatteryLevel } from '../lib/protocol'
@@ -139,9 +138,9 @@ async function restartNow() {
 }
 
 // --- Undo and redo -----------------------------------------------------------
-const history = computed(() => historyOf(props.session))
+const history = computed(() => props.session.settingsManager.steps)
 async function stepBack(which: 'undo' | 'redo') {
-  const moved = await attempt(() => (which === 'undo' ? undo : redo)(props.session))
+  const moved = await attempt(() => (which === 'undo' ? props.session.settingsManager.undo() : props.session.settingsManager.redo()))
   if (moved) toast(which === 'undo' ? 'Undone' : 'Redone')
 }
 function onShortcut(event: KeyboardEvent) {
@@ -358,7 +357,7 @@ onMounted(async () => {
     await attempt(() => refresh(props.session))
     props.session.stale = false
   }
-  startHistory(props.session)
+  props.session.settingsManager.startHistory()
   // A virtual keyboard types into nothing of this computer's: its keys are read from what it sends.
   if (virtualKeys) stopHearing = hearVirtual(tryout, () => [props.session.id, partner.value?.id])
   window.addEventListener('keydown', onShortcut)

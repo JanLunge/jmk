@@ -38,6 +38,7 @@ import type {
 } from './protocol'
 import { DEFAULT_POWER, isNoDance, LIMITS, NO_DANCE } from './protocol'
 import { bounds, gridLayout, hasKey, NO_KEY, UNIT } from './layout'
+import { SettingsManager } from './settingsManager'
 import type { Transport } from './transport'
 import { VirtualTransport } from './transport'
 
@@ -85,6 +86,8 @@ export interface Session {
   demo?: DemoHalf
   info: Info
   settings: Settings
+  /** Every change to `settings` goes through it. */
+  settingsManager: Raw<SettingsManager>
   /** Whether each of `settings.pointers` answers, in the same order. */
   pointersFound: boolean[]
   /** Whether the display answers. */
@@ -142,21 +145,10 @@ export function onHostEvent(listener: (session: Session, event: HostEvent, at: n
   return () => void hostListeners.delete(listener)
 }
 
-/** What a change means for the list of steps that can be undone: one more step, or a fresh start. */
-export type ChangeKind = 'edit' | 'reset'
-const listeners: ((session: Session, kind: ChangeKind) => void)[] = []
-/** Hear of every change the app makes to a keyboard. */
-export const onChange = (listener: (session: Session, kind: ChangeKind) => void) => void listeners.push(listener)
-
-/**
- * Note that the keyboard now holds something its flash does not. A change
- * that cannot be taken back step by step (see `rewired`, a keymap read from
- * elsewhere) starts the list of undo steps afresh.
- */
-export function touch(session: Session, kind: ChangeKind = 'edit'): void {
+/** Note that the keyboard now holds something its flash does not. */
+export function touch(session: Session): void {
   session.unsaved = true
   session.edits++
-  for (const listener of listeners) listener(session, kind)
 }
 
 /** Protocol version from which the firmware runs RGB lights. */
@@ -172,43 +164,16 @@ export function noLighting(): LightingConfig {
 export const LAYER_COLOR_PROTOCOL = 4
 export const canColorLayers = (session: Session) => session.info.protocol >= LAYER_COLOR_PROTOCOL
 
-// Settings that are replaced as a whole (the lights, the combos, a macro)
-// change in the app at once, so the next click builds on this one, and go to
-// the keyboard one after the other. Of several waiting only the newest is sent.
-const outboxes = new WeakMap<Session, Map<string, { busy: boolean; next?: () => Promise<void> }>>()
-
-async function sendNewest(session: Session, what: string, send: () => Promise<void>): Promise<void> {
-  touch(session)
-  const boxes = outboxes.get(session) ?? new Map<string, { busy: boolean; next?: () => Promise<void> }>()
-  outboxes.set(session, boxes)
-  const box = boxes.get(what) ?? { busy: false }
-  boxes.set(what, box)
-  if (box.busy) {
-    box.next = send
-    return
-  }
-  box.busy = true
-  try {
-    for (let now: (() => Promise<void>) | undefined = send; now; ) {
-      await now()
-      now = box.next
-      box.next = undefined
-    }
-  } catch (error) {
-    box.next = undefined
-    box.busy = false
-    // The keyboard refused: show what it really has.
-    await refresh(session).catch(() => {})
-    throw error
-  } finally {
-    box.busy = false
-  }
+/** A copy of `list` with another entry at `index`. */
+function replaced<Entry>(list: Entry[], index: number, entry: Entry): Entry[] {
+  const copy = [...list]
+  copy[index] = entry
+  return copy
 }
 
 /** Change the lights. Shows at once, a changed data pin too (see `followsPins`). */
 export function setLighting(session: Session, lighting: LightingConfig): Promise<void> {
-  session.settings.lighting = lighting
-  return sendNewest(session, 'lighting', () => session.client.setLighting(lighting))
+  return session.settingsManager.set('lighting', lighting)
 }
 
 /** Protocol version from which a layer can be on while others are. */
@@ -217,9 +182,8 @@ export const canJoinLayers = (session: Session) => session.info.protocol >= LAYE
 
 /** Say which layers, one bit each, turn `layer` on while all of them are on; 0 for none. */
 export function setLayerWith(session: Session, layer: number, mask: number): Promise<void> {
-  const masks = session.settings.layers.map((_, index) => (index === layer ? mask : (session.settings.layersWith[index] ?? 0)))
-  session.settings.layersWith = masks
-  return sendNewest(session, 'layersWith', () => session.client.setLayersWith(masks))
+  const layersWith = session.settings.layers.map((_, index) => (index === layer ? mask : (session.settings.layersWith[index] ?? 0)))
+  return session.settingsManager.set('layersWith', layersWith)
 }
 
 /** Protocol version from which a light can show caps lock or a layer. */
@@ -227,30 +191,25 @@ export const INDICATOR_PROTOCOL = 13
 export const canIndicate = (session: Session) => session.info.protocol >= INDICATOR_PROTOCOL
 
 export function setIndicators(session: Session, indicators: Indicators): Promise<void> {
-  session.settings.indicators = indicators
-  return sendNewest(session, 'indicators', () => session.client.setIndicators(indicators))
+  return session.settingsManager.set('indicators', indicators)
 }
 
 /** How the battery is measured and when the board sleeps. Takes effect at once; saved with the rest. */
 export function setLightPower(session: Session, pin: Pin | null): Promise<void> {
-  session.settings.lightPower = pin
-  return sendNewest(session, 'lightPower', () => session.client.setLightPower(pin))
+  return session.settingsManager.set('lightPower', pin)
 }
 
 /** Firmware with the ripple effect and a pin that switches the lights' power. */
 export const canPowerLights = (session: Session) => session.info.protocol >= LIGHT_POWER_PROTOCOL
 
 export function setPower(session: Session, power: PowerConfig): Promise<void> {
-  session.settings.power = power
-  return sendNewest(session, 'power', () => session.client.setPower(power))
+  return session.settingsManager.set('power', power)
 }
 
 /** Give a layer a colour number (see layers.ts). Firmware from before layer colours keeps it only until the app closes. */
 export function setLayerColor(session: Session, layer: number, color: number): Promise<void> {
-  const colors = [...Array(session.settings.layers.length).keys()].map((index) => (index === layer ? color : (session.settings.layerColors[index] ?? 0)))
-  session.settings.layerColors = colors
-  if (!canColorLayers(session)) return Promise.resolve()
-  return sendNewest(session, 'layerColors', () => session.client.setLayerColors(colors))
+  const layerColors = session.settings.layers.map((_, index) => (index === layer ? color : (session.settings.layerColors[index] ?? 0)))
+  return session.settingsManager.set('layerColors', layerColors)
 }
 
 /** Protocol version from which the halves of a split keep their keymaps the same over their cable. */
@@ -265,9 +224,7 @@ export const canKeepLetterRows = (session: Session) => session.info.protocol >= 
 const fitRows = (rows: number[][] | undefined): number[][] => [0, 1, 2].map((row) => (rows?.[row] ?? []).filter((pos) => pos >= 0 && pos < 255).slice(0, 10))
 /** Remember where the letters are. Older firmware forgets it when the app closes. */
 export function setLetterRows(session: Session, rows: number[][]): Promise<void> {
-  session.settings.letterRows = fitRows(rows)
-  if (!canKeepLetterRows(session)) return Promise.resolve()
-  return sendNewest(session, 'letterRows', () => session.client.setLetterRows(session.settings.letterRows))
+  return session.settingsManager.set('letterRows', fitRows(rows))
 }
 /** Bytes, not letters: the keyboard stores UTF-8. */
 function fitName(name: string): string {
@@ -353,6 +310,7 @@ async function reserveOwnPins(session: Session): Promise<void> {
   try {
     await session.client.setHardware(hardware)
     session.settings.hardware = hardware
+    session.settingsManager.wereRead(session.settings)
   } catch {
     // Refused: the keyboard stays as it was, and so does the search.
   }
@@ -439,7 +397,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
   const client = new KeyboardClient(transport)
   const info = await client.info()
   // The client and transport are plain machinery; Vue must not wrap them.
-  const session = reactive<Session>({
+  const session = reactive<Omit<Session, 'settingsManager'>>({
     id: `kb${++counter}`,
     client: markRaw(client),
     transport: markRaw(transport),
@@ -484,6 +442,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     closed: false,
     setup: false,
   }) as Session
+  session.settingsManager = markRaw(new SettingsManager(session))
   client.onKey = (pos, pressed) => {
     session.lastKeyAt = performance.now()
     if (pressed) session.pressed.add(pos)
@@ -524,8 +483,14 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
   return session
 }
 
-/** Read the whole configuration back from the keyboard. */
+/** Read the whole configuration back from the keyboard. Undo starts afresh from it. */
 export async function refresh(session: Session): Promise<void> {
+  await session.settingsManager.inTurn(() => readSettings(session))
+  session.settingsManager.forgetSteps()
+}
+
+/** Read every setting from the keyboard. For the settings manager; everything else uses `refresh`. */
+export async function readSettings(session: Session): Promise<void> {
   const { client } = session
   session.settings.hardware = await client.hardware()
   session.split = session.info.protocol >= SPLIT_PROTOCOL ? await client.splitStatus() : { ...NO_SPLIT }
@@ -562,38 +527,13 @@ export async function refresh(session: Session): Promise<void> {
   }
   session.pressed.clear()
   session.usedLayer.clear()
-  for (const listener of listeners) listener(session, 'reset')
-}
-
-/** Make sure every layer has an entry for every position. */
-export async function fitLayers(session: Session): Promise<void> {
-  const positions = Math.max(positionCount(session), session.settings.layout.length)
-  for (const [index, layer] of session.settings.layers.entries()) {
-    if (layer.length < positions) {
-      const more = await session.client.actions(index, positions)
-      layer.splice(0, layer.length, ...more)
-    }
-  }
-}
-
-/**
- * What new wiring means for undo. The halves of a split count their keys one
- * after the other and may only be reached through their link, so a change to
- * either cannot be taken back on one half alone.
- */
-function rewired(before: HardwareConfig, after: HardwareConfig): ChangeKind {
-  if (JSON.stringify(before.split) !== JSON.stringify(after.split)) return 'reset'
-  return after.split === 'None' || localPositions(before) === localPositions(after) ? 'edit' : 'reset'
+  session.settingsManager.wereRead(session.settings)
 }
 
 export async function setHardware(session: Session, hardware: HardwareConfig): Promise<void> {
-  await session.client.setHardware(hardware)
-  const kind = rewired(session.settings.hardware, hardware)
-  session.settings.hardware = hardware
+  await session.settingsManager.set('hardware', hardware)
   session.pressed.clear()
   session.usedLayer.clear()
-  await fitLayers(session)
-  touch(session, kind)
 }
 
 /**
@@ -601,14 +541,28 @@ export async function setHardware(session: Session, hardware: HardwareConfig): P
  * whether each answers is asked again shortly after, as setting them up
  * takes a moment. One that keeps its wiring keeps what was known about it.
  */
-export async function setPointers(session: Session, pointers: Pointer[]): Promise<void> {
-  await session.client.setPointers(pointers)
-  const answered = session.settings.pointers.filter((_, index) => session.pointersFound[index]).map((pointer) => JSON.stringify(pointer.wiring))
-  session.settings.pointers = pointers
-  session.pointersFound = pointers.map((pointer) => answered.includes(JSON.stringify(pointer.wiring)))
-  touch(session)
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  await readPointers(session)
+export function setPointers(session: Session, pointers: Pointer[]): Promise<void> {
+  return session.settingsManager.set('pointers', pointers)
+}
+
+/** Whether each trackpad and the display answers is only known a moment after a change. Until then, one that keeps its wiring keeps what was known about it. */
+export function guessFound(session: Session, wanted: Partial<Settings>): void {
+  if (wanted.pointers) {
+    const answered = session.settings.pointers.filter((_, index) => session.pointersFound[index]).map((pointer) => JSON.stringify(pointer.wiring))
+    session.pointersFound = wanted.pointers.map((pointer) => answered.includes(JSON.stringify(pointer.wiring)))
+  }
+  if (wanted.display !== undefined) {
+    const before = session.settings.display
+    const after = wanted.display
+    const sameWiring = !!before && !!after && JSON.stringify(before.bus) === JSON.stringify(after.bus) && before.address === after.address
+    session.displayFound = session.displayFound && sameWiring
+  }
+}
+
+/** Ask whether each trackball and trackpad and the display answers. */
+export async function readFound(session: Session): Promise<void> {
+  if (canSetPointers(session)) session.pointersFound = (await session.client.pointers()).map((status) => status.found)
+  if (canDisplay(session)) session.displayFound = (await session.client.display()).found
 }
 
 /** Ask for the trackballs and trackpads, and whether each answers. */
@@ -653,14 +607,8 @@ export const canDisplay = (session: Pick<Session, 'info'>) => drivesDisplay(sess
  * once; whether it answers is asked again shortly after, as setting it up
  * takes a moment.
  */
-export async function setDisplay(session: Session, config: DisplayConfig | null): Promise<void> {
-  await session.client.setDisplay(config)
-  const same = (a: DisplayConfig | null, b: DisplayConfig | null) => !!a && !!b && JSON.stringify(a.bus) === JSON.stringify(b.bus) && a.address === b.address
-  session.displayFound = session.displayFound && same(session.settings.display, config)
-  session.settings.display = config
-  touch(session)
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  await readDisplay(session)
+export function setDisplay(session: Session, config: DisplayConfig | null): Promise<void> {
+  return session.settingsManager.set('display', config)
 }
 
 /** Ask for the display, and whether it answers. */
@@ -678,24 +626,12 @@ export const canStyleDisplay = (session: Pick<Session, 'info'>) => canDisplay(se
  * kept by Save. The session has it before the keyboard answers, so that a
  * second change made meanwhile builds on this one; a refused one is undone.
  */
-export async function setDisplayLook(session: Session, look: DisplayLook): Promise<void> {
-  const before = session.settings.displayLook
-  const change = (lookChanges.get(session) ?? 0) + 1
-  lookChanges.set(session, change)
-  session.settings.displayLook = look
-  try {
-    await session.client.setDisplayLook(look)
-  } catch (error) {
-    if (lookChanges.get(session) === change) session.settings.displayLook = before
-    throw error
-  }
-  touch(session)
+export function setDisplayLook(session: Session, look: DisplayLook): Promise<void> {
+  return session.settingsManager.set('displayLook', look)
 }
 /** Set the display's picture, or remove it with NO_PICTURE; kept by Save. */
-export async function setDisplayPicture(session: Session, picture: DisplayPicture): Promise<void> {
-  await session.client.setDisplayPicture(picture)
-  session.settings.displayPicture = picture
-  touch(session)
+export function setDisplayPicture(session: Session, picture: DisplayPicture): Promise<void> {
+  return session.settingsManager.set('displayPicture', picture)
 }
 
 /**
@@ -710,9 +646,6 @@ export async function setOrientation(session: Session, degrees: number): Promise
   if (portrait !== session.settings.displayLook.portrait) await setDisplayLook(session, { ...session.settings.displayLook, portrait })
   if (flip !== config.flip) await setDisplay(session, { ...config, flip })
 }
-
-/** Changes to each session's display look so far, to tell whether a later one came meanwhile. */
-const lookChanges = new WeakMap<Session, number>()
 
 /**
  * Look for a display on the pins nothing else uses and set up the first one
@@ -737,47 +670,24 @@ export const setAction = (session: Session, layer: number, pos: number, action: 
  * together), and are one step to undo and one save.
  */
 export async function setActions(session: Session, layer: number, changes: [pos: number, action: Action][]): Promise<void> {
-  const fresh = [...new Map(changes).entries()].filter(([pos, action]) => JSON.stringify(session.settings.layers[layer]?.[pos]) !== JSON.stringify(action)).sort((a, b) => a[0] - b[0])
-  if (!fresh.length) return
-  for (const [pos, action] of fresh) session.settings.layers[layer][pos] = action
-  session.unsaved = true
-  const runs: { pos: number; actions: Action[] }[] = []
-  for (const [pos, action] of fresh) {
-    const last = runs[runs.length - 1]
-    if (last && last.pos + last.actions.length === pos) last.actions.push(action)
-    else runs.push({ pos, actions: [action] })
-  }
-  try {
-    for (const run of runs) await session.client.setActions(layer, run.pos, run.actions)
-  } catch (error) {
-    // The keyboard refused or went away: show what it really has.
-    await refresh(session).catch(() => {})
-    throw error
-  }
-  touch(session)
+  const before = session.settings.layers[layer]
+  if (!before || changes.every(([pos, action]) => JSON.stringify(before[pos]) === JSON.stringify(action))) return
+  const actions = [...before]
+  for (const [pos, action] of changes) actions[pos] = action
+  await session.settingsManager.set('layers', replaced(session.settings.layers, layer, actions))
 }
 
-export async function setLayerCount(session: Session, count: number): Promise<void> {
-  await session.client.setLayerCount(count)
+export function setLayerCount(session: Session, count: number): Promise<void> {
+  const layers = session.settings.layers.slice(0, count)
   const positions = Math.max(positionCount(session), session.settings.layout.length)
-  while (session.settings.layers.length > count) session.settings.layers.pop()
-  while (session.settings.layers.length < count) {
-    const index = session.settings.layers.length
-    // A new layer starts see-through, whatever was stored there before.
-    const blank: Action[] = Array(positions).fill('Transparent')
-    await session.client.setActions(index, 0, blank)
-    session.settings.layers.push(blank)
-  }
-  touch(session)
+  // A new layer starts see-through, whatever was stored there before.
+  while (layers.length < count) layers.push(Array(positions).fill('Transparent'))
+  return session.settingsManager.set('layers', layers)
 }
 
 /** Change the picture of the keys. Shows at once; of several changes in a row only the newest is sent. */
 export function setLayout(session: Session, layout: KeyGeometry[]): Promise<void> {
-  session.settings.layout = layout
-  return sendNewest(session, 'layout', async () => {
-    await session.client.setLayout(layout)
-    await fitLayers(session)
-  })
+  return session.settingsManager.set('layout', layout)
 }
 
 /**
@@ -810,10 +720,8 @@ export async function removeKeys(session: Session, positions: number[]): Promise
   }
 }
 
-export async function setMeta(session: Session, meta: Meta): Promise<void> {
-  await session.client.setMeta(meta)
-  session.settings.meta = meta
-  touch(session)
+export function setMeta(session: Session, meta: Meta): Promise<void> {
+  return session.settingsManager.set('meta', meta)
 }
 
 /**
@@ -831,25 +739,20 @@ export async function setController(session: Session, controller: string): Promi
   await setMeta(session, { ...session.settings.meta, controller })
 }
 
-export async function setProfile(session: Session, index: number, profile: HoldTapProfile): Promise<void> {
-  await session.client.setProfile(index, profile)
-  session.settings.profiles[index] = profile
-  touch(session)
+export function setProfile(session: Session, index: number, profile: HoldTapProfile): Promise<void> {
+  return session.settingsManager.set('profiles', replaced(session.settings.profiles, index, profile))
 }
 
 export function setCombos(session: Session, combos: Combo[]): Promise<void> {
-  session.settings.combos = combos
-  return sendNewest(session, 'combos', () => session.client.setCombos(combos))
+  return session.settingsManager.set('combos', combos)
 }
 
 export function setMacro(session: Session, index: number, steps: MacroStep[]): Promise<void> {
-  session.settings.macros[index] = steps
-  return sendNewest(session, 'macro' + index, () => session.client.setMacro(index, steps))
+  return session.settingsManager.set('macros', replaced(session.settings.macros, index, steps))
 }
 
 export function setTapDance(session: Session, index: number, dance: TapDance): Promise<void> {
-  session.settings.tapDances[index] = dance
-  return sendNewest(session, 'tapDance' + index, () => session.client.setTapDance(index, dance))
+  return session.settingsManager.set('tapDances', replaced(session.settings.tapDances, index, dance))
 }
 
 /** The numbers of the tap dances a key or combo has. */
@@ -877,10 +780,7 @@ export function withoutTapDances(action: Action, dances: TapDance[] | undefined)
 }
 
 export function setMacroName(session: Session, index: number, name: string): Promise<void> {
-  const fitted = fitName(name)
-  session.settings.macroNames[index] = fitted
-  if (!canNameMacros(session)) return Promise.resolve()
-  return sendNewest(session, 'macroName' + index, () => session.client.setMacroName(index, fitted))
+  return session.settingsManager.set('macroNames', replaced(session.settings.macroNames, index, fitName(name)))
 }
 
 /**
@@ -889,7 +789,6 @@ export function setMacroName(session: Session, index: number, name: string): Pro
  * even where the positions are renumbered. Returns the key's position.
  */
 export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true }>): Promise<number> {
-  const { client } = session
   const oldLength = Math.max(positionCount(session), session.settings.layout.length, ...session.settings.layers.map((l) => l.length))
   const length = Math.max(plan.pos, ...[...Array(oldLength).keys()].map(plan.move)) + 1
   const layout: KeyGeometry[] = Array.from({ length }, () => ({ ...NO_KEY }))
@@ -902,24 +801,9 @@ export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true
     return moved
   })
   const combos = session.settings.combos.map((combo) => ({ ...combo, keys: combo.keys.map(plan.move) }))
-  try {
-    if (plan.rewired || plan.hardware !== session.settings.hardware) await client.setHardware(plan.hardware)
-    await client.setLayout(layout)
-    for (const [index, layer] of layers.entries()) await client.setActions(index, 0, layer)
-    if (plan.rewired && combos.length) await client.setCombos(combos)
-  } catch (error) {
-    // Half applied: show what the keyboard really has now.
-    await refresh(session).catch(() => {})
-    throw error
-  }
-  const kind = rewired(session.settings.hardware, plan.hardware)
-  session.settings.hardware = plan.hardware
-  session.settings.layout = layout
-  session.settings.layers = layers
-  session.settings.combos = combos
+  await session.settingsManager.setKeys({ hardware: plan.hardware, layout, layers, combos })
   session.pressed.clear()
   session.usedLayer.clear()
-  touch(session, kind)
   return plan.pos
 }
 
@@ -939,7 +823,7 @@ function freeSpot(layout: KeyGeometry[], plan: Extract<AddPlan, { ok: true }>): 
 }
 
 export async function save(session: Session): Promise<void> {
-  await session.client.save()
+  await session.settingsManager.inTurn(() => session.client.save())
   session.unsaved = false
 }
 
@@ -1000,7 +884,7 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
   if (canColorLayers(session)) await client.setLayerColors((keymap.layerColors ?? []).slice(0, session.info.max_layers))
   if (canJoinLayers(session)) await client.setLayersWith(keymap.layersWith ?? [])
   if (canNameMacros(session)) for (let index = 0; index < LIMITS.macros; index++) await client.setMacroName(index, fitName(keymap.macroNames?.[index] ?? ''))
-  touch(session, 'reset')
+  touch(session)
 }
 
 /**
@@ -1030,20 +914,26 @@ export function exportDefinition(session: Session, otherHalf?: HardwareConfig, o
 export async function applyDefinition(session: Session, definition: Definition, half = 0): Promise<void> {
   const hardware = definition.halves[half]?.hardware
   if (!hardware) throw new Error('The keyboard file has no such half.')
-  await session.client.setHardware(hardware)
-  await session.client.setMeta({
-    name: definition.name.slice(0, LIMITS.nameLength),
-    controller: definition.controller.slice(0, LIMITS.nameLength),
-  })
-  // Both halves of a split hold the whole keymap; the lights are the first half's.
-  await session.client.setLayout(definition.layout)
-  await applyKeymap(session, definition.keymap)
-  if (canKeepLetterRows(session)) await session.client.setLetterRows(fitRows(definition.letterRows))
-  const lights = definition.halves[half]?.lighting ?? (half === 0 ? definition.lighting : undefined)
-  if (lights && canLight(session)) await session.client.setLighting(lights)
-  const pointers = pointersOf(definition.halves[half])
-  if (pointers.length && canSetPointers(session)) await session.client.setPointers(pointers)
-  await session.client.save()
+  try {
+    await session.client.setHardware(hardware)
+    await session.client.setMeta({
+      name: definition.name.slice(0, LIMITS.nameLength),
+      controller: definition.controller.slice(0, LIMITS.nameLength),
+    })
+    // Both halves of a split hold the whole keymap; the lights are the first half's.
+    await session.client.setLayout(definition.layout)
+    await applyKeymap(session, definition.keymap)
+    if (canKeepLetterRows(session)) await session.client.setLetterRows(fitRows(definition.letterRows))
+    const lights = definition.halves[half]?.lighting ?? (half === 0 ? definition.lighting : undefined)
+    if (lights && canLight(session)) await session.client.setLighting(lights)
+    const pointers = pointersOf(definition.halves[half])
+    if (pointers.length && canSetPointers(session)) await session.client.setPointers(pointers)
+    await session.client.save()
+  } catch (error) {
+    // Some of it may have got through: show what the keyboard really has.
+    await refresh(session).catch(() => {})
+    throw error
+  }
   await refresh(session)
   session.unsaved = false
 }
@@ -1117,7 +1007,8 @@ export async function alignHalves(from: Session, to: Session): Promise<boolean> 
       await applyKeymap(to, exportKeymap(from))
       await refresh(to)
       if (lights) await setLighting(to, { ...to.settings.lighting, keys: from.settings.lighting.keys, underglow: from.settings.lighting.underglow })
-      touch(to, 'reset')
+      touch(to)
+      to.settingsManager.forgetSteps()
       changed = true
     }
     if (from.settings.meta.name !== to.settings.meta.name) {
