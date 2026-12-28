@@ -2,8 +2,9 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createRenderer, h, type App } from 'vue'
+import { app } from '../../src/lib/app'
 import { DEFINITION_SCHEMA, parseDefinition } from '../../src/lib/definition'
-import type { HostEvent } from '../../src/lib/protocol'
+import type { FoundSensor, HostEvent } from '../../src/lib/protocol'
 import { knobKey } from '../../src/lib/layout'
 import { applyDefinition, exportDefinition, knobPositions, openSession, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -81,6 +82,12 @@ async function startSetup(session: Session) {
   return wizard
 }
 
+const PAD: FoundSensor = { address: 0x74, sda: 8, scl: 9 }
+/** The virtual keyboard has no I2C to search; it answers as if it had found these. */
+function finds(session: Session, found: FoundSensor[]) {
+  session.client.findSensors = async () => found
+}
+
 /** Turn the Cheapino's knob at a hand's pace. The contact that closes first says which way. */
 function turn(transport: VirtualTransport, first: number, second: number, clicks: number) {
   for (let click = 0; click < clicks; click++) {
@@ -96,7 +103,10 @@ const volume = (typed: HostEvent[]) => typed.flatMap((event) => ('Consumer' in e
 it('sets up a Cheapino, and its knob changes the volume', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
+  const startProbe = vi.spyOn(session.client, 'startProbe')
   const wizard = await startSetup(session)
+  // It looks for trackpads first.
+  await until(() => startProbe.mock.calls.length)
   await during(session.client.info())
   pass(1000)
 
@@ -164,10 +174,108 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   expect(await during(session.client.hardware())).toEqual(before)
 })
 
+it('sets up the trackpad before it looks for keys, and keeps off its pins', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [PAD])
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  const wizard = await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  expect(session.settings.pointers).toHaveLength(1)
+  expect(startProbe.mock.calls[0][0]).not.toContain(PAD.sda)
+  expect(startProbe.mock.calls[0][0]).not.toContain(PAD.scl)
+  await during(session.client.info())
+  pass(1000)
+
+  for (const key of CHEAPINO.keys) {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+  expect(wizard.keyTotal.value).toBe(13)
+})
+
+it('finds the trackpad of a keyboard that still listens for keys, as the app was closed during the setup', async () => {
+  const session = await during(openSession(new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)))
+  await during(session.client.startProbe([2]))
+  const stopProbe = vi.spyOn(session.client, 'stopProbe')
+  // The firmware refuses to search while it listens.
+  session.client.findSensors = async () => {
+    if (!stopProbe.mock.calls.length) throw new Error('Unsupported')
+    return [PAD]
+  }
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  expect(session.settings.pointers).toHaveLength(1)
+})
+
+it('sets up a trackpad that the first search missed, once the keys are found', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [])
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  const wizard = await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  await during(session.client.info())
+  pass(1000)
+  for (const key of CHEAPINO.keys) {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+  finds(session, [PAD])
+  wizard.next()
+  wizard.next()
+  wizard.arrangeByHand()
+  await until(() => !session.setup)
+  expect(await during(session.client.pointers())).toHaveLength(1)
+})
+
+it('sets up the trackpad of the second half again when that half was unplugged and is back', async () => {
+  const openHalf = (uid: number) => during(openSession(new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, uid)))
+  const [left, right] = [await openHalf(1), await openHalf(2)]
+  finds(right, [PAD])
+  // Paired before, with their cable known.
+  left.cable = { tx: 0, rx: 1 }
+  right.cable = { tx: 0, rx: 1 }
+  app.sessions.push(left, right)
+  app.pairs.push([left.id, right.id])
+  try {
+    const firstProbe = vi.spyOn(right.client, 'startProbe')
+    const wizard = await startSetup(left)
+    await until(() => firstProbe.mock.calls.length)
+    expect(right.settings.pointers).toHaveLength(1)
+
+    app.sessions[1].closed = true
+    await until(() => !wizard.isSplit.value)
+    const reconnected = await openHalf(2)
+    // As the app does with a keyboard that is back (app.ts).
+    reconnected.id = right.id
+    expect(reconnected.settings.pointers).toHaveLength(0)
+    finds(reconnected, [PAD])
+    const startProbe = vi.spyOn(reconnected.client, 'startProbe')
+    app.sessions.splice(1, 1, reconnected)
+
+    await until(() => startProbe.mock.calls.length)
+    expect(reconnected.settings.pointers).toHaveLength(1)
+    expect(startProbe.mock.calls[0][0]).not.toContain(PAD.sda)
+    expect(startProbe.mock.calls[0][0]).not.toContain(PAD.scl)
+  } finally {
+    app.sessions.length = 0
+    app.pairs.length = 0
+  }
+})
+
 it('takes back what pressing a knob told, with undo', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
+  const startProbe = vi.spyOn(session.client, 'startProbe')
   const wizard = await startSetup(session)
+  // It looks for trackpads first.
+  await until(() => startProbe.mock.calls.length)
   await during(session.client.info())
   pass(1000)
   const tap = (key: number) => {
