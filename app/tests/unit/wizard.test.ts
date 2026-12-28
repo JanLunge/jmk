@@ -2,9 +2,11 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { createRenderer, h, type App } from 'vue'
+import { app } from '../../src/lib/app'
 import { DEFINITION_SCHEMA, parseDefinition } from '../../src/lib/definition'
-import type { HostEvent } from '../../src/lib/protocol'
+import type { FoundSensor, HostEvent } from '../../src/lib/protocol'
 import { knobKey } from '../../src/lib/layout'
+import { HEIGHT_TEST_PICTURE } from '../../src/lib/display'
 import { applyDefinition, exportDefinition, knobPositions, openSession, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
@@ -81,6 +83,13 @@ async function startSetup(session: Session) {
   return wizard
 }
 
+const PAD: FoundSensor = { address: 0x74, sda: 8, scl: 9 }
+const DISPLAY: FoundSensor = { address: 0x3c, sda: 10, scl: 11 }
+/** The virtual keyboard has no I2C to search; it answers as if it had found these. */
+function finds(session: Session, found: FoundSensor[]) {
+  session.client.findSensors = async () => found
+}
+
 /** Turn the Cheapino's knob at a hand's pace. The contact that closes first says which way. */
 function turn(transport: VirtualTransport, first: number, second: number, clicks: number) {
   for (let click = 0; click < clicks; click++) {
@@ -96,7 +105,10 @@ const volume = (typed: HostEvent[]) => typed.flatMap((event) => ('Consumer' in e
 it('sets up a Cheapino, and its knob changes the volume', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
+  const startProbe = vi.spyOn(session.client, 'startProbe')
   const wizard = await startSetup(session)
+  // It looks for trackpads and a display first.
+  await until(() => startProbe.mock.calls.length)
   await during(session.client.info())
   pass(1000)
 
@@ -164,10 +176,160 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   expect(await during(session.client.hardware())).toEqual(before)
 })
 
+it('sets up the trackpad and display before it looks for keys', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [PAD, DISPLAY])
+  const wizard = await startSetup(session)
+  await until(() => wizard.displayAsked.value)
+  expect(wizard.view.value).toBe('display')
+  expect(session.settings.display?.height).toBe(64)
+  expect(session.settings.displayPicture).toEqual(HEIGHT_TEST_PICTURE)
+  wizard.answerDisplay(32)
+  await until(() => wizard.view.value === 'keys' && !session.settings.displayPicture.width)
+  expect(session.settings.display?.height).toBe(32)
+  expect(session.settings.displayLook.picture_after_s).toBeNull()
+  await during(session.client.info())
+  pass(1000)
+
+  for (const key of CHEAPINO.keys) {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+  expect(wizard.keyTotal.value).toBe(13)
+})
+
+it('sets up a trackpad that the first search missed, once the keys are found', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [])
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  const wizard = await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  await during(session.client.info())
+  pass(1000)
+  for (const key of CHEAPINO.keys) {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+  finds(session, [PAD])
+  wizard.next()
+  wizard.next()
+  wizard.arrangeByHand()
+  await until(() => !session.setup)
+  expect(await during(session.client.pointers())).toHaveLength(1)
+})
+
+it('asks about the display again after Undo, once no keys are left', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [DISPLAY])
+  const wizard = await startSetup(session)
+  const height = () => session.settings.display?.height
+  const listening = () => until(() => wizard.view.value === 'keys' && !session.settings.displayPicture.width)
+  await until(() => wizard.displayAsked.value)
+  expect(wizard.canUndo.value).toBe(false)
+  wizard.answerDisplay(64)
+  await listening()
+  expect(height()).toBe(64)
+
+  await during(session.client.info())
+  pass(1000)
+  transport.setKey(CHEAPINO.keys[0], true)
+  pass(100)
+  transport.setKey(CHEAPINO.keys[0], false)
+  pass(100)
+  expect(wizard.keyTotal.value).toBe(1)
+
+  // The key goes first, then the answer.
+  wizard.undoLast()
+  expect(wizard.keyTotal.value).toBe(0)
+  expect(wizard.displayAsked.value).toBeUndefined()
+  wizard.undoLast()
+  await until(() => wizard.displayAsked.value)
+  expect(wizard.canUndo.value).toBe(false)
+  expect(session.settings.displayPicture).toEqual(HEIGHT_TEST_PICTURE)
+
+  // Neither: as it was found, not as answered before.
+  wizard.answerDisplay()
+  await listening()
+  expect(height()).toBe(32)
+})
+
+it('asks about the display again when the question was interrupted', async () => {
+  const session = await during(openSession(new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)))
+  finds(session, [DISPLAY])
+  const wizard = await startSetup(session)
+  await until(() => wizard.displayAsked.value)
+  wizard.go('board')
+  await until(() => !wizard.displayAsked.value && !session.settings.displayPicture.width)
+  expect(session.settings.display?.height).toBe(32)
+  wizard.go('keys')
+  await until(() => wizard.displayAsked.value)
+})
+
+it('asks about the display again when the setup was closed during the question', async () => {
+  const session = await during(openSession(new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)))
+  finds(session, [DISPLAY])
+  const wizard = await startSetup(session)
+  await until(() => wizard.displayAsked.value)
+  page?.unmount()
+  await until(() => !session.settings.displayPicture.width)
+  const again = await startSetup(session)
+  await until(() => again.displayAsked.value)
+})
+
+it('sets up the display of the second half again when that half was unplugged and is back', async () => {
+  const openHalf = (uid: number) => during(openSession(new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, uid)))
+  const [left, right] = [await openHalf(1), await openHalf(2)]
+  finds(right, [DISPLAY])
+  // Paired before, with their cable known.
+  left.cable = { tx: 0, rx: 1 }
+  right.cable = { tx: 0, rx: 1 }
+  app.sessions.push(left, right)
+  app.pairs.push([left.id, right.id])
+  try {
+    const wizard = await startSetup(left)
+    await until(() => wizard.displayAsked.value?.id === right.id)
+    wizard.answerDisplay(64)
+    await until(() => wizard.view.value === 'keys' && !right.settings.displayPicture.width)
+    expect(wizard.canUndo.value).toBe(true)
+
+    app.sessions[1].closed = true
+    await until(() => !wizard.isSplit.value)
+    const reconnected = await openHalf(2)
+    // As the app does with a keyboard that is back (app.ts).
+    reconnected.id = right.id
+    expect(reconnected.settings.display).toBeNull()
+    finds(reconnected, [DISPLAY])
+    const startProbe = vi.spyOn(reconnected.client, 'startProbe')
+    app.sessions.splice(1, 1, reconnected)
+
+    await until(() => wizard.displayAsked.value)
+    // The answer from before is gone, so that Undo does not ask twice.
+    expect(wizard.canUndo.value).toBe(false)
+    wizard.answerDisplay(32)
+    await until(() => startProbe.mock.calls.length)
+    expect(reconnected.settings.display?.height).toBe(32)
+    expect(startProbe.mock.calls[0][0]).not.toContain(DISPLAY.sda)
+    expect(startProbe.mock.calls[0][0]).not.toContain(DISPLAY.scl)
+  } finally {
+    app.sessions.length = 0
+    app.pairs.length = 0
+  }
+})
+
 it('takes back what pressing a knob told, with undo', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
+  const startProbe = vi.spyOn(session.client, 'startProbe')
   const wizard = await startSetup(session)
+  // It looks for trackpads and a display first.
+  await until(() => startProbe.mock.calls.length)
   await during(session.client.info())
   pass(1000)
   const tap = (key: number) => {

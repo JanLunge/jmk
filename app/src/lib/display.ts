@@ -69,6 +69,25 @@ export function pictureFromPixels(rgba: ArrayLike<number>, width: number, height
 /** Whether the pixel at `x`, `y` of a picture is lit. */
 export const pictureGet = (picture: DisplayPicture, x: number, y: number) =>
   x < picture.width && y < picture.height && ((picture.bits[y * Math.ceil(picture.width / 8) + (x >> 3)] ?? 0) >> (7 - (x & 7))) % 2 === 1
+
+/**
+ * A picture that tells a display of 64 rows from one of 32, both set to 64:
+ * one line on the even rows, and the line across it on the odd ones. The
+ * smaller display has only every second row, so it shows one of the two;
+ * which one depends on how it is turned.
+ */
+const HEIGHT_TEST: boolean[][] = [...Array(64).keys()].map((y) =>
+  [...Array(128).keys()].map((x) => Math.abs(x - (y % 2 ? 32 + y : 95 - y)) <= 2),
+)
+/** What a display with this many rows shows of it. */
+export const heightTestOn = (height: 32 | 64) => (height === 64 ? HEIGHT_TEST : HEIGHT_TEST.filter((_, y) => y % 2 === 0))
+/** The same as the picture to send. */
+export const HEIGHT_TEST_PICTURE: DisplayPicture = {
+  width: 128,
+  height: 64,
+  bits: HEIGHT_TEST.flatMap((row) => [...Array(16).keys()].map((byte) => row.slice(byte * 8, byte * 8 + 8).reduce((bits, on) => bits * 2 + Number(on), 0))),
+}
+
 /** The longest wait for dimming or going dark that can be set, in seconds (`DisplayLook::MAX_AFTER_S`). */
 export const MAX_AFTER_S = 3600
 /** Waits offered for dimming and going dark, in seconds; 0 is never. */

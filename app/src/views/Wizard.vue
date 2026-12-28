@@ -17,6 +17,7 @@ import { createWizard } from './wizard/useWizard'
 import BoardStep from './wizard/BoardStep.vue'
 import ShapeStep from './wizard/ShapeStep.vue'
 import CableStep from './wizard/CableStep.vue'
+import DisplayStep from './wizard/DisplayStep.vue'
 import BuildStep from './wizard/BuildStep.vue'
 import ResultStep from './wizard/ResultStep.vue'
 
@@ -37,7 +38,7 @@ const {
   backupNotes,
   halves,
   restoreBackup,
-  keyTotal,
+  canUndo,
   undoLast,
   isSplit,
   firstId,
@@ -103,6 +104,9 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
       <!-- The cable between two halves, found without asking -------------------->
       <CableStep v-else-if="view === 'cable'" key="cable" />
 
+      <!-- Which size the display is that was found ------------------------------>
+      <DisplayStep v-else-if="view === 'display'" key="display" />
+
       <!-- The keyboard comes together: keys, their rows, the finished keyboard -->
       <BuildStep v-else-if="view === 'keys' || view === 'rows' || view === 'suggest' || view === 'letters'" key="build" />
 
@@ -137,7 +141,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
 
     <footer class="setup-bar row">
       <template v-if="view === 'keys'">
-        <button class="btn ghost" :disabled="!keyTotal" data-test="undo-key" @click="undoLast">Undo</button>
+        <button class="btn ghost" :disabled="!canUndo" data-test="undo-key" @click="undoLast">Undo</button>
         <button v-if="isSplit" class="btn ghost" :disabled="!firstId" data-test="swap-sides" @click="swapSides">Swap sides</button>
         <button
           v-if="isSplit && radioOf(session) && mainHalf"
@@ -190,16 +194,16 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
           </svg>
         </button>
       </template>
-      <template v-else-if="view !== 'cable'">
+      <span v-else-if="view === 'cable'" class="muted small">continues by itself</span>
+      <template v-else-if="view !== 'display'">
         <button class="btn ghost" data-test="back" @click="back">Back</button>
         <!-- Yes is the big button; no is right here too, not in small print. -->
         <button v-if="view === 'rows' && offered.length && !rowsGuessed" class="btn ghost" data-test="guess-rows" @click="guessRows">Back to the guessed rows</button>
       </template>
-      <span v-else class="muted small">continues by itself</span>
       <span class="grow" />
       <!-- No sits right beside yes. -->
       <button v-if="view === 'suggest'" class="btn" :disabled="applying" data-test="by-hand" @click="arrangeByHand">No, I'll fill the keys myself</button>
-      <button v-show="view !== 'cable'" class="btn primary" :disabled="!canContinue || applying || view === 'cable'" data-test="next" @click="next">
+      <button v-show="view !== 'cable' && view !== 'display'" class="btn primary" :disabled="!canContinue || applying || view === 'cable'" data-test="next" @click="next">
         {{ nextLabel }}
       </button>
     </footer>

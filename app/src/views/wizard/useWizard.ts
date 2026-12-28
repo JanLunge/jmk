@@ -1,6 +1,6 @@
 // The state of a first-time setup, shared by the wizard and its steps. The
 // wizard creates it once; each step reads it with useWizard().
-import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, watch, type InjectionKey } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type InjectionKey } from 'vue'
 import type { PinRole } from '../../components/BoardDiagram.vue'
 import type { PictureBoard } from '../../components/SplitPicture.vue'
 import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
@@ -13,6 +13,8 @@ import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
 import { encoderContacts, encoderPins, KeyCollector, KnobFinder, pinsOf } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
 import { inferWiring, type KeySignature } from '../../lib/infer'
+import { displayPins, HEIGHT_TEST_PICTURE, NO_PICTURE } from '../../lib/display'
+import { pointerPins } from '../../lib/pointers'
 import { ENCODERS_PROTOCOL, moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
@@ -23,7 +25,7 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
+import { addFoundDisplay, addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, canStyleDisplay, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setDisplay, setDisplayLook, setDisplayPicture, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
@@ -71,6 +73,10 @@ interface Kept {
   mainId?: string
   /** The half of each key found, or a knob's press told, oldest first, for taking the last one back. */
   history: (string | KnobPress)[]
+  /** The displays to ask about: the id of their half, and the height they were found with. */
+  displaysToAsk: Map<string, number>
+  /** Those the user answered about, the last one at the end, so that Undo can ask again. */
+  displaysAnswered: { half: string; foundHeight: number }[]
   /** The known keyboard the user said this is, kept like the keys, so that a board unplugged after it comes back to it. */
   known?: {
     match: Match
@@ -94,7 +100,7 @@ export function createWizard(props: { session: Session }) {
   const STEPS = ['board', 'shape', 'keys', 'rows', 'suggest', 'letters', 'result'] as const
   type Step = (typeof STEPS)[number]
   const resumed = resume.get(props.session.id)
-  const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
+  const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [], displaysToAsk: new Map(), displaysAnswered: reactive([]) }
   kept.set(props.session.id, mine)
   const step = ref<Step>(resumed?.step ?? 'keys')
   const stepIndex = computed(() => STEPS.indexOf(step.value))
@@ -240,6 +246,7 @@ export function createWizard(props: { session: Session }) {
   function cablePins(session: Session): Pin[] {
     const taken = new Set<Pin>(reserved)
     if (session.settings.lighting.pin !== null) taken.add(session.settings.lighting.pin)
+    attachmentPins(session).forEach((pin) => taken.add(pin))
     return reachable(session).filter((pin) => !taken.has(pin))
   }
 
@@ -632,9 +639,11 @@ export function createWizard(props: { session: Session }) {
     }
   }
 
-  /** Take back the key found last; right after a keyboard was confirmed, take back that. */
+  const canUndo = computed(() => keyTotal.value > 0 || mine.displaysAnswered.length > 0)
+  /** Take back the key found last; right after a keyboard was confirmed, take back that. Without keys, ask about the display again. */
   function undoLast() {
     if (mine.known) return unconfirmKnown()
+    if (keyTotal.value === 0) return undoDisplayAnswer()
     for (let entry = mine.history.pop(); entry; entry = mine.history.pop()) {
       const setup = setups.get(typeof entry === 'string' ? entry : entry.half)
       if (typeof entry !== 'string' && setup && unpress(setup, entry)) break
@@ -648,10 +657,17 @@ export function createWizard(props: { session: Session }) {
     bump.value++
   }
 
+  /** The pins of a half's trackballs, trackpads and display. The keyboard refuses to look for keys or a cable there. */
+  function attachmentPins(half: Session): Pin[] {
+    const { pointers, display } = half.settings
+    return [...pointers.flatMap(pointerPins), ...(display ? displayPins(display) : [])]
+  }
+
   const candidatesOf = (half: Session) => {
     const link = isSplit.value ? cableOf(half) : undefined
+    const attachments = attachmentPins(half)
     // The light chain's pin is driven by the firmware and never part of the key wiring.
-    return reachable(half).filter((pin) => !reserved.has(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.settings.lighting.pin)
+    return reachable(half).filter((pin) => !reserved.has(pin) && !attachments.includes(pin) && pin !== link?.tx && pin !== link?.rx && pin !== half.settings.lighting.pin)
   }
 
   /**
@@ -825,11 +841,94 @@ export function createWizard(props: { session: Session }) {
     strayKey.value = false
   })
 
+  // --- Trackpads and display ------------------------------------------------------
+  /** The half whose display shows the test picture, until the user says what they see. */
+  const displayAsked = shallowRef<Session>()
+  /** Ends the question that is open. */
+  let onAnswer: (height?: 32 | 64) => void = () => {}
+
+  /** The user's answer: the display has this many rows; none given leaves it as it was found. */
+  function answerDisplay(height?: 32 | 64) {
+    const half = displayAsked.value?.id
+    const foundHeight = half && mine.displaysToAsk.get(half)
+    if (!half || !foundHeight) return
+    mine.displaysToAsk.delete(half)
+    mine.displaysAnswered.push({ half, foundHeight })
+    onAnswer(height)
+  }
+
+  /** The half lost its display's setup and is asked about it again: Undo must not ask twice. */
+  function forgetDisplayAnswer(half: Session) {
+    const at = mine.displaysAnswered.findIndex((answered) => answered.half === half.id)
+    if (at >= 0) mine.displaysAnswered.splice(at, 1)
+  }
+
+  /** Ask about the display answered last once more. */
+  async function undoDisplayAnswer() {
+    const last = mine.displaysAnswered.pop()
+    if (!last) return
+    mine.displaysToAsk.set(last.half, last.foundHeight)
+    await stopProbing()
+    await startProbing()
+  }
+
+  // Unplugged: nobody can answer any more.
+  watch(
+    () => displayAsked.value?.closed,
+    (closed) => closed && onAnswer(),
+  )
+
+  /** Have the display show the test picture, ask what the user sees, and set its height by that. */
+  async function askDisplayHeight(half: Session) {
+    const display = half.settings.display
+    const foundHeight = mine.displaysToAsk.get(half.id)
+    if (!display || !foundHeight || !canStyleDisplay(half)) return
+    const answer = new Promise<32 | 64 | undefined>((resolve) => (onAnswer = resolve))
+    await setDisplayPicture(half, HEIGHT_TEST_PICTURE)
+    await setDisplayLook(half, { ...half.settings.displayLook, portrait: false, picture_after_s: 0 })
+    await setDisplay(half, { ...display, height: 64 })
+    displayAsked.value = half
+    const height = (await answer) ?? foundHeight
+    displayAsked.value = undefined
+    if (half.closed) return
+    await setDisplay(half, { ...display, height })
+    await setDisplayLook(half, { ...half.settings.displayLook, picture_after_s: null })
+    await setDisplayPicture(half, NO_PICTURE)
+  }
+
+  async function addTrackpads(half: Session) {
+    const trackpads = await addFoundTrackpads(half)
+    if (trackpads) toast(`Found ${trackpads === 1 ? 'a trackpad' : `${trackpads} trackpads`} and set ${trackpads === 1 ? 'it' : 'them'} up.`)
+  }
+
+  /** Set up the trackpads and display of each half before the keys are looked for: their pins would look like keys. */
+  async function prepareAttachments() {
+    for (const half of halves.value) {
+      await attempt(() => addTrackpads(half))
+      const isNew = !half.settings.display && (await attempt(() => addFoundDisplay(half)))
+      // Still showing the test picture: the app was closed before the answer.
+      const unanswered = JSON.stringify(half.settings.displayPicture) === JSON.stringify(HEIGHT_TEST_PICTURE)
+      const display = half.settings.display
+      if (isNew) forgetDisplayAnswer(half)
+      if (display && (isNew || unanswered)) mine.displaysToAsk.set(half.id, display.height)
+      // The setup went on to something else meanwhile.
+      if (!probing) return
+      if (mine.displaysToAsk.has(half.id)) await attempt(() => askDisplayHeight(half))
+      if (!probing) return
+    }
+  }
+
   let probing = false
+  let preparing = Promise.resolve()
   /** How long a screen of the setup takes to come up. */
   const SCREEN_MS = 300
   const allCandidates = () => halves.value.map((half) => half.id + ':' + candidatesOf(half).join(',')).join(';')
   async function startProbing() {
+    probing = true
+    preparing = prepareAttachments()
+    await preparing
+    // The setup went on to something else meanwhile.
+    if (!probing) return
     // The keys found so far stay, except those on pins that are no longer
     // looked at (the cable's, say) and those of a board that left the setup.
     const pins = allCandidates()
@@ -847,7 +946,6 @@ export function createWizard(props: { session: Session }) {
       if (keyTotal.value === 0) firstId.value = undefined
     }
     mine.probed = pins
-    probing = true
     for (const half of halves.value) {
       ensure(half)
       // Nothing counts as a press until the screen has been there for a moment.
@@ -860,6 +958,9 @@ export function createWizard(props: { session: Session }) {
   async function stopProbing() {
     if (!probing) return
     probing = false
+    // A question that is open is asked again the next time.
+    onAnswer()
+    await preparing
     for (const half of halves.value) {
       setupOf(half).finder = undefined
       half.client.onProbe = () => {}
@@ -936,9 +1037,9 @@ export function createWizard(props: { session: Session }) {
     if (!now.radio && mine.radios.has(now.id)) now.radio = mine.radios.get(now.id)
     led.set(now.id, props.session.id)
     if (step.value !== 'keys' || !probing) return
-    ensure(now)
-    now.client.onProbe = (contacts) => onProbe(now, contacts)
-    await attempt(() => now.client.startProbe(candidatesOf(now)))
+    // It lost power, and with it the trackpads and display that were set up: start over with those.
+    await stopProbing()
+    await startProbing()
   })
 
   onMounted(async () => {
@@ -1289,15 +1390,14 @@ export function createWizard(props: { session: Session }) {
     if (!draft) return
     applying.value = true
     const actions = startActions.value
-    let trackpads = 0
     const done = await attempt(async () => {
       await stopProbing()
       for (const plan of all) {
         const { half, hardware } = plan!
         await setHardware(half, hardware)
         await setLayout(half, draft.layout)
-        // With the keys' pins known, the search keeps off them.
-        trackpads += (await addFoundTrackpads(half)) ?? 0
+        // Again, for one that the search before the keys missed. It keeps off the keys' pins.
+        await addTrackpads(half)
         await setActions(half, 0, [...actions.entries()])
         // A suggestion fills the layers above the first too, as far as the keyboard has them.
         const wanted = Math.min(draft.suggested?.layers.length ?? 0, half.info.max_layers)
@@ -1316,7 +1416,6 @@ export function createWizard(props: { session: Session }) {
       }
       return true
     })
-    if (done && trackpads) toast(`Found ${trackpads === 1 ? 'a trackpad' : `${trackpads} trackpads`} and set ${trackpads === 1 ? 'it' : 'them'} up. See the Hardware tab.`)
     // Saved and restarted, the keyboard opens in the editor: that is where it is tried and named.
     if (done && draft.suggested) {
       celebrating.value = true
@@ -1418,7 +1517,11 @@ export function createWizard(props: { session: Session }) {
   }
 
   // --- What is on the screen -----------------------------------------------------
-  const view = computed(() => (step.value === 'keys' && (cable.state === 'searching' || found.value || aboutToSearch.value) ? 'cable' : step.value))
+  const view = computed(() => {
+    if (step.value === 'keys' && (cable.state === 'searching' || found.value || aboutToSearch.value)) return 'cable'
+    if (listens(step.value) && displayAsked.value) return 'display'
+    return step.value
+  })
   /** Two boards are in play, so finding their cable is a step of its own. */
   const splitFlow = computed(
     () => intended.value || view.value === 'cable' || arrivals.value.length > 0 || (!alone.value && !!other.value && !other.value.closed && isFresh(other.value)),
@@ -1467,7 +1570,7 @@ export function createWizard(props: { session: Session }) {
   })
 
   const canContinue = computed(() => {
-    if (cable.state === 'searching' || flashing.value !== 'idle') return false
+    if (cable.state === 'searching' || flashing.value !== 'idle' || displayAsked.value) return false
     if (step.value === 'keys') {
       return !lonelyHalf.value && !findingKnob.value && halves.value.every((half) => setupOf(half).collector.keys.length > 0)
     }
@@ -1572,6 +1675,7 @@ export function createWizard(props: { session: Session }) {
     confirmedKnown,
     mayHaveKnobs,
     swapSides,
+    canUndo,
     undoLast,
     endsOf,
     rowsOf,
@@ -1623,6 +1727,8 @@ export function createWizard(props: { session: Session }) {
     backupInput,
     pickBackup,
     restoreBackup,
+    displayAsked,
+    answerDisplay,
     view,
     guideSteps,
     guideAt,
