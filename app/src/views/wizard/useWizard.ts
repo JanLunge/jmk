@@ -28,7 +28,7 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { isAfter, STEPS, type Dot, type Step, type View } from './steps'
+import { isAfter, MAIN_STEPS, PAGES_BESIDE_KEYS, STEPS, type Dot, type KeyboardNeeds, type MainStep, type Step, type View } from './steps'
 import { wizardKey } from './wizardContext'
 import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, changePointer, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
@@ -560,7 +560,7 @@ export function createWizard(props: { session: Session }) {
   /**
    * It is the keyboard guessed: every key it has counts as pressed, and its
    * rows are known. One that can have knobs stays to have them turned;
-   * any other goes on at once (`afterKeys`).
+   * any other goes on at once.
    */
   function confirmKnown(chosen: Match) {
     if (lonelyHalf.value) return
@@ -582,29 +582,16 @@ export function createWizard(props: { session: Session }) {
     confirmedKnown.value = applied.match
     rowEnds.value = {}
     bump.value++
-    if (!mayHaveKnobs.value) afterKeys()
+    if (!mayHaveKnobs.value) next()
   }
   /** The confirmed keyboard can have rotary knobs: the keys step asks for them to be turned. */
   const mayHaveKnobs = computed(() => !!confirmedKnown.value?.keyboard.halves.some((half) => half.knobs?.length))
-  /**
-   * On from the keys: for a confirmed keyboard whose keys are still its own,
-   * to the finished keyboard, as its rows are known; else to the rows.
-   */
-  function afterKeys() {
+  /** The shape of the confirmed keyboard, while the keys are still its own: its rows are known then. */
+  const knownShape = computed(() => {
     const match = confirmedKnown.value
-    const shape = match && knownSuggestion(match.keyboard)
-    if (
-      problem.value ||
-      !match ||
-      !shape ||
-      ordered.value.length !== match.keyboard.halves.length ||
-      !ordered.value.every((half) => knownRowsOf(half))
-    ) {
-      return allPressed()
-    }
-    suggestionId.value = shape.id
-    afterRows()
-  }
+    if (!match || ordered.value.length !== match.keyboard.halves.length) return undefined
+    return ordered.value.every((half) => knownRowsOf(half)) ? knownSuggestion(match.keyboard) : undefined
+  })
   /** Back to the keys as they were pressed before the keyboard was confirmed. */
   function unconfirmKnown() {
     for (const [id, keys] of mine.known?.pressed ?? []) {
@@ -934,7 +921,7 @@ export function createWizard(props: { session: Session }) {
       trackpadShown.value = undefined
       if (end === 'left') return
     }
-    afterTrackpads()
+    goOn()
   }
 
   // Unplugged: it is set up again with the keys once it is back.
@@ -1296,8 +1283,7 @@ export function createWizard(props: { session: Session }) {
   /** Not the suggested keyboard: the rows stay, and the keys are filled by hand. */
   function arrangeByHand() {
     byHand.value = true
-    if (fitsLetters.value) go('letters')
-    else afterKeyboard()
+    goOn()
   }
 
   /**
@@ -1481,11 +1467,6 @@ export function createWizard(props: { session: Session }) {
     applying.value = false
   }
 
-  /** Every key is pressed: with a wiring that makes sense, on to how the keys are arranged. */
-  function allPressed() {
-    go(problem.value ? 'result' : 'rows')
-  }
-
   // --- Finish ------------------------------------------------------------------
   const name = ref(props.session.settings.meta.name || (props.session.demo && !props.session.demo.link ? props.session.demo.label : ''))
   async function finish() {
@@ -1577,11 +1558,24 @@ export function createWizard(props: { session: Session }) {
   const splitFlow = computed(
     () => intended.value || view.value === 'cable' || arrivals.value.length > 0 || (!alone.value && !!other.value && !other.value.closed && isFresh(other.value)),
   )
-  /** After the rows comes a suggested keyboard, unless the user declined it. */
-  const offersKeyboard = computed(() => {
-    const onLetters = view.value === 'letters' || (view.value === 'trackpad' && finishedOn.value === 'letters')
-    return !!suggestion.value && !(byHand.value && onLetters)
+  /** The rows are asked for, unless the keyboard was recognised by its wiring and is not arranged by hand after all. */
+  const needsRows = computed(() => !knownShape.value || byHand.value)
+  const keymapFrom = computed((): KeyboardNeeds['keymapFrom'] => {
+    if (suggestion.value && !byHand.value) return 'suggestion'
+    if (fitsLetters.value) return 'letters'
+    // Declined, but with too few keys for letters: the keyboard is still finished there.
+    if (suggestion.value) return 'suggestion'
+    return undefined
   })
+  const hasTrackpad = computed(() => allTrackpads.value.length > 0)
+  /** The steps this keyboard needs, in their order. */
+  const path = computed(() => {
+    const keyboard: KeyboardNeeds = { needsRows: needsRows.value, keymapFrom: keymapFrom.value, hasTrackpad: hasTrackpad.value }
+    const steps = Object.keys(MAIN_STEPS) as MainStep[]
+    return steps.filter((each) => MAIN_STEPS[each].neededFor(keyboard))
+  })
+  const stepAfter = (from: Step) => path.value.find((each) => isAfter(each, from))
+  const stepBefore = (from: Step) => path.value.filter((each) => isAfter(from, each)).at(-1)
   /** The halves in play talk by Bluetooth, or are about to. */
   const wireless = computed(() => byRadio.value || !!radioOf(props.session) || radioBoth.value)
   /** The dots in their order, and whether this setup has them. */
@@ -1591,8 +1585,8 @@ export function createWizard(props: { session: Session }) {
     { id: 'cable', name: wireless.value ? 'Join the halves' : 'Find the cable', shown: splitFlow.value },
     { id: 'keys', name: 'Find the keys', shown: true },
     { id: 'rows', name: 'Rows', shown: true },
-    { id: 'keyboard', name: offersKeyboard.value ? 'Your keyboard' : 'Letters', shown: offersKeyboard.value || fitsLetters.value },
-    { id: 'trackpad', name: 'Trackpad', shown: allTrackpads.value.length > 0 },
+    { id: 'keyboard', name: keymapFrom.value === 'suggestion' ? 'Your keyboard' : 'Letters', shown: !!keymapFrom.value },
+    { id: 'trackpad', name: 'Trackpad', shown: hasTrackpad.value },
   ])
   /** The dots on the screen. The page that is open always has its dot. */
   const shownDots = computed(() => dots.value.filter((dot) => dot.shown || dot.id === STEPS[view.value].dot))
@@ -1647,61 +1641,46 @@ export function createWizard(props: { session: Session }) {
   const explaining = ref(false)
 
   function next() {
-    if (step.value === 'keys') afterKeys()
-    else if (step.value === 'rows') afterRows()
-    else if (step.value === 'trackpad') {
-      if (trackpadShown.value) endPart('next')
-      else afterTrackpads()
+    if (step.value in PAGES_BESIDE_KEYS) return go('keys')
+    if (step.value === 'keys' && problem.value) return go('result')
+    // The trackpad's page has parts of its own, and goes on by itself after the last one.
+    if (step.value === 'trackpad' && trackpadShown.value) return endPart('next')
+    goOn()
+  }
+  /** On to the next step this keyboard needs. After the last one the keyboard is saved. */
+  function goOn() {
+    if (step.value === 'keys' || step.value === 'rows') {
+      // The finished keyboard starts afresh, with a suggestion.
+      byHand.value = false
+      suggestLayer.value = 0
     }
-    else if (step.value === 'suggest') afterKeyboard()
-    else if (step.value === 'letters') afterKeyboard()
-    else go('keys')
-  }
-  /**
-   * On from the rows, or from the keys of a keyboard whose rows are known, to
-   * the finished keyboard: a suggestion, or letters placed by hand.
-   */
-  function afterRows() {
-    byHand.value = false
-    suggestLayer.value = 0
-    if (suggestion.value) go('suggest')
-    else if (fitsLetters.value) go('letters')
-    else afterKeyboard()
-  }
-  /** The step the keyboard was finished on, before the trackpads. */
-  const finishedOn = ref<'rows' | 'suggest' | 'letters'>('rows')
-  /** On from the finished keyboard: to the trackpads, if there are any. */
-  function afterKeyboard() {
-    if (!allTrackpads.value.length) return apply()
-    finishedOn.value = step.value === 'suggest' || step.value === 'letters' ? step.value : 'rows'
-    go('trackpad')
+    if (step.value === 'keys' && knownShape.value) suggestionId.value = knownShape.value.id
+    const to = stepAfter(step.value)
+    if (to) go(to)
+    else saveKeyboard()
   }
   /** The keyboard is saved on the step it was finished on, so that its keys travel into the editor. */
-  function afterTrackpads() {
-    // The rows would listen for keys again.
-    if (finishedOn.value !== 'rows') go(finishedOn.value)
+  function saveKeyboard() {
+    const finishedOn = path.value.find((each) => each === 'suggest' || each === 'letters')
+    if (finishedOn && finishedOn !== step.value) go(finishedOn)
     // To the user this is the way on, though the page was shown before.
     direction.value = 'forward'
     apply()
   }
   function back() {
-    if (step.value === 'trackpad') {
-      // A suggestion that was declined is offered again.
-      if (finishedOn.value === 'suggest') byHand.value = false
-      return go(finishedOn.value)
-    }
-    // A keyboard confirmed by its wiring skipped the rows: back from its suggestion is back to the keys.
-    if (step.value === 'letters') return go('rows')
-    if (step.value === 'suggest') return go(confirmedKnown.value ? 'keys' : 'rows')
-    go('keys')
+    if (step.value in PAGES_BESIDE_KEYS) return go('keys')
+    const to = stepBefore(step.value) ?? 'keys'
+    // A suggestion that was declined is offered again.
+    if (to !== 'letters') byHand.value = false
+    go(to)
   }
   const nextLabel = computed(() => {
     if (applying.value) return 'Saving…'
     if (view.value === 'keys' || view.value === 'cable') return "That's all of them"
     if (view.value === 'suggest') return 'This is my keyboard'
-    if (view.value === 'rows') return rowsMarked.value ? (allTrackpads.value.length || suggestion.value || fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
+    if (view.value === 'rows') return rowsMarked.value ? (stepAfter('rows') ? 'Continue' : 'Finish') : 'Skip'
     if (view.value === 'trackpad') return trackpadPart.value === 'settings' ? 'Continue' : 'Skip'
-    if (view.value === 'letters') return !lettersPlaced.value ? 'Skip' : allTrackpads.value.length ? 'Continue' : 'Finish'
+    if (view.value === 'letters') return !lettersPlaced.value ? 'Skip' : stepAfter('letters') ? 'Continue' : 'Finish'
     if (view.value === 'result') return 'Press the keys again'
     return isSplit.value ? 'Press the keys' : 'Continue'
   })

@@ -8,30 +8,54 @@ import ResultStep from './ResultStep.vue'
 import ShapeStep from './ShapeStep.vue'
 import TrackpadStep from './TrackpadStep.vue'
 
+/** The steps on the way through the setup. */
+export type MainStep = 'keys' | 'rows' | 'suggest' | 'letters' | 'trackpad'
+/** The pages that open from the keys. */
+export type PageBesideKeys = 'cable' | 'board' | 'shape' | 'result'
 /** What can be on the screen. */
-export type View = 'cable' | 'keys' | 'rows' | 'suggest' | 'letters' | 'trackpad' | 'board' | 'shape' | 'result'
-/** What the wizard can go to. The cable is searched for by itself, before the keys. */
+export type View = MainStep | PageBesideKeys
+/** What the wizard can go to: all but the cable's page, which shows up by itself. */
 export type Step = Exclude<View, 'cable'>
 /** The dots. The first two are done before the wizard opens. */
 export type Dot = 'plug' | 'firmware' | 'cable' | 'keys' | 'rows' | 'keyboard' | 'trackpad'
 
+/** What the steps need to know about the keyboard that is set up. */
+export interface KeyboardNeeds {
+  /** Its rows are not known from its wiring. */
+  needsRows: boolean
+  /** What its keys are filled from: a suggested keyboard, or letters placed by hand. */
+  keymapFrom: 'suggestion' | 'letters' | undefined
+  hasTrackpad: boolean
+}
+
 /**
- * Steps ordered chronologically. The order matters: it decides which way the
- * pages slide. Steps with the same page keep it on the screen between them.
+ * Steps ordered chronologically. The order matters: Next and Back follow it,
+ * and it decides which way the pages slide. Steps with the same page keep it
+ * on the screen between them.
  */
-export const STEPS: Record<View, { page: Component; dot: Dot }> = {
+export const MAIN_STEPS: Record<MainStep, { page: Component; dot: Dot; neededFor: (keyboard: KeyboardNeeds) => boolean }> = {
+  keys: { page: BuildStep, dot: 'keys', neededFor: () => true },
+  rows: { page: BuildStep, dot: 'rows', neededFor: (keyboard) => keyboard.needsRows },
+  suggest: { page: BuildStep, dot: 'keyboard', neededFor: (keyboard) => keyboard.keymapFrom === 'suggestion' },
+  letters: { page: BuildStep, dot: 'keyboard', neededFor: (keyboard) => keyboard.keymapFrom === 'letters' },
+  trackpad: { page: TrackpadStep, dot: 'trackpad', neededFor: (keyboard) => keyboard.hasTrackpad },
+}
+
+/** Pages that open from the keys, and lead back there. */
+export const PAGES_BESIDE_KEYS: Record<PageBesideKeys, { page: Component; dot: Dot }> = {
+  // Takes the place of the keys while the app searches for the cable, and goes
+  // away by itself. The wizard is on the keys step all the while.
   cable: { page: CableStep, dot: 'cable' },
-  keys: { page: BuildStep, dot: 'keys' },
-  rows: { page: BuildStep, dot: 'rows' },
-  suggest: { page: BuildStep, dot: 'keyboard' },
-  letters: { page: BuildStep, dot: 'keyboard' },
-  trackpad: { page: TrackpadStep, dot: 'trackpad' },
-  // Side pages, last: they open from the keys, and lead back there.
+  // Which controller it is, and pins to protect.
   board: { page: BoardStep, dot: 'keys' },
+  // The other half of a split keyboard, and how the halves are linked.
   shape: { page: ShapeStep, dot: 'keys' },
   // Only when the wiring could not be read.
   result: { page: ResultStep, dot: 'keys' },
 }
+
+/** Everything that can be on the screen: the main steps, then the pages beside the keys. */
+export const STEPS: Record<View, { page: Component; dot: Dot }> = { ...MAIN_STEPS, ...PAGES_BESIDE_KEYS }
 
 /** Whether a step comes after another one. */
 export function isAfter(step: Step, other: Step): boolean {
