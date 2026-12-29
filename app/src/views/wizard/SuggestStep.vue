@@ -11,7 +11,7 @@ import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { drafted, suggestion, catalogue, pickedCard, pickKeyboard, forMac, homeRowMods, alphasId, suggestLayer, celebrating } = useWizard()
+const { drafted, suggestion, catalogue, pickedCard, pickKeyboard, forMac, homeRowMods, alphasId, suggestLayer, applying, celebrating } = useWizard()
 
 const filled = computed(() => drafted.value?.suggested)
 const hasLetters = computed(() => !!filled.value?.letterRows.some((row) => row.length))
@@ -19,7 +19,7 @@ const hasLetters = computed(() => !!filled.value?.letterRows.some((row) => row.l
 
 <template>
   <section v-if="part === 'head' && suggestion" class="part centre" data-test="suggestion">
-    <h1>{{ celebrating ? 'Your keyboard is ready.' : 'Is this your keyboard?' }}</h1>
+    <h1>{{ celebrating ? 'Your keyboard is ready.' : applying ? 'Saving your keyboard…' : 'Is this your keyboard?' }}</h1>
     <p class="muted lead">
       <template v-if="celebrating">Saved. The editor opens in a moment: everything can still be changed there.</template>
       <template v-else>Every key already does something, so you can type right away and change anything later.</template>
