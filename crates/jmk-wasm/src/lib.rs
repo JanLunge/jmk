@@ -94,6 +94,13 @@ enum Command {
         x: i32,
         y: i32,
     },
+    /// Move the finger on a keyboard's trackpad by this many counts, in the
+    /// trackpad's own axes, or lift it with null.
+    Finger {
+        id: u32,
+        trackpad: usize,
+        moved: Option<(i32, i32)>,
+    },
     Send {
         id: u32,
         report: Vec<u8>,
@@ -210,6 +217,10 @@ fn execute(state: &mut State, command: Command) -> Result<Value, String> {
         }
         Command::Ball { id, x, y } => {
             keyboard(state, id)?.move_ball(x, y);
+            Ok(Value::Null)
+        }
+        Command::Finger { id, trackpad, moved } => {
+            keyboard(state, id)?.move_finger(trackpad, moved);
             Ok(Value::Null)
         }
         Command::Send { id, report } => {

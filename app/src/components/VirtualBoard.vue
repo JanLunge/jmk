@@ -180,6 +180,45 @@ const strip = computed(() => {
   return { pin: lights.pin, colors: [...Array(lights.count).keys()].map((n) => (live[n] ? shown(fromWire(order, live[n])) : '#000000')) }
 })
 
+// --- Trackpads -------------------------------------------------------------------
+const trackpads = computed(() =>
+  props.bench.halves.flatMap((half, index) => (half.demo.wiring.trackpads ?? []).map((_, trackpad) => ({ index, trackpad }))),
+)
+/** How wide and high a trackpad is drawn, in pixels, and how finely it counts. */
+const TRACKPAD_SIZE = 120
+const COUNTS_PER_PIXEL = 5
+/** The finger on a trackpad, and where it is, in counts from the top left. */
+const finger = ref<{ index: number; trackpad: number; x: number; y: number }>()
+
+/** Where on the trackpad the mouse is, in counts. A finger does not leave the trackpad. */
+function placeOn(event: PointerEvent) {
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const counts = (pixels: number) => Math.round(Math.min(TRACKPAD_SIZE, Math.max(0, pixels)) * COUNTS_PER_PIXEL)
+  return { x: counts(event.clientX - box.left), y: counts(event.clientY - box.top) }
+}
+function putFinger(index: number, trackpad: number, event: PointerEvent) {
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  finger.value = { index, trackpad, ...placeOn(event) }
+  props.bench.halves[index].transport.moveFinger(trackpad, 0, 0)
+}
+function moveFinger(event: PointerEvent) {
+  if (!finger.value) return
+  const { index, trackpad, x, y } = finger.value
+  const to = placeOn(event)
+  const right = to.x - x
+  const down = to.y - y
+  // It sits turned by a quarter, so that the setup has something to find out.
+  props.bench.halves[index].transport.moveFinger(trackpad, down, -right)
+  finger.value = { index, trackpad, ...to }
+}
+function liftFinger() {
+  if (!finger.value) return
+  const { index, trackpad } = finger.value
+  props.bench.halves[index].transport.liftFinger(trackpad)
+  finger.value = undefined
+}
+onBeforeUnmount(liftFinger)
+
 // What the computer has received, as the text it would produce where possible.
 const typed = computed(() => {
   const out: string[] = []
@@ -218,7 +257,7 @@ const typed = computed(() => {
       <button class="fold row" @click="open = !open">
         <span class="chip signal">virtual</span>
         <strong>{{ bench.demo.name }}</strong>
-        <span v-if="open" class="muted hint">click keys to press them · shift-click to hold · click a plug to pull it</span>
+        <span v-if="open" class="muted hint">click keys to press them · shift-click to hold · click a plug to pull it{{ trackpads.length ? ' · drag on the trackpad' : '' }}</span>
       </button>
       <template v-if="!open">
         <template v-for="(half, index) in bench.halves" :key="index">
@@ -312,6 +351,24 @@ const typed = computed(() => {
           </figure>
         </template>
       </div>
+      <figure v-for="{ index, trackpad } in trackpads" :key="index + ':' + trackpad" class="col trackpad">
+        <div
+          class="surface"
+          :style="{ width: TRACKPAD_SIZE + 'px', height: TRACKPAD_SIZE + 'px' }"
+          :data-test="'trackpad-' + index"
+          @pointerdown="putFinger(index, trackpad, $event)"
+          @pointermove="moveFinger"
+          @pointerup="liftFinger"
+          @pointercancel="liftFinger"
+        >
+          <span
+            v-if="finger?.index === index && finger.trackpad === trackpad"
+            class="finger"
+            :style="{ left: finger.x / COUNTS_PER_PIXEL + 'px', top: finger.y / COUNTS_PER_PIXEL + 'px' }"
+          />
+        </div>
+        <figcaption class="muted small">{{ split ? bench.halves[index].demo.label.toLowerCase() + ' · ' : '' }}trackpad</figcaption>
+      </figure>
       <div v-if="knobs.length || strip" class="side col">
         <div v-for="knob in knobs" :key="knob.index + ':' + knob.encoder" class="row knob">
           <button class="btn small" :data-test="'knob-ccw-' + knob.encoder" @click="bench.halves[knob.index].transport.turnEncoder(knob.encoder, false)">⟲</button>
@@ -345,6 +402,34 @@ const typed = computed(() => {
 .displays .oled.portrait {
   width: auto;
   height: 192px;
+}
+
+.trackpad {
+  margin: 0;
+  gap: 4px;
+  flex: none;
+}
+
+.surface {
+  position: relative;
+  border-radius: 10px;
+  background: var(--bg);
+  /* Drawn outside, so that the trackpad's own size stays as counted. */
+  box-shadow: 0 0 0 1px var(--muted);
+  cursor: pointer;
+  /* A finger on a touch screen moves on the trackpad, not the page. */
+  touch-action: none;
+}
+
+.finger {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.7;
+  pointer-events: none;
 }
 
 .strip {

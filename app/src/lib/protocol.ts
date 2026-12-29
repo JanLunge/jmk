@@ -656,6 +656,8 @@ export type Wire =
 export interface Wiring {
   switches: Wire[]
   encoders: [Pin, Pin][]
+  /** Trackpads on I2C: what a search for attachments finds. */
+  trackpads?: FoundSensor[]
 }
 
 /** How long one `HostScroll` request lasts on the keyboard, in milliseconds. */

@@ -31,13 +31,17 @@ use jmk_proto::frame::{
     REPORT_SIZE,
 };
 use jmk_proto::{
+    Bus,
     Chip,
     DeviceMessage,
     DisplayConfig,
     Error,
+    FoundSensor,
+    I2cPins,
     LinkConfig,
     Mcu,
     Pin,
+    Pointer,
     Request,
     Response,
     MAX_POINTERS,
@@ -72,12 +76,15 @@ pub struct Wiring {
     pub switches: Vec<Wire>,
     /// Signal pins A and B of each rotary encoder (both switch to ground).
     pub encoders: Vec<(Pin, Pin)>,
+    /// Trackpads on I2C: what a search for attachments finds.
+    #[serde(default)]
+    pub trackpads: Vec<FoundSensor>,
 }
 
 impl Wiring {
     /// Keys wired straight from a pin to ground.
     pub fn direct(pins: &[Pin]) -> Self {
-        Wiring { switches: pins.iter().map(|p| Wire::Ground(*p)).collect(), encoders: vec![] }
+        Wiring { switches: pins.iter().map(|p| Wire::Ground(*p)).collect(), encoders: vec![], trackpads: vec![] }
     }
 
     /// A diode matrix, keys in reading order. With `col_to_row` the diodes
@@ -91,7 +98,7 @@ impl Wiring {
                 false => Wire::Diode { anode: row, cathode: col },
             })
             .collect();
-        Wiring { switches, encoders: vec![] }
+        Wiring { switches, encoders: vec![], trackpads: vec![] }
     }
 
     fn wires(&self) -> Vec<Wire> {
@@ -154,6 +161,7 @@ pub struct VirtualKeyboard {
 impl VirtualKeyboard {
     pub fn new(wiring: Wiring, uid: [u8; 8]) -> Self {
         let pins = SimPins::new(&wiring.wires());
+        pins.set_i2c(!wiring.trackpads.is_empty());
         let flash = MemFlash::new(STORAGE_SIZE as usize);
         let device = boot(&pins, &flash, uid);
         let encoder_phase = vec![0; wiring.encoders.len()];
@@ -325,6 +333,18 @@ impl VirtualKeyboard {
         self.gestures[index].fingers(fingers);
     }
 
+    /// The finger on the trackpad soldered as number `trackpad` moves by this
+    /// many counts, in the trackpad's own axes, or lifts with `None`. Does
+    /// nothing until the trackpad is set up, as on a real board.
+    pub fn move_finger(&mut self, trackpad: usize, moved: Option<(i32, i32)>) {
+        let Some(soldered) = self.wiring.trackpads.get(trackpad) else { return };
+        let Some(index) = self.device.pointers().iter().position(|pointer| is_on(pointer, soldered)) else { return };
+        self.gestures[index].fingers(match moved {
+            Some((x, y)) => Fingers::One { x, y },
+            None => Fingers::Lifted,
+        });
+    }
+
     /// The computer takes the wheels in steps of 1/120 of a notch, or not.
     pub fn set_fine_wheel(&mut self, fine: bool) {
         self.device.set_fine_wheel((fine, fine));
@@ -354,6 +374,7 @@ impl VirtualKeyboard {
                 radio_change,
                 movements,
                 gestures,
+                wiring,
                 ..
             } = self;
             device.set_host(Self::host(*usb, *asleep));
@@ -384,6 +405,7 @@ impl VirtualKeyboard {
             let host = if *usb { host } else { &mut nowhere };
             let event = |event| push(to_host, &DeviceMessage::Event(event));
             // As the port's attachments and main loop do.
+            let mut found = [false; MAX_POINTERS];
             for (index, (movement, gestures)) in movements.iter_mut().zip(gestures).enumerate() {
                 let Some(pointer) = device.pointers().get(index) else {
                     // A removed attachment takes its channels along.
@@ -393,16 +415,25 @@ impl VirtualKeyboard {
                 };
                 movement.configure(pointer);
                 if pointer.wiring.chip != Chip::Pmw33xx {
+                    gestures.set_found(wiring.trackpads.iter().any(|trackpad| is_on(pointer, trackpad)));
                     gestures.configure(pointer);
                     gestures.step(*now, movement);
                 }
+                found[index] = movement.found();
                 movement.hand_over(device);
+            }
+            device.set_found(found);
+            if device.take_search_started() {
+                device.add_found_on_buses(wiring.trackpads.iter().copied().collect());
             }
             // A simulated display is always there.
             device.set_display_found(true);
             match link {
                 Some(link) => device.poll(*now, host, link, event),
                 None => device.poll(*now, host, &mut (), event),
+            }
+            if let Some(answer) = device.take_search_answer() {
+                push(to_host, &DeviceMessage::Response(answer));
             }
             self.follow_light_pin();
             // A request passed on over the cable may restart the board.
@@ -431,6 +462,11 @@ impl VirtualKeyboard {
         }
         let Some(request) = self.assembler.push::<Request>(report) else { return };
         let response = match request {
+            // The answer comes once the search is done.
+            Ok(Request::FindSensors) => match self.device.search_for_usb() {
+                Ok(()) => return,
+                Err(error) => Response::Error(error),
+            },
             Ok(request) => self.device.handle(request, &mut self.host),
             Err(_) => Response::Error(Error::Malformed),
         };
@@ -499,6 +535,11 @@ impl VirtualKeyboard {
         self.to_host = kept;
         reply.expect("the device answers every request")
     }
+}
+
+/// Whether `pointer` is set up on the pins of this trackpad.
+fn is_on(pointer: &Pointer, trackpad: &FoundSensor) -> bool {
+    pointer.wiring.bus == Bus::I2c(I2cPins { sda: trackpad.sda, scl: trackpad.scl })
 }
 
 fn push(queue: &mut VecDeque<[u8; REPORT_SIZE]>, message: &DeviceMessage) {

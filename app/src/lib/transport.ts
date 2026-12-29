@@ -218,6 +218,15 @@ export class VirtualTransport implements Transport {
     bridge({ op: 'ball', id: this.id, x, y })
   }
 
+  /** The finger on one of its trackpads moves by this many counts, in the trackpad's own axes. The first call puts it down. */
+  moveFinger(trackpad: number, x: number, y: number) {
+    bridge({ op: 'finger', id: this.id, trackpad, moved: [x, y] })
+  }
+
+  liftFinger(trackpad: number) {
+    bridge({ op: 'finger', id: this.id, trackpad, moved: null })
+  }
+
   setCable(plugged: boolean) {
     bridge({ op: 'cable', id: this.id, plugged })
   }

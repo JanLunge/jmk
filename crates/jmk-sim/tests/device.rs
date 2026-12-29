@@ -8,12 +8,17 @@ use jmk_core::{
     MacroStep,
     PointingKey,
 };
+use jmk_proto::frame::{
+    self,
+    Assembler,
+};
 use jmk_proto::{
     Battery,
     Bus,
     Chip,
     ColorOrder,
     Contact,
+    DeviceMessage,
     DiodeDirection,
     DisplayConfig,
     DisplayController,
@@ -24,6 +29,7 @@ use jmk_proto::{
     EncoderConfig,
     Error,
     Event,
+    FoundSensor,
     HardwareConfig,
     I2cPins,
     Indicator,
@@ -72,7 +78,7 @@ impl Rig {
     }
 
     fn wires(wires: &[Wire]) -> Self {
-        Self::new(Wiring { switches: wires.to_vec(), encoders: vec![] })
+        Self::new(Wiring { switches: wires.to_vec(), encoders: vec![], trackpads: vec![] })
     }
 
     fn ok(&mut self, request: Request) {
@@ -2569,6 +2575,34 @@ fn flick(rig: &mut Rig, index: usize, (x, y): (i32, i32), reports: usize) {
     }
     rig.kb.touch_pointer(index, false);
     rig.run(1);
+}
+
+#[test]
+fn a_soldered_trackpad_is_found_and_answers_once_it_is_set_up() {
+    let soldered = FoundSensor { address: 0x2A, sda: 14, scl: 15 };
+    let mut rig = Rig::new(Wiring { trackpads: vec![soldered], ..Wiring::direct(&[2]) });
+    frame::encode(&Request::FindSensors, |report| rig.kb.send_report(report)).unwrap();
+    rig.run(1000);
+    let mut assembler = Assembler::new();
+    let answers: Vec<_> =
+        rig.kb.take_reports().iter().filter_map(|report| assembler.push::<DeviceMessage>(report)).collect();
+    let found = Response::Sensors([soldered].into_iter().collect());
+    assert_eq!(answers, [Ok(DeviceMessage::Response(found))]);
+
+    // Not set up yet, it moves nothing.
+    rig.kb.move_finger(0, Some((30, 0)));
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig), (0, 0, 0, 0));
+
+    rig.ok(pointers(&[Pointer::new(i2c(14, 15))]));
+    rig.run(5);
+    let Response::Pointers(list) = rig.kb.request(Request::GetPointers) else { panic!() };
+    assert!(list[0].found);
+    rig.kb.move_finger(0, Some((30, 0)));
+    rig.run(5);
+    rig.kb.move_finger(0, None);
+    rig.run(5);
+    assert_eq!(mouse_total(&mut rig).0, 30);
 }
 
 #[test]
