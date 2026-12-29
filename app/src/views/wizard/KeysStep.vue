@@ -17,9 +17,10 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
 
 <template>
   <section v-if="part === 'head'" class="part centre">
-    <h1 data-test="keys-heading">{{ !hearsKeys ? 'Looking for trackpads…' : intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</h1>
+    <h1 data-test="keys-heading">{{ !hearsKeys ? 'Getting things ready…' : intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</h1>
     <p v-if="!keyTotal" class="muted lead">
-      <template v-if="!hearsKeys">They are set up first. Then come the keys.</template>
+      <!-- Keeps its height, so that nothing moves when the words appear. -->
+      <template v-if="!hearsKeys">&nbsp;</template>
       <template v-else-if="intended">That tells the app which half is the left one. Then every key once: row by row from the top, each row from left to right.</template>
       <template v-else>Row by row from the top, each row from left to right. The app works out the rest.</template>
     </p>
