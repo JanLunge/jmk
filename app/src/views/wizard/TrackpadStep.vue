@@ -59,6 +59,9 @@ const checked = (event: Event) => (event.target as HTMLInputElement).checked
     <p class="muted small">There is more to set in the Hardware tab later.</p>
     <p v-if="name" class="muted small" data-test="trackpad-name">{{ name }}</p>
   </section>
+  <section v-else-if="!trackpadShown" class="page trackpad-step">
+    <h1>Getting your trackpad ready…</h1>
+  </section>
   <section v-else class="page trackpad-step" data-test="trackpad-step">
     <h1 v-if="trackpadPart === 'down'" data-test="swipe-heading">Drag one finger down the trackpad.</h1>
     <h1 v-else data-test="swipe-heading">Now drag it from left to right.</h1>

@@ -12,14 +12,15 @@ import { useWizard } from './useWizard'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
-const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, keyTotal, findingKnob, pressingKnob, pressIndex, skipPress, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuesses, knownMore, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob, removeKnob } = useWizard()
+const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, halves, isSplit, lonelyHalf, setUpAlone, flashing, flashProblem, updateThis, updateOther, arrivals, installWaiting, picture, setupOf, hearsKeys, keyTotal, findingKnob, pressingKnob, pressIndex, skipPress, firstId, ordered, shown, sideName, awayKeys, unequal, cancelKnob, pins, takenPins, stuckPins, knownGuesses, knownMore, confirmKnown, confirmedKnown, mayHaveKnobs, findKnob, removeKnob } = useWizard()
 </script>
 
 <template>
   <section v-if="part === 'head'" class="part centre">
-    <h1 data-test="keys-heading">{{ intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</h1>
+    <h1 data-test="keys-heading">{{ !hearsKeys ? 'Looking for trackpads…' : intended && !firstId ? 'Press any key under your left hand.' : 'Press every key once.' }}</h1>
     <p v-if="!keyTotal" class="muted lead">
-      <template v-if="intended">That tells the app which half is the left one. Then every key once: row by row from the top, each row from left to right.</template>
+      <template v-if="!hearsKeys">They are set up first. Then come the keys.</template>
+      <template v-else-if="intended">That tells the app which half is the left one. Then every key once: row by row from the top, each row from left to right.</template>
       <template v-else>Row by row from the top, each row from left to right. The app works out the rest.</template>
     </p>
     <span v-if="intended && !keyTotal" class="muted small" data-test="experimental">Split keyboards are experimental.</span>
@@ -29,7 +30,7 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
         <Transition name="tick" mode="out-in"><span :key="keyTotal">{{ keyTotal }}</span></Transition>
         {{ keyTotal === 1 ? 'key' : 'keys' }}
       </strong>
-      <span v-if="!keyTotal" class="waiting">Waiting for the first key…</span>
+      <span v-if="hearsKeys && !keyTotal" class="waiting">Waiting for the first key…</span>
     </div>
 
     <Transition name="rise">

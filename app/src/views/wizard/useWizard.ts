@@ -10,7 +10,7 @@ import { localPositions, type Definition } from '../../lib/definition'
 import { openKeyboardFiles } from '../../lib/import'
 import { arrivals as allArrivals, installArrival, installOnBoard, updateDue, updateFirmware } from '../../lib/firmware'
 import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
-import { encoderContacts, encoderPins, KeyCollector, KnobFinder, pinsOf } from '../../lib/collector'
+import { encoderContacts, encoderPins, KeyCollector, KnobFinder, pinsOf, SETTLE_MS } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
 import { inferWiring, type KeySignature } from '../../lib/infer'
 import { isTrackpad, pointerPins } from '../../lib/pointers'
@@ -926,6 +926,7 @@ export function createWizard(props: { session: Session }) {
   let settingUp = Promise.resolve()
   async function setUpTrackpads() {
     for (const { half, index } of allTrackpads.value) {
+      trackpadPart.value = 'down'
       let end: PartEnd = 'again'
       while (end === 'again') {
         end = (await attempt(() => askDirections(half, index))) ?? 'left'
@@ -960,9 +961,14 @@ export function createWizard(props: { session: Session }) {
   let preparing = Promise.resolve()
   /** How long a screen of the setup takes to come up. */
   const SCREEN_MS = 300
+  /** Whether a key press counts by now. Until then the page says what the app does, not what to press. */
+  const hearsKeys = ref(false)
+  let hearing: ReturnType<typeof setTimeout> | undefined
   const allCandidates = () => halves.value.map((half) => half.id + ':' + candidatesOf(half).join(',')).join(';')
   async function startProbing() {
     probing = true
+    clearTimeout(hearing)
+    hearsKeys.value = false
     preparing = prepareAttachments()
     await preparing
     // The setup went on to something else meanwhile.
@@ -991,11 +997,17 @@ export function createWizard(props: { session: Session }) {
       half.client.onProbe = (contacts) => onProbe(half, contacts)
       await attempt(() => half.client.startProbe(candidatesOf(half)))
     }
+    // Left already.
+    if (!probing) return
+    clearTimeout(hearing)
+    hearing = setTimeout(() => (hearsKeys.value = true), SCREEN_MS + SETTLE_MS)
   }
 
   async function stopProbing() {
     if (!probing) return
     probing = false
+    clearTimeout(hearing)
+    hearsKeys.value = false
     await preparing
     for (const half of halves.value) {
       setupOf(half).finder = undefined
@@ -1718,6 +1730,7 @@ export function createWizard(props: { session: Session }) {
     setMain,
     toggleMain,
     setupOf,
+    hearsKeys,
     keyTotal,
     findingKnob,
     pressingKnob,
