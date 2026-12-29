@@ -6,7 +6,7 @@ import { app } from '../../src/lib/app'
 import { DEFINITION_SCHEMA, parseDefinition } from '../../src/lib/definition'
 import type { FoundSensor, HostEvent } from '../../src/lib/protocol'
 import { knobKey } from '../../src/lib/layout'
-import { applyDefinition, exportDefinition, knobPositions, openSession, type Session } from '../../src/lib/session'
+import { applyDefinition, exportDefinition, knobPositions, openSession, setHardware, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
 import { CHEAPINO } from './cheapino'
@@ -86,6 +86,26 @@ const PAD: FoundSensor = { address: 0x74, sda: 8, scl: 9 }
 /** The virtual keyboard has no I2C to search; it answers as if it had found these. */
 function finds(session: Session, found: FoundSensor[]) {
   session.client.findSensors = async () => found
+}
+
+/** Press every key of the Cheapino once. */
+function pressKeys(transport: VirtualTransport) {
+  for (const key of CHEAPINO.keys) {
+    transport.setKey(key, true)
+    pass(100)
+    transport.setKey(key, false)
+    pass(100)
+  }
+}
+
+/** Drag a finger over the trackpad, in the chip's own axes, and lift it. */
+async function swipe(session: Session, transport: VirtualTransport, x: number, y: number) {
+  // The keyboard's time runs faster here than the clock by which the app renews this.
+  await during(session.client.hostScroll(true))
+  for (let step = 0; step < 10; step++) {
+    transport.moveBall(x / 10, y / 10)
+    await during(new Promise((resolve) => setTimeout(resolve, 5)))
+  }
 }
 
 /** Turn the Cheapino's knob at a hand's pace. The contact that closes first says which way. */
@@ -210,6 +230,128 @@ it('finds the trackpad of a keyboard that still listens for keys, as the app was
   await until(() => startProbe.mock.calls.length)
   expect(session.settings.pointers).toHaveLength(1)
 })
+
+it('learns which way the trackpad sits from two swipes, after the rows', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [PAD])
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  const wizard = await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  await during(session.client.info())
+  pass(1000)
+  pressKeys(transport)
+  const found = session.settings.pointers[0]
+  const asked = () => until(() => wizard.trackpadShown.value)
+  wizard.next()
+  wizard.next()
+  await asked()
+  expect(wizard.view.value).toBe('trackpad')
+  const typedBefore = session.typed.length
+
+  // Too short: it asks for the same again.
+  await swipe(session, transport, 0, -30)
+  await until(() => wizard.swipeUnclear.value)
+  expect(wizard.trackpadPart.value).toBe('down')
+  // Both down: one was not what was asked for, so it starts over.
+  await swipe(session, transport, 0, -300)
+  await until(() => wizard.trackpadPart.value === 'right')
+  await swipe(session, transport, 0, -300)
+  await until(() => wizard.trackpadPart.value === 'down' && wizard.swipeUnclear.value)
+  // It sits turned by a quarter: down is the chip's X, and right its Y, the other way round.
+  await swipe(session, transport, 300, 20)
+  await until(() => wizard.trackpadPart.value === 'right')
+  await swipe(session, transport, 20, -300)
+  await until(() => wizard.trackpadPart.value === 'settings')
+  const turned = { ...found, swap_xy: true, invert_x: true, invert_y: false }
+  expect((await during(session.client.pointers()))[0].pointer).toEqual(turned)
+  // The computer's pointer stayed still. From now on it follows the finger.
+  const moves = () => session.typed.slice(typedBefore).filter((event) => 'Mouse' in event)
+  expect(moves()).toEqual([])
+  transport.moveBall(20, 0)
+  await until(() => moves().length)
+
+  // Swiped again, but skipped: it stays as it is.
+  wizard.swipeAgain()
+  await until(() => wizard.trackpadPart.value === 'down')
+  await until(() => session.settings.pointers[0].scroll)
+  wizard.next()
+  await until(() => wizard.trackpadPart.value === 'settings')
+  wizard.next()
+  await until(() => wizard.view.value === 'suggest')
+  expect((await during(session.client.pointers()))[0].pointer).toEqual(turned)
+}, 20_000)
+
+it('leaves the trackpad as it was when the swipes are left for the rows, and asks again', async () => {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, [PAD])
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  const wizard = await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  await during(session.client.info())
+  pass(1000)
+  pressKeys(transport)
+  const found = session.settings.pointers[0]
+  wizard.next()
+  wizard.next()
+  await until(() => wizard.trackpadShown.value)
+  expect(session.settings.pointers[0]).not.toEqual(found)
+  wizard.back()
+  expect(wizard.view.value).toBe('rows')
+  await until(() => startProbe.mock.calls.length === 2)
+  expect((await during(session.client.pointers()))[0].pointer).toEqual(found)
+  wizard.next()
+  await until(() => wizard.trackpadShown.value)
+
+  // Left right after Skip, before the settings are shown.
+  wizard.next()
+  wizard.back()
+  await until(() => startProbe.mock.calls.length === 3)
+  expect(wizard.trackpadShown.value).toBeUndefined()
+})
+
+it('hears the swipes on a split that was set up before, from the half that types', async () => {
+  const transports = [1, 2].map((uid) => new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, uid))
+  VirtualTransport.connect(transports[0], transports[1], [[12, 13], [13, 12]])
+  const [left, right] = [await during(openSession(transports[0])), await during(openSession(transports[1]))]
+  for (const [offset, half] of [left, right].entries()) {
+    await during(setHardware(half, {
+      matrix: { Matrix: { rows: [2], cols: [7], diodes: 'Col2Row' } },
+      reserved_pins: [], debounce_ms: 5, encoders: [],
+      split: { Half: { link: { Uart: { tx: 12, rx: 13 } }, offset } },
+    }))
+    half.setup = true
+  }
+  finds(left, [])
+  finds(right, [PAD])
+  app.sessions.push(left, right)
+  app.pairs.push([left.id, right.id])
+  try {
+    const startProbe = vi.spyOn(right.client, 'startProbe')
+    const wizard = await startSetup(left)
+    await until(() => startProbe.mock.calls.length)
+    await during(right.client.info())
+    pass(1000)
+    transports.forEach(pressKeys)
+    wizard.next()
+    wizard.next()
+    await until(() => wizard.trackpadShown.value)
+    expect(wizard.trackpadShown.value?.half.id).toBe(right.id)
+    pass(1500)
+    // The trackpad is on the right half, and the left one types.
+    expect(await during(left.client.splitStatus())).toMatchObject({ connected: true, leading: true })
+
+    await swipe(left, transports[1], 300, 0)
+    await until(() => wizard.trackpadPart.value === 'right')
+    await swipe(left, transports[1], 0, 300)
+    await until(() => wizard.trackpadPart.value === 'settings')
+    expect((await during(right.client.pointers()))[0].pointer).toMatchObject({ swap_xy: true, invert_x: false, invert_y: false })
+  } finally {
+    app.sessions.length = 0
+    app.pairs.length = 0
+  }
+}, 20_000)
 
 it('sets up a trackpad that the first search missed, once the keys are found', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
