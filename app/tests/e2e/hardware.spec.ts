@@ -169,6 +169,30 @@ test('linux: a keyboard the system keeps the app from is let in with one click',
   await expect(notice).toHaveCount(0)
 })
 
+test('erasing everything takes out trackballs, trackpads and the display first', async ({ page }) => {
+  await openDemo(page, 'knobpad')
+  await runWizard(page, { knob: true })
+  await page.click('[data-test=nav-hardware]')
+  // What the app asks of the keyboard from here on.
+  await page.evaluate(() => {
+    const { client } = (window as unknown as { jmk: { app: { sessions: { client: { request(request: unknown): unknown } }[] } } }).jmk.app.sessions[0]!
+    const asked: string[] = []
+    Object.assign(window, { asked })
+    const send = client.request.bind(client)
+    client.request = (request) => {
+      asked.push(JSON.stringify(request))
+      return send(request)
+    }
+  })
+  await page.click('[data-test=factory-reset]')
+  await page.click('[data-test=factory-reset-confirm]')
+  await expect(page.locator('.wizard')).toBeVisible()
+
+  const asked = await page.evaluate(() => (window as unknown as { asked: string[] }).asked)
+  const wipe = asked.indexOf('"FactoryReset"')
+  expect(asked.slice(wipe - 2, wipe + 1)).toEqual(['{"SetPointers":[]}', '{"SetDisplay":null}', '"FactoryReset"'])
+})
+
 test('an OLED display is set up by hand, previewed and removed', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1500 })
   await openDemo(page, 'knobpad')
