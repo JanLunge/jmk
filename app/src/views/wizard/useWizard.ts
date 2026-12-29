@@ -1,6 +1,6 @@
 // The state of a first-time setup, shared by the wizard and its steps. The
 // wizard creates it once; each step reads it with useWizard().
-import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, watch, type InjectionKey } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type InjectionKey } from 'vue'
 import type { PinRole } from '../../components/BoardDiagram.vue'
 import type { PictureBoard } from '../../components/SplitPicture.vue'
 import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
@@ -13,7 +13,10 @@ import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
 import { encoderContacts, encoderPins, KeyCollector, KnobFinder, pinsOf } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
 import { inferWiring, type KeySignature } from '../../lib/infer'
-import { pointerPins } from '../../lib/pointers'
+import { isTrackpad, pointerPins } from '../../lib/pointers'
+import { NEVER, withSetting } from '../../lib/pointerSettings'
+import { RENEW_MS } from '../../lib/smoothscroll'
+import { AS_THE_CHIP, directionsFrom, isClear, type Directions, type Swipe } from '../../lib/swipes'
 import { ENCODERS_PROTOCOL, moreWiringLimit } from '../../lib/client'
 import { bounds, hasKey, NO_KEY, UNIT } from '../../lib/layout'
 import { ALPHA_ROW_LENGTH, ALPHAS, letterActions, NUMBER_ROW, rowFrom, rowLayout, splitRows } from '../../lib/starter'
@@ -24,7 +27,7 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
+import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, changePointer, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
@@ -92,7 +95,7 @@ export function createWizard(props: { session: Session }) {
   // Pressing the keys is the setup. The controller and the split pages are
   // side trips for boards that need them; 'result' only shows when the
   // wiring could not be read.
-  const STEPS = ['board', 'shape', 'keys', 'rows', 'suggest', 'letters', 'result'] as const
+  const STEPS = ['board', 'shape', 'keys', 'rows', 'trackpad', 'suggest', 'letters', 'result'] as const
   type Step = (typeof STEPS)[number]
   const resumed = resume.get(props.session.id)
   const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
@@ -603,9 +606,7 @@ export function createWizard(props: { session: Session }) {
       return allPressed()
     }
     suggestionId.value = shape.id
-    byHand.value = false
-    suggestLayer.value = 0
-    go('suggest')
+    afterRows()
   }
   /** Back to the keys as they were pressed before the keyboard was confirmed. */
   function unconfirmKnown() {
@@ -832,6 +833,118 @@ export function createWizard(props: { session: Session }) {
   })
 
   // --- Trackpads ------------------------------------------------------------------
+  /** The trackpads of the halves in play: each its half, and its place among the pointers there. */
+  const allTrackpads = computed(() =>
+    halves.value.flatMap((half) => half.settings.pointers.flatMap((pointer, index) => (isTrackpad(pointer) ? [{ half, index }] : []))),
+  )
+  /** The trackpad the page is about. */
+  const trackpadShown = shallowRef<{ half: Session; index: number }>()
+  /** The part of the page: asking for one of the swipes, or its settings, to try it with. */
+  const trackpadPart = ref<'down' | 'right' | 'settings'>('down')
+  /** The last swipe did not tell anything. */
+  const swipeUnclear = ref(false)
+  /** A pause this long ends a swipe. */
+  const SWIPE_END_MS = 400
+  /** What ends a part of the page: both swipes, its big button, the wish to swipe again, or leaving the page. */
+  type PartEnd = Directions | 'next' | 'again' | 'left'
+  let endPart: (end: PartEnd) => void = () => {}
+  const partEnds = () => new Promise<PartEnd>((resolve) => (endPart = resolve))
+
+  /** Ask for a swipe down and one to the right, and end the part with them. Returns how to stop. */
+  function listenForSwipes(): () => void {
+    let swipe: Swipe = { x: 0, y: 0 }
+    let down: Swipe = swipe
+    let pause: ReturnType<typeof setTimeout> | undefined
+    trackpadPart.value = 'down'
+    swipeUnclear.value = false
+
+    function swipeEnds() {
+      const done = swipe
+      swipe = { x: 0, y: 0 }
+      swipeUnclear.value = !isClear(done)
+      if (swipeUnclear.value) return
+      if (trackpadPart.value === 'down') {
+        down = done
+        trackpadPart.value = 'right'
+        return
+      }
+      const directions = directionsFrom(down, done)
+      if (directions) return endPart(directions)
+      // Both went the same way, and nobody knows which one was wrong.
+      trackpadPart.value = 'down'
+      swipeUnclear.value = true
+    }
+
+    // On a split that was set up before, the half that types sends the scrolling of both.
+    const listening = halves.value.map((half) => ({ half, onScroll: half.client.onScroll }))
+    const addToSwipe = (x: number, y: number) => {
+      swipe = { x: swipe.x + x, y: swipe.y + y }
+      clearTimeout(pause)
+      pause = setTimeout(swipeEnds, SWIPE_END_MS)
+    }
+    for (const { half } of listening) half.client.onScroll = addToSwipe
+    // A keyboard sends its scrolling here only while it is asked to.
+    const ask = () => {
+      for (const { half } of listening) if (!half.closed) half.client.hostScroll(true).catch(() => {})
+    }
+    ask()
+    const renewing = setInterval(ask, RENEW_MS)
+    return () => {
+      clearInterval(renewing)
+      clearTimeout(pause)
+      for (const { half, onScroll } of listening) {
+        half.client.onScroll = onScroll
+        if (!half.closed) half.client.hostScroll(false).catch(() => {})
+      }
+    }
+  }
+
+  /** Ask which way a trackpad sits, and set it up by that. Skipped, it stays as it was. */
+  async function askDirections(half: Session, index: number): Promise<PartEnd> {
+    const pointer = half.settings.pointers[index]
+    const ended = partEnds()
+    // Its movement comes here as scrolling, so that the mouse pointer stays
+    // still. A tap must not click either, and a glide would only take time.
+    const noGlide = withSetting(pointer, 'GlideSpeedThreshold', NEVER)
+    const noGlideOrTaps = withSetting({ ...pointer, settings: noGlide }, 'TapMs', 0)
+    await changePointer(half, index, { ...AS_THE_CHIP, scroll: true, settings: noGlideOrTaps })
+    const stopListening = listenForSwipes()
+    trackpadShown.value = { half, index }
+    const end = await ended
+    stopListening()
+    if (!half.closed) await changePointer(half, index, typeof end === 'object' ? { ...pointer, ...end } : pointer)
+    return end
+  }
+
+  /** Let the user try the trackpad with its settings beside it. */
+  function showSettings(): Promise<PartEnd> {
+    trackpadPart.value = 'settings'
+    return partEnds()
+  }
+
+  /** One trackpad after the other, then on to the next step. */
+  let settingUp = Promise.resolve()
+  async function setUpTrackpads() {
+    for (const { half, index } of allTrackpads.value) {
+      let end: PartEnd = 'again'
+      while (end === 'again') {
+        end = (await attempt(() => askDirections(half, index))) ?? 'left'
+        // The page may have been left while the trackpad was set up.
+        if (step.value !== 'trackpad') end = 'left'
+        if (end !== 'left') end = await showSettings()
+      }
+      trackpadShown.value = undefined
+      if (end === 'left') return
+    }
+    toKeyboard()
+  }
+
+  // Unplugged: it is set up again with the keys once it is back.
+  watch(
+    () => trackpadShown.value?.half.closed,
+    (closed) => closed && go('keys'),
+  )
+
   /** Set up the trackpads of each half before the keys are looked for: their pins would look like keys. */
   async function prepareAttachments() {
     for (const half of halves.value) {
@@ -946,8 +1059,13 @@ export function createWizard(props: { session: Session }) {
   const listens = (at: Step) => at === 'keys' || at === 'rows'
   watch(step, async (now) => {
     if (now !== 'keys') skipPress()
+    // The trackpad works as before again, before anything else starts.
+    endPart('left')
+    await settingUp
+    if (step.value !== now) return
     if (listens(now) && !probing) await startProbing()
     else if (!listens(now) && now !== 'result') await stopProbing()
+    if (step.value === 'trackpad') settingUp = setUpTrackpads()
   })
   watch(searchUnasked, (now) => now && findCable(true))
   watch(radioUnasked, (now) => now && joinByRadio())
@@ -988,7 +1106,10 @@ export function createWizard(props: { session: Session }) {
     aboutToSearch.value = false
     if (step.value === 'keys' && !probing) await startProbing()
   })
-  onBeforeUnmount(stopProbing)
+  onBeforeUnmount(() => {
+    endPart('left')
+    return stopProbing()
+  })
 
   // --- Result ------------------------------------------------------------------
   const results = computed(() =>
@@ -1451,11 +1572,14 @@ export function createWizard(props: { session: Session }) {
   const offersKeyboard = computed(() => !!suggestion.value && !(byHand.value && view.value === 'letters'))
   /** The halves in play talk by Bluetooth, or are about to. */
   const wireless = computed(() => byRadio.value || !!radioOf(props.session) || radioBoth.value)
-  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : [])])
+  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(allTrackpads.value.length ? ['Trackpad'] : []), ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : [])])
   const guideAt = computed(() => {
     if (view.value === 'cable') return 2
     const keysAt = guideSteps.value.indexOf('Find the keys')
-    return keysAt + (view.value === 'rows' ? 1 : view.value === 'letters' || view.value === 'suggest' ? 2 : 0)
+    if (view.value === 'rows') return keysAt + 1
+    if (view.value === 'trackpad') return keysAt + 2
+    if (view.value === 'letters' || view.value === 'suggest') return keysAt + (allTrackpads.value.length ? 3 : 2)
+    return keysAt
   })
   /** The menu of things most keyboards do not have. */
   const menu = ref(false)
@@ -1503,24 +1627,41 @@ export function createWizard(props: { session: Session }) {
 
   function next() {
     if (step.value === 'keys') afterKeys()
-    else if (step.value === 'rows') {
-      byHand.value = false
-      suggestLayer.value = 0
-      if (suggestion.value) go('suggest')
-      else if (fitsLetters.value) go('letters')
-      else apply()
+    else if (step.value === 'rows') afterRows()
+    else if (step.value === 'trackpad') {
+      if (trackpadShown.value) endPart('next')
+      else toKeyboard()
     }
     else if (step.value === 'suggest') apply()
     else if (step.value === 'letters') apply()
     else go('keys')
   }
-  // A keyboard confirmed by its wiring skipped the rows: back from its suggestion is back to the keys.
-  const back = () => go((step.value === 'letters' || step.value === 'suggest') && !(confirmedKnown.value && step.value === 'suggest') ? 'rows' : 'keys')
+  /** On from the rows, or from the keys of a keyboard whose rows are known. */
+  function afterRows() {
+    if (allTrackpads.value.length) go('trackpad')
+    else toKeyboard()
+  }
+  /** On to the finished keyboard: a suggestion, or letters placed by hand. */
+  function toKeyboard() {
+    byHand.value = false
+    suggestLayer.value = 0
+    if (suggestion.value) go('suggest')
+    else if (fitsLetters.value) go('letters')
+    else apply()
+  }
+  function back() {
+    if ((step.value === 'letters' || step.value === 'suggest') && allTrackpads.value.length) return go('trackpad')
+    // A keyboard confirmed by its wiring skipped the rows: back from its suggestion is back to the keys.
+    if (step.value === 'letters') return go('rows')
+    if (step.value === 'suggest' || step.value === 'trackpad') return go(confirmedKnown.value ? 'keys' : 'rows')
+    go('keys')
+  }
   const nextLabel = computed(() => {
     if (applying.value) return 'Saving…'
     if (view.value === 'keys' || view.value === 'cable') return "That's all of them"
     if (view.value === 'suggest') return 'This is my keyboard'
-    if (view.value === 'rows') return rowsMarked.value ? (suggestion.value || fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
+    if (view.value === 'rows') return rowsMarked.value ? (allTrackpads.value.length || suggestion.value || fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
+    if (view.value === 'trackpad') return trackpadPart.value === 'settings' ? 'Continue' : 'Skip'
     if (view.value === 'letters') return lettersPlaced.value ? 'Finish' : 'Skip'
     if (view.value === 'result') return 'Press the keys again'
     return isSplit.value ? 'Press the keys' : 'Continue'
@@ -1647,6 +1788,10 @@ export function createWizard(props: { session: Session }) {
     backupInput,
     pickBackup,
     restoreBackup,
+    trackpadShown,
+    trackpadPart,
+    swipeAgain: () => endPart('again'),
+    swipeUnclear,
     view,
     guideSteps,
     guideAt,

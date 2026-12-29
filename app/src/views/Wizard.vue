@@ -18,6 +18,7 @@ import BoardStep from './wizard/BoardStep.vue'
 import ShapeStep from './wizard/ShapeStep.vue'
 import CableStep from './wizard/CableStep.vue'
 import BuildStep from './wizard/BuildStep.vue'
+import TrackpadStep from './wizard/TrackpadStep.vue'
 import ResultStep from './wizard/ResultStep.vue'
 
 const props = defineProps<{ session: Session }>()
@@ -106,6 +107,8 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
       <!-- The keyboard comes together: keys, their rows, the finished keyboard -->
       <BuildStep v-else-if="view === 'keys' || view === 'rows' || view === 'suggest' || view === 'letters'" key="build" />
 
+      <!-- Which way the trackpad sits -------------------------------------->
+      <TrackpadStep v-else-if="view === 'trackpad'" key="trackpad" />
 
       <!-- Only when the presses did not add up to a wiring ------------------->
       <ResultStep v-else key="result" />
