@@ -5,7 +5,7 @@ import { contactKey, sameKey, signatureOf, type KeySignature } from './infer'
 import type { Contact, Encoder, Pin } from './protocol'
 
 /** Contacts present this long after probing starts are not keys. */
-const SETTLE_MS = 500
+export const SETTLE_MS = 500
 /**
  * A key without a diode conducts both ways, but the keyboard may notice one
  * way a moment before the other. The second way showing up this soon, while

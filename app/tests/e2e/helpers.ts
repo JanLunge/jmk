@@ -36,8 +36,8 @@ export const pastTappingTerm = (page: Page) => page.waitForTimeout(320)
 /**
  * The setup ignores contacts that are closed during the first half second of
  * probing: those are stuck keys, not presses (SETTLE_MS in src/lib/collector.ts).
- * The page shows no sign of that window ending, so a test waits it out before
- * the first key it presses. After a half comes back it starts over.
+ * A test waits it out before the first key it presses. After a half comes back
+ * it starts over. The page's heading ("Press…") says when it is over, too.
  */
 export const probingSettled = (page: Page, ms = 950) => page.waitForTimeout(ms)
 
