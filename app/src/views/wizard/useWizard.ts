@@ -1634,6 +1634,8 @@ export function createWizard(props: { session: Session }) {
     if (step.value === 'findKeys') {
       return !lonelyHalf.value && !findingKnob.value && halves.value.every((half) => setupOf(half).collector.keys.length > 0)
     }
+    // Until the trackpad is ready there is nothing to skip.
+    if (step.value === 'setUpTrackpad') return !!trackpadShown.value
     return true
   })
 
@@ -1661,6 +1663,8 @@ export function createWizard(props: { session: Session }) {
   }
   /** The keyboard is saved on the step it was finished on, so that its keys travel into the editor. */
   function saveKeyboard() {
+    // The other half was unplugged on the way: it is asked for with the keys.
+    if (lonelyHalf.value) return go('findKeys')
     const finishedOn = path.value.find((each) => each === 'suggestKeyboard' || each === 'placeLetters')
     if (finishedOn && finishedOn !== step.value) go(finishedOn)
     // To the user this is the way on, though the page was shown before.

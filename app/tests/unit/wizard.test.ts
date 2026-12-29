@@ -363,6 +363,49 @@ it('hears the swipes on a split that was set up before, from the half that types
   }
 }, 20_000)
 
+it('asks for the other half again when it was unplugged before the keyboard is saved', async () => {
+  const transports = [1, 2].map((uid) => new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, uid))
+  VirtualTransport.connect(transports[0], transports[1], [[12, 13], [13, 12]])
+  const [left, right] = [await during(openSession(transports[0])), await during(openSession(transports[1]))]
+  for (const [offset, half] of [left, right].entries()) {
+    await during(setHardware(half, {
+      matrix: { Matrix: { rows: [2], cols: [7], diodes: 'Col2Row' } },
+      reserved_pins: [], debounce_ms: 5, encoders: [],
+      split: { Half: { link: { Uart: { tx: 12, rx: 13 } }, offset } },
+    }))
+    half.setup = true
+  }
+  finds(left, [PAD])
+  finds(right, [])
+  app.sessions.push(left, right)
+  app.pairs.push([left.id, right.id])
+  try {
+    const startProbe = vi.spyOn(right.client, 'startProbe')
+    const wizard = await startSetup(left)
+    await until(() => startProbe.mock.calls.length)
+    await during(right.client.info())
+    pass(1000)
+    transports.forEach(pressKeys)
+    wizard.next()
+    wizard.next()
+    wizard.next()
+    await until(() => wizard.trackpadShown.value)
+    wizard.next()
+    await until(() => wizard.trackpadPart.value === 'settings')
+    // As app.ts has it: another session in its place, which is closed.
+    app.sessions.splice(1, 1, { ...right, closed: true } as Session)
+    expect(wizard.lonelyHalf.value).toBe(true)
+    wizard.next()
+    await until(() => wizard.view.value !== 'setUpTrackpad')
+    expect(wizard.view.value).toBe('findKeys')
+    expect(wizard.applying.value).toBe(false)
+    expect(left.setup).toBe(true)
+  } finally {
+    app.sessions.length = 0
+    app.pairs.length = 0
+  }
+}, 20_000)
+
 it('sets up a trackpad that the first search missed, once the keys are found', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
@@ -554,6 +597,18 @@ it('goes back to the suggested keyboard that was declined when there are too few
   wizard.arrangeByHand()
   expect(wizard.view.value).toBe('setUpTrackpad')
   expect(wayBack(wizard)).toEqual(['setUpTrackpad', 'suggestKeyboard', 'arrangeRows', 'findKeys'])
+})
+
+it('cannot go on from the trackpad until it is ready', async () => {
+  const wizard = await pressedAll(FORTY, [PAD])
+  wizard.next()
+  wizard.next()
+  wizard.next()
+  expect(wizard.view.value).toBe('setUpTrackpad')
+  expect(wizard.trackpadShown.value).toBeUndefined()
+  expect(wizard.canContinue.value).toBe(false)
+  await until(() => wizard.trackpadShown.value)
+  expect(wizard.canContinue.value).toBe(true)
 })
 
 it('leads from the side pages back to the keys', async () => {
