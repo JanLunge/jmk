@@ -1,6 +1,6 @@
 // The setup wizard: finding the keys of a keyboard in one piece, its rows and letters, and a keyboard file.
 import { expect, test } from '@playwright/test'
-import { assign, openDemo, pickDemo, plugInNew, probingSettled, runSplitWizard, runWizard, saved, tap, typed, transitionsDone } from './helpers'
+import { assign, openDemo, pickDemo, plugInNew, probingSettled, runSplitWizard, runWizard, saved, swipe, tap, typed, transitionsDone } from './helpers'
 
 test('macro pad: setup finds the matrix, keys type, edits are live and survive a restart', async ({ page }) => {
   await openDemo(page, 'macropad')
@@ -188,6 +188,32 @@ test('setup: row ends give the picture; a macro pad is not asked for letter rows
       .map((key) => key.pos),
   )
   expect(places).toEqual([0, 1, 2, 3, 4, 5])
+})
+
+test('setup: a trackpad is found, and two swipes on it tell how it sits', async ({ page }) => {
+  await openDemo(page, 'trackpad')
+  // It is found and set up first. From here on the page listens for keys, and says so.
+  await expect(page.locator('[data-test=keys-heading]')).toHaveText('Press every key once.')
+  for (let key = 0; key < 6; key++) await tap(page, key)
+  await expect(page.locator('[data-test=count]')).toContainText('6 key')
+  await page.click('[data-test=next]')
+  await page.click('[data-test=next]')
+
+  const heading = page.locator('[data-test=swipe-heading]')
+  await expect(heading).toContainText('down the trackpad')
+  // Too short to tell.
+  await swipe(page, 0, 10)
+  await expect(page.locator('[data-test=swipe-unclear]')).toContainText('too short')
+  await swipe(page, 0, 80)
+  await expect(heading).toContainText('from left to right')
+  await swipe(page, 80, 0)
+  await expect(page.locator('[data-test=trackpad-settings]')).toBeVisible()
+  const pointer = await page.evaluate(() => {
+    const { sessions } = (window as unknown as { jmk: { app: { sessions: { settings: { pointers: unknown[] } }[] } } }).jmk.app
+    return JSON.parse(JSON.stringify(sessions[0]!.settings.pointers[0]))
+  })
+  // The virtual trackpad sits turned by a quarter.
+  expect(pointer).toMatchObject({ swap_xy: true, invert_x: true, invert_y: false, scroll: false })
 })
 
 test('setup: painted rows give the letters on a keyboard that can hold them', async ({ page }) => {

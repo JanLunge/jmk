@@ -80,6 +80,16 @@ export const DEMOS: Demo[] = [
     }],
   },
   {
+    id: 'trackpad',
+    name: 'Pad with a trackpad',
+    blurb: 'Six keys in a small diode matrix and a trackpad on I2C, which sits turned by a quarter.',
+    halves: [(() => {
+      const grid = matrix([16, 17], [18, 19, 20])
+      const trackpad = { address: 0x74, sda: 4, scl: 5 }
+      return { label: 'Trackpad pad', wiring: { switches: grid.wires, encoders: [], trackpads: [trackpad] }, keys: grid.keys }
+    })()],
+  },
+  {
     id: 'twophase',
     name: 'Two-phase pad',
     blurb: 'Six keys and SPC and DEL, one pin each. Load keyboards/two-phase-pad.jmk.json to type every letter in two presses.',

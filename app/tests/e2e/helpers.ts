@@ -73,6 +73,16 @@ export async function transitionsDone(locator: Locator) {
 
 export const release = hold
 
+/** Drag a finger across the middle of the virtual trackpad, and lift it. */
+export async function swipe(page: Page, right: number, down: number) {
+  const box = (await page.locator('[data-test=trackpad-0]').boundingBox())!
+  const [x, y] = [box.x + box.width / 2 - right / 2, box.y + box.height / 2 - down / 2]
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + right, y + down, { steps: 10 })
+  await page.mouse.up()
+}
+
 export const typed = (page: Page) => page.locator('[data-test=typed]')
 
 export async function openDemo(page: Page, id: string) {

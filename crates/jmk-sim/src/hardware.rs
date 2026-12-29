@@ -78,6 +78,8 @@ struct State {
     chains: std::collections::BTreeMap<Pin, Vec<[u8; 3]>>,
     /// The board has a radio, so the halves of a split may talk over it.
     radio: bool,
+    /// The board has something on I2C, so its pins can be searched for it.
+    i2c: bool,
     /// What the battery of a board with a radio reads, once measuring is set.
     battery_percent: u8,
 }
@@ -97,6 +99,7 @@ impl SimPins {
             chain_pin: None,
             chains: Default::default(),
             radio: false,
+            i2c: false,
             battery_percent: 76,
         })))
     }
@@ -104,6 +107,11 @@ impl SimPins {
     /// Give the board a radio, as an nRF52840 has.
     pub fn set_radio(&self, radio: bool) {
         self.0.borrow_mut().radio = radio;
+    }
+
+    /// Say that the board has something on I2C.
+    pub fn set_i2c(&self, i2c: bool) {
+        self.0.borrow_mut().i2c = i2c;
     }
 
     /// What the board's battery reads from now on, 0 to 100.
@@ -242,6 +250,13 @@ impl Pins for SimPins {
         }
         let supplied = closed().any(|w| matches!(w, Wire::Supply(p) if p == pin));
         !low[pin as usize] && (supplied || state.modes[pin as usize] != PinMode::Input(Pull::Down))
+    }
+
+    /// As on the RP2040: data on the even pins, clock on the odd ones. No
+    /// attachment answers on simulated pins: [`crate::VirtualKeyboard`] says
+    /// what is there.
+    fn i2c_pins(&self) -> Option<(u64, u64)> {
+        self.0.borrow().i2c.then_some((0x1555_5555, 0x2AAA_AAAA))
     }
 
     fn supports_link(&self, link: &LinkConfig) -> bool {
