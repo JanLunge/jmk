@@ -9,7 +9,7 @@ import LettersStep from './LettersStep.vue'
 import KeyStage from './KeyStage.vue'
 import RowsStep from './RowsStep.vue'
 import SuggestStep from './SuggestStep.vue'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { view } = useWizard()
 </script>

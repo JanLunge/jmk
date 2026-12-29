@@ -7,7 +7,7 @@ import { computed } from 'vue'
 import KeyboardView from '../../components/KeyboardView.vue'
 import { controllerOf, partsOf } from '../../lib/catalogue'
 import { ALPHAS } from '../../lib/starter'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 defineProps<{ part: 'head' | 'tail' }>()
 

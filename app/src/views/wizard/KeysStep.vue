@@ -8,7 +8,7 @@ import SplitPicture from '../../components/SplitPicture.vue'
 import { encoderLabel } from '../../lib/boards'
 import { desktop } from '../../lib/desktop'
 import { contactKey } from '../../lib/infer'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 defineProps<{ part: 'head' | 'tail' }>()
 

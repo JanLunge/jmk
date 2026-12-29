@@ -14,12 +14,7 @@ import { muted } from '../lib/sound'
 import { LIMITS } from '../lib/protocol'
 import type { Session } from '../lib/session'
 import { createWizard } from './wizard/useWizard'
-import BoardStep from './wizard/BoardStep.vue'
-import ShapeStep from './wizard/ShapeStep.vue'
-import CableStep from './wizard/CableStep.vue'
-import BuildStep from './wizard/BuildStep.vue'
-import TrackpadStep from './wizard/TrackpadStep.vue'
-import ResultStep from './wizard/ResultStep.vue'
+import { STEPS } from './wizard/steps'
 
 const props = defineProps<{ session: Session }>()
 
@@ -95,24 +90,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
     </div>
     <div class="stage col">
     <Transition :name="cameFrom === 'cable' ? 'zoom' : direction === 'forward' ? 'slide' : 'slide-back'" mode="out-in" :css="!morphing">
-      <!-- 2 ------------------------------------------------------------------>
-      <BoardStep v-if="view === 'board'" key="board" />
-
-      <!-- Two halves ---------------------------------------------------------->
-      <ShapeStep v-else-if="view === 'shape'" key="shape" />
-
-      <!-- The cable between two halves, found without asking -------------------->
-      <CableStep v-else-if="view === 'cable'" key="cable" />
-
-      <!-- The keyboard comes together: keys, their rows, the finished keyboard -->
-      <BuildStep v-else-if="view === 'keys' || view === 'rows' || view === 'suggest' || view === 'letters'" key="build" />
-
-      <!-- Which way the trackpad sits -------------------------------------->
-      <TrackpadStep v-else-if="view === 'trackpad'" key="trackpad" />
-
-      <!-- Only when the presses did not add up to a wiring ------------------->
-      <ResultStep v-else key="result" />
-
+      <component :is="STEPS[view].page" />
     </Transition>
 
     <Transition name="fade">

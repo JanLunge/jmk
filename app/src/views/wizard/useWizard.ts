@@ -1,6 +1,7 @@
 // The state of a first-time setup, shared by the wizard and its steps. The
-// wizard creates it once; each step reads it with useWizard().
-import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type InjectionKey } from 'vue'
+// wizard creates it once; each step reads it with useWizard(), which is in
+// wizardContext.ts.
+import { computed, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import type { PinRole } from '../../components/BoardDiagram.vue'
 import type { PictureBoard } from '../../components/SplitPicture.vue'
 import { app, attempt, benchOf, cabled, pairUp, partnerOf, relink, toast } from '../../lib/app'
@@ -27,6 +28,8 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
+import { isAfter, STEPS, type Dot, type Step, type View } from './steps'
+import { wizardKey } from './wizardContext'
 import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, changePointer, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
@@ -92,16 +95,10 @@ const RADIO_WAIT_MS = 20_000
 
 /** Set up the wizard for a board, and hand it to the steps. Called once from the wizard's setup. */
 export function createWizard(props: { session: Session }) {
-  // Pressing the keys is the setup. The controller and the split pages are
-  // side trips for boards that need them; 'result' only shows when the
-  // wiring could not be read.
-  const STEPS = ['board', 'shape', 'keys', 'rows', 'suggest', 'letters', 'trackpad', 'result'] as const
-  type Step = (typeof STEPS)[number]
   const resumed = resume.get(props.session.id)
   const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
   kept.set(props.session.id, mine)
   const step = ref<Step>(resumed?.step ?? 'keys')
-  const stepIndex = computed(() => STEPS.indexOf(step.value))
   const direction = ref<'forward' | 'back'>('forward')
 
   /** Steps that show the keys: between them the keys travel, and the page does not slide. */
@@ -110,7 +107,7 @@ export function createWizard(props: { session: Session }) {
   const STAGE_STEPS: Step[] = ['keys', 'rows', 'suggest', 'letters']
   const morphing = ref(false)
   function go(to: Step) {
-    direction.value = STEPS.indexOf(to) > stepIndex.value ? 'forward' : 'back'
+    direction.value = isAfter(to, step.value) ? 'forward' : 'back'
     if (!KEY_STEPS.includes(to) || !KEY_STEPS.includes(step.value) || (STAGE_STEPS.includes(to) && STAGE_STEPS.includes(step.value))) {
       step.value = to
       return
@@ -1575,7 +1572,7 @@ export function createWizard(props: { session: Session }) {
   }
 
   // --- What is on the screen -----------------------------------------------------
-  const view = computed(() => (step.value === 'keys' && (cable.state === 'searching' || found.value || aboutToSearch.value) ? 'cable' : step.value))
+  const view = computed((): View => (step.value === 'keys' && (cable.state === 'searching' || found.value || aboutToSearch.value) ? 'cable' : step.value))
   /** Two boards are in play, so finding their cable is a step of its own. */
   const splitFlow = computed(
     () => intended.value || view.value === 'cable' || arrivals.value.length > 0 || (!alone.value && !!other.value && !other.value.closed && isFresh(other.value)),
@@ -1587,16 +1584,23 @@ export function createWizard(props: { session: Session }) {
   })
   /** The halves in play talk by Bluetooth, or are about to. */
   const wireless = computed(() => byRadio.value || !!radioOf(props.session) || radioBoth.value)
-  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : []), ...(allTrackpads.value.length ? ['Trackpad'] : [])])
+  /** The dots in their order, and whether this setup has them. */
+  const dots = computed((): { id: Dot; name: string; shown: boolean }[] => [
+    { id: 'plug', name: 'Plug in', shown: true },
+    { id: 'firmware', name: 'Firmware', shown: true },
+    { id: 'cable', name: wireless.value ? 'Join the halves' : 'Find the cable', shown: splitFlow.value },
+    { id: 'keys', name: 'Find the keys', shown: true },
+    { id: 'rows', name: 'Rows', shown: true },
+    { id: 'keyboard', name: offersKeyboard.value ? 'Your keyboard' : 'Letters', shown: offersKeyboard.value || fitsLetters.value },
+    { id: 'trackpad', name: 'Trackpad', shown: allTrackpads.value.length > 0 },
+  ])
+  /** The dots on the screen. The page that is open always has its dot. */
+  const shownDots = computed(() => dots.value.filter((dot) => dot.shown || dot.id === STEPS[view.value].dot))
+  const guideSteps = computed(() => shownDots.value.map((dot) => dot.name))
   const guideAt = computed(() => {
     // Saving comes after every step, whichever page shows it.
-    if (applying.value) return guideSteps.value.length - 1
-    if (view.value === 'cable') return 2
-    const keysAt = guideSteps.value.indexOf('Find the keys')
-    if (view.value === 'rows') return keysAt + 1
-    if (view.value === 'letters' || view.value === 'suggest') return keysAt + 2
-    if (view.value === 'trackpad') return guideSteps.value.length - 1
-    return keysAt
+    if (applying.value) return shownDots.value.length - 1
+    return shownDots.value.findIndex((dot) => dot.id === STEPS[view.value].dot)
   })
   /** The menu of things most keyboards do not have. */
   const menu = ref(false)
@@ -1676,6 +1680,8 @@ export function createWizard(props: { session: Session }) {
   function afterTrackpads() {
     // The rows would listen for keys again.
     if (finishedOn.value !== 'rows') go(finishedOn.value)
+    // To the user this is the way on, though the page was shown before.
+    direction.value = 'forward'
     apply()
   }
   function back() {
@@ -1844,12 +1850,4 @@ export function createWizard(props: { session: Session }) {
   return wizard
 }
 
-type Wizard = ReturnType<typeof createWizard>
-const wizardKey: InjectionKey<Wizard> = Symbol('wizard')
-
-/** The wizard a step belongs to. */
-export function useWizard(): Wizard {
-  const wizard = inject(wizardKey)
-  if (!wizard) throw new Error('A wizard step outside the wizard')
-  return wizard
-}
+export type Wizard = ReturnType<typeof createWizard>

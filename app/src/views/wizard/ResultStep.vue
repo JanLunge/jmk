@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Only when the presses did not add up to a wiring.
 import BoardDiagram from '../../components/BoardDiagram.vue'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { board, problem, roles } = useWizard()
 </script>

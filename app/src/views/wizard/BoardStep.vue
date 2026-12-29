@@ -2,7 +2,7 @@
 // The controller the keys are wired to, and the pins that must be left alone.
 import BoardDiagram from '../../components/BoardDiagram.vue'
 import type { Pin } from '../../lib/protocol'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { boards, AUTO, shapes, boardId, board, reserved, roles } = useWizard()
 

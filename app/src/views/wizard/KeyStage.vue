@@ -11,7 +11,7 @@ import { hasKey } from '../../lib/layout'
 import type { KeyRect } from '../../lib/protocol'
 import type { Session } from '../../lib/session'
 import { splitRows } from '../../lib/starter'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { session, isSplit, ordered, setupOf, shown, sideName, firstId, keyTotal, bump, view, endsOf, likelyEnds, isGuessedEnd, toggleRowEnd, morphId, moveKey, drafted, suggestLayer, celebrating, letterRows, rowTexts, stroke, paintFrom } =
   useWizard()
