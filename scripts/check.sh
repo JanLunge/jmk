@@ -16,7 +16,7 @@ fmt=nightly-2026-11-29
 rustup toolchain install "$fmt" --profile minimal --component rustfmt >/dev/null 2>&1
 RUSTFMT=$(rustup which --toolchain "$fmt" rustfmt)
 export RUSTFMT
-for dir in . crates/jmk-embassy firmware/rp2040 firmware/rp2350 firmware/nrf52840; do
+for dir in . crates/jmk-embassy firmware/rp2040 firmware/rp2350 firmware/nrf52840 tools/bridge; do
     (cd "$dir" && rustup run "$fmt" cargo fmt --all --check)
 done
 
@@ -27,11 +27,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 (cd firmware/rp2040 && cargo clippy --release -- -D warnings)
 (cd firmware/rp2350 && cargo clippy --release -- -D warnings \
     && cargo clippy --release --no-default-features --features rp235xb -- -D warnings)
-for features in "" bringup sleep-soon behind-s140-6 behind-s140-7; do
+for features in "" bringup sleep-soon behind-s140-6 behind-s140-7 bridge bridge,behind-s140-7; do
     (cd firmware/nrf52840 && cargo clippy --release --features "$features" -- -D warnings)
 done
 
 cargo test --workspace
+# The typing bridge's laptop tool, outside the workspace (see its Cargo.toml).
+(cd tools/bridge && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd crates/jmk-embassy && cargo test)
 (cd firmware/rp2040 && cargo build --release)
 cargo run -q -p jmk-uf2 -- rp2040 \

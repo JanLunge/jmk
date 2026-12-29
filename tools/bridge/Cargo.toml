@@ -1,0 +1,29 @@
+[package]
+name = "jmk-bridge"
+version = "0.1.0"
+description = "Type on a computer through the JMK typing bridge (nRF52840, firmware feature `bridge`)"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Not in the main workspace: Bluetooth pulls in D-Bus on Linux, and the
+# bridge is a side tool, not part of the keyboard firmware or the app.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+btleplug = "0.11"
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+imageproc = { version = "0.25", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+uuid = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Build libdbus from source, so no development package is needed.
+libdbus-sys = { version = "0.2", features = ["vendored"] }
+
+[profile.release]
+strip = true
