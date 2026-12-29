@@ -104,7 +104,7 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
     </Transition>
     <Transition name="rise">
       <div v-if="cable.state === 'failed' && !isSplit" class="note warn" data-test="cable-problem">
-        {{ cable.problem }} <button class="link" @click="go('shape')">Look again</button>, or carry on to set
+        {{ cable.problem }} <button class="link" @click="go('connectOtherHalf')">Look again</button>, or carry on to set
         this board up on its own.
         <div v-if="desktop && isUsb && (stale(session) || (other && stale(other)))" class="row wrap centre-row">
           <button v-if="stale(session)" class="btn small primary" :disabled="flashing !== 'idle'" data-test="update-this-here" @click="updateThis">
@@ -128,7 +128,7 @@ const { session, go, boardOf, boardName, isUsb, stale, other, intended, cable, h
     <Transition name="rise">
       <div v-if="stuckPins" class="note warn">
         Some pins were already connected before you pressed anything, so they are ignored. If that is not a
-        stuck key, <button class="link" @click="go('board')">mark them as protected</button>.
+        stuck key, <button class="link" @click="go('chooseBoard')">mark them as protected</button>.
       </div>
     </Transition>
     <div class="knobs col">

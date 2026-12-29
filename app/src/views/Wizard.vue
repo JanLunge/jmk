@@ -14,7 +14,7 @@ import { muted } from '../lib/sound'
 import { LIMITS } from '../lib/protocol'
 import type { Session } from '../lib/session'
 import { createWizard } from './wizard/useWizard'
-import { STEPS } from './wizard/steps'
+import { VIEWS } from './wizard/steps'
 
 const props = defineProps<{ session: Session }>()
 
@@ -78,7 +78,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
   <div class="wizard">
     <SetupGuide :steps="guideSteps" :current="guideAt" />
     <!-- The two-halves page offers this per half; everywhere else, here. -->
-    <div v-if="desktop && isUsb && behind.length && view !== 'shape'" class="note row wrap firmware-due" data-test="wizard-firmware-due">
+    <div v-if="desktop && isUsb && behind.length && view !== 'connectOtherHalf'" class="note row wrap firmware-due" data-test="wizard-firmware-due">
       <span>
         This app carries newer firmware ({{ carriedVersion().join('.') }}, the {{ behind.length > 1 ? 'halves run' : 'board runs' }}
         {{ [...new Set(behind.map((half) => half.info.firmware.join('.')))].join(' and ') }}).
@@ -89,8 +89,8 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
       <span v-if="flashProblem" class="small">{{ flashProblem }}</span>
     </div>
     <div class="stage col">
-    <Transition :name="cameFrom === 'cable' ? 'zoom' : direction === 'forward' ? 'slide' : 'slide-back'" mode="out-in" :css="!morphing">
-      <component :is="STEPS[view].page" />
+    <Transition :name="cameFrom === 'findCable' ? 'zoom' : direction === 'forward' ? 'slide' : 'slide-back'" mode="out-in" :css="!morphing">
+      <component :is="VIEWS[view].page" />
     </Transition>
 
     <Transition name="fade">
@@ -117,7 +117,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
     </Transition>
 
     <footer class="setup-bar row">
-      <template v-if="view === 'keys'">
+      <template v-if="view === 'findKeys'">
         <button class="btn ghost" :disabled="!keyTotal" data-test="undo-key" @click="undoLast">Undo</button>
         <button v-if="isSplit" class="btn ghost" :disabled="!firstId" data-test="swap-sides" @click="swapSides">Swap sides</button>
         <button
@@ -137,10 +137,10 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
               <button v-if="!findingKnob && setupOf(shown).encoders.length < LIMITS.encoders" class="aside" data-test="find-knob" @click="findKnob">
                 <span class="plus">+</span> It has a rotary knob
               </button>
-              <button class="aside" data-test="open-board" @click="go('board')">
+              <button class="aside" data-test="open-board" @click="go('chooseBoard')">
                 <span class="plus">›</span> Another controller, or pins to protect
               </button>
-              <button class="aside" data-test="open-shape" @click="go('shape')">
+              <button class="aside" data-test="open-connect-other-half" @click="go('connectOtherHalf')">
                 <span class="plus">›</span> {{ isSplit ? 'The two halves and their cable' : 'It is one half of a split keyboard' }}
               </button>
               <button class="aside" data-test="restore" @click="backupInput?.click()">
@@ -171,16 +171,16 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
           </svg>
         </button>
       </template>
-      <template v-else-if="view !== 'cable'">
+      <template v-else-if="view !== 'findCable'">
         <button class="btn ghost" data-test="back" @click="back">Back</button>
         <!-- Yes is the big button; no is right here too, not in small print. -->
-        <button v-if="view === 'rows' && offered.length && !rowsGuessed" class="btn ghost" data-test="guess-rows" @click="guessRows">Back to the guessed rows</button>
+        <button v-if="view === 'arrangeRows' && offered.length && !rowsGuessed" class="btn ghost" data-test="guess-rows" @click="guessRows">Back to the guessed rows</button>
       </template>
       <span v-else class="muted small">continues by itself</span>
       <span class="grow" />
       <!-- No sits right beside yes. -->
-      <button v-if="view === 'suggest'" class="btn" :disabled="applying" data-test="by-hand" @click="arrangeByHand">No, I'll fill the keys myself</button>
-      <button v-show="view !== 'cable'" class="btn primary" :disabled="!canContinue || applying || view === 'cable'" data-test="next" @click="next">
+      <button v-if="view === 'suggestKeyboard'" class="btn" :disabled="applying" data-test="by-hand" @click="arrangeByHand">No, I'll fill the keys myself</button>
+      <button v-show="view !== 'findCable'" class="btn primary" :disabled="!canContinue || applying || view === 'findCable'" data-test="next" @click="next">
         {{ nextLabel }}
       </button>
     </footer>
@@ -206,7 +206,7 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
           <BoardDiagram v-else :board="boardOf(shown)" :roles="roles" :active="setupOf(shown).collector.active" data-test="pins-diagram" />
           <p class="muted small">
             While you press keys, only weak test currents are used, and only on the yellow pins.
-            <button class="link" data-test="not-this-board" @click="pins = false; go('board')">Not this board, or pins to protect?</button>
+            <button class="link" data-test="not-this-board" @click="pins = false; go('chooseBoard')">Not this board, or pins to protect?</button>
           </p>
         </div>
       </div>

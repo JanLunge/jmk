@@ -157,10 +157,10 @@ it('sets up a Cheapino, and its knob changes the volume', async () => {
   wizard.moveKey(session, 12, 0)
 
   wizard.next()
-  expect(wizard.view.value).toBe('rows')
+  expect(wizard.view.value).toBe('arrangeRows')
   wizard.next()
   // Not one of the suggested keyboards. Thirteen keys are too few for letters, so it saves.
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
   wizard.arrangeByHand()
   await until(() => !session.setup)
   const [a, b] = CHEAPINO.turns
@@ -246,10 +246,10 @@ it('learns which way the trackpad sits from two swipes, once the keyboard is fin
   const asked = () => until(() => wizard.trackpadShown.value)
   wizard.next()
   wizard.next()
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
   wizard.next()
   await asked()
-  expect(wizard.view.value).toBe('trackpad')
+  expect(wizard.view.value).toBe('setUpTrackpad')
   const typedBefore = session.typed.length
 
   // Too short: it asks for the same again.
@@ -282,7 +282,7 @@ it('learns which way the trackpad sits from two swipes, once the keyboard is fin
   await until(() => wizard.trackpadPart.value === 'settings')
   wizard.next()
   // The keyboard is saved as it was finished before the swipes, and the dots do not step back for it.
-  await until(() => wizard.view.value === 'suggest')
+  await until(() => wizard.view.value === 'suggestKeyboard')
   expect(wizard.guideSteps.value[wizard.guideAt.value]).toBe('Trackpad')
   await until(() => !session.setup)
   expect((await during(session.client.layout())).length).toBeGreaterThan(0)
@@ -306,7 +306,7 @@ it('leaves the trackpad as it was when the swipes are left for the keyboard, and
   await until(() => wizard.trackpadShown.value)
   expect(session.settings.pointers[0]).not.toEqual(found)
   wizard.back()
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
   await until(() => !wizard.trackpadShown.value)
   expect((await during(session.client.pointers()))[0].pointer).toEqual(found)
   wizard.next()
@@ -315,7 +315,7 @@ it('leaves the trackpad as it was when the swipes are left for the keyboard, and
   // Left right after Skip, before the settings are shown.
   wizard.next()
   wizard.back()
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
   await until(() => !wizard.trackpadShown.value)
   expect((await during(session.client.pointers()))[0].pointer).toEqual(found)
 })
@@ -509,7 +509,7 @@ type Setup = Awaited<ReturnType<typeof startSetup>>
 /** Go back until the keys, and tell which steps were on the way. */
 function wayBack(wizard: Setup) {
   const steps: string[] = [wizard.view.value]
-  while (wizard.view.value !== 'keys' && steps.length < 10) {
+  while (wizard.view.value !== 'findKeys' && steps.length < 10) {
     wizard.back()
     steps.push(wizard.view.value)
   }
@@ -526,9 +526,9 @@ it('goes through the steps in order, and back the same way', async () => {
     steps.push(wizard.view.value)
     dots.push(dotName(wizard))
   }
-  expect(steps).toEqual(['keys', 'rows', 'suggest', 'trackpad'])
+  expect(steps).toEqual(['findKeys', 'arrangeRows', 'suggestKeyboard', 'setUpTrackpad'])
   expect(dots).toEqual(['Find the keys', 'Rows', 'Your keyboard', 'Trackpad'])
-  expect(wayBack(wizard)).toEqual(['trackpad', 'suggest', 'rows', 'keys'])
+  expect(wayBack(wizard)).toEqual(['setUpTrackpad', 'suggestKeyboard', 'arrangeRows', 'findKeys'])
 })
 
 it('goes through the letters when the suggested keyboard is declined, and suggests it again after going back', async () => {
@@ -536,35 +536,35 @@ it('goes through the letters when the suggested keyboard is declined, and sugges
   wizard.next()
   wizard.next()
   wizard.arrangeByHand()
-  expect(wizard.view.value).toBe('letters')
+  expect(wizard.view.value).toBe('placeLetters')
   expect(dotName(wizard)).toBe('Letters')
   wizard.next()
-  expect(wizard.view.value).toBe('trackpad')
-  expect(wayBack(wizard)).toEqual(['trackpad', 'letters', 'rows', 'keys'])
+  expect(wizard.view.value).toBe('setUpTrackpad')
+  expect(wayBack(wizard)).toEqual(['setUpTrackpad', 'placeLetters', 'arrangeRows', 'findKeys'])
   wizard.next()
   wizard.next()
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
 })
 
 it('goes back to the suggested keyboard that was declined when there are too few keys for letters', async () => {
   const wizard = await pressedAll(FORTY.slice(0, 20), [PAD])
   wizard.next()
   wizard.next()
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
   wizard.arrangeByHand()
-  expect(wizard.view.value).toBe('trackpad')
-  expect(wayBack(wizard)).toEqual(['trackpad', 'suggest', 'rows', 'keys'])
+  expect(wizard.view.value).toBe('setUpTrackpad')
+  expect(wayBack(wizard)).toEqual(['setUpTrackpad', 'suggestKeyboard', 'arrangeRows', 'findKeys'])
 })
 
 it('leads from the side pages back to the keys', async () => {
   const wizard = await pressedAll(FORTY.slice(0, 20), [])
-  for (const side of ['board', 'shape', 'result'] as const) {
+  for (const side of ['chooseBoard', 'connectOtherHalf', 'explainProblem'] as const) {
     wizard.go(side)
     wizard.back()
-    expect(wizard.view.value).toBe('keys')
+    expect(wizard.view.value).toBe('findKeys')
     wizard.go(side)
     wizard.next()
-    expect(wizard.view.value).toBe('keys')
+    expect(wizard.view.value).toBe('findKeys')
   }
 })
 
@@ -576,12 +576,12 @@ it('skips the rows of a keyboard known by its wiring, unless it is arranged by h
   const wizard = await pressedAll(switches, [], 'generic')
   const guess = wizard.knownGuesses.value.find((each) => each.match.keyboard.id === tofu.id)!
   wizard.confirmKnown(guess.match)
-  expect(wizard.view.value).toBe('suggest')
-  expect(wayBack(wizard)).toEqual(['suggest', 'keys'])
+  expect(wizard.view.value).toBe('suggestKeyboard')
+  expect(wayBack(wizard)).toEqual(['suggestKeyboard', 'findKeys'])
   wizard.next()
-  expect(wizard.view.value).toBe('suggest')
+  expect(wizard.view.value).toBe('suggestKeyboard')
   wizard.arrangeByHand()
-  expect(wayBack(wizard)).toEqual(['letters', 'rows', 'keys'])
+  expect(wayBack(wizard)).toEqual(['placeLetters', 'arrangeRows', 'findKeys'])
 })
 
 it('saves the letters, not the suggested keyboard that was declined before the trackpad', async () => {
@@ -595,7 +595,7 @@ it('saves the letters, not the suggested keyboard that was declined before the t
   wizard.next()
   await until(() => wizard.trackpadPart.value === 'settings')
   wizard.next()
-  await until(() => wizard.view.value === 'letters')
+  await until(() => wizard.view.value === 'placeLetters')
   expect(dotName(wizard)).toBe('Trackpad')
   await until(() => !wizard.session.value.setup)
   expect(wizard.session.value.settings.layers[0]).not.toEqual(suggested)

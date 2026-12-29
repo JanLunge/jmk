@@ -28,13 +28,13 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { isAfter, MAIN_STEPS, PAGES_BESIDE_KEYS, STEPS, type Dot, type KeyboardNeeds, type MainStep, type Step, type View } from './steps'
+import { isAfter, MAIN_STEPS, PAGES_BESIDE_FIND_KEYS, VIEWS, type Dot, type KeyboardNeeds, type MainStep, type Step, type View } from './steps'
 import { wizardKey } from './wizardContext'
 import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, changePointer, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
-const resume = new Map<string, { step: 'board' | 'shape' | 'keys'; boardId: string }>()
+const resume = new Map<string, { step: 'chooseBoard' | 'connectOtherHalf' | 'findKeys'; boardId: string }>()
 /** Halves whose setup runs from the other half's wizard: their id, and the id of the half showing it. */
 const led = new Map<string, string>()
 
@@ -98,13 +98,13 @@ export function createWizard(props: { session: Session }) {
   const resumed = resume.get(props.session.id)
   const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
   kept.set(props.session.id, mine)
-  const step = ref<Step>(resumed?.step ?? 'keys')
+  const step = ref<Step>(resumed?.step ?? 'findKeys')
   const direction = ref<'forward' | 'back'>('forward')
 
   /** Steps that show the keys: between them the keys travel, and the page does not slide. */
-  const KEY_STEPS: Step[] = ['keys', 'rows', 'suggest', 'letters']
+  const KEY_STEPS: Step[] = ['findKeys', 'arrangeRows', 'suggestKeyboard', 'placeLetters']
   /** Steps that share one stage: the keys stay on screen and move by themselves. */
-  const STAGE_STEPS: Step[] = ['keys', 'rows', 'suggest', 'letters']
+  const STAGE_STEPS: Step[] = ['findKeys', 'arrangeRows', 'suggestKeyboard', 'placeLetters']
   const morphing = ref(false)
   function go(to: Step) {
     direction.value = isAfter(to, step.value) ? 'forward' : 'back'
@@ -159,7 +159,7 @@ export function createWizard(props: { session: Session }) {
   watch(
     [step, boardId],
     () => {
-      const at = step.value === 'board' || step.value === 'shape' ? step.value : 'keys'
+      const at = step.value === 'chooseBoard' || step.value === 'connectOtherHalf' ? step.value : 'findKeys'
       resume.set(props.session.id, { step: at, boardId: boardId.value })
     },
     { immediate: true },
@@ -283,7 +283,7 @@ export function createWizard(props: { session: Session }) {
         ? 'One of the boards runs older firmware that cannot do this. Update the firmware of both, then try again.'
         : text
     }
-    if (wasProbing && step.value === 'keys' && !probing) await startProbing()
+    if (wasProbing && step.value === 'findKeys' && !probing) await startProbing()
   }
 
   /** The cable was found a moment ago. */
@@ -430,7 +430,7 @@ export function createWizard(props: { session: Session }) {
       cable.state = 'failed'
       cable.problem ||= 'The halves did not find each other by Bluetooth. Keep them close together and switched on.'
     }
-    if (wasProbing && step.value === 'keys' && !probing) await startProbing()
+    if (wasProbing && step.value === 'findKeys' && !probing) await startProbing()
   }
 
   /** The half chosen as the main one; until there is a choice, the half whose keys come first. */
@@ -454,7 +454,7 @@ export function createWizard(props: { session: Session }) {
       // One new board beside this one, however many keyboards in use are plugged in too.
       freshOthers.value.length === 1 &&
       other.value === freshOthers.value[0] &&
-      (step.value === 'shape' || step.value === 'keys'),
+      (step.value === 'connectOtherHalf' || step.value === 'findKeys'),
   )
   const searchUnasked = computed(() => joinUnasked.value && !radioBoth.value)
   /**
@@ -471,7 +471,7 @@ export function createWizard(props: { session: Session }) {
       radioBoth.value &&
       radioCandidates.value.length === 1 &&
       other.value === radioCandidates.value[0] &&
-      (step.value === 'shape' || step.value === 'keys'),
+      (step.value === 'connectOtherHalf' || step.value === 'findKeys'),
   )
 
   // --- Finding the keys --------------------------------------------------------
@@ -680,7 +680,7 @@ export function createWizard(props: { session: Session }) {
       return
     }
     if (findingKnob.value) return
-    if (step.value === 'rows') return onRowPress(half, contacts)
+    if (step.value === 'arrangeRows') return onRowPress(half, contacts)
     const before = setup.collector.last
     const count = setup.collector.keys.length
     const presses = setup.collector.presses
@@ -811,7 +811,7 @@ export function createWizard(props: { session: Session }) {
   // Other keys, other rows.
   watch(keyTotal, () => {
     // A key added on the rows screen joins at the end: the rows set there stay.
-    if (step.value === 'rows') return
+    if (step.value === 'arrangeRows') return
     rowEnds.value = {}
     strayKey.value = false
   })
@@ -915,7 +915,7 @@ export function createWizard(props: { session: Session }) {
       while (end === 'again') {
         end = (await attempt(() => askDirections(half, index))) ?? 'left'
         // The page may have been left while the trackpad was set up.
-        if (step.value !== 'trackpad') end = 'left'
+        if (step.value !== 'setUpTrackpad') end = 'left'
         if (end !== 'left') end = await showSettings()
       }
       trackpadShown.value = undefined
@@ -927,7 +927,7 @@ export function createWizard(props: { session: Session }) {
   // Unplugged: it is set up again with the keys once it is back.
   watch(
     () => trackpadShown.value?.half.closed,
-    (closed) => closed && go('keys'),
+    (closed) => closed && go('findKeys'),
   )
 
   /** Set up the trackpads of each half before the keys are looked for: their pins would look like keys. */
@@ -1052,16 +1052,16 @@ export function createWizard(props: { session: Session }) {
   const cancelKnob = () => halves.value.forEach((half) => (setupOf(half).finder = undefined))
 
   // The keyboard reports its contacts while keys are found and while the row ends are pressed.
-  const listens = (at: Step) => at === 'keys' || at === 'rows'
+  const listens = (at: Step) => at === 'findKeys' || at === 'arrangeRows'
   watch(step, async (now) => {
-    if (now !== 'keys') skipPress()
+    if (now !== 'findKeys') skipPress()
     // The trackpad works as before again, before anything else starts.
     endPart('left')
     await settingUp
     if (step.value !== now) return
     if (listens(now) && !probing) await startProbing()
-    else if (!listens(now) && now !== 'result') await stopProbing()
-    if (step.value === 'trackpad') settingUp = setUpTrackpads()
+    else if (!listens(now) && now !== 'explainProblem') await stopProbing()
+    if (step.value === 'setUpTrackpad') settingUp = setUpTrackpads()
   })
   watch(searchUnasked, (now) => now && findCable(true))
   watch(radioUnasked, (now) => now && joinByRadio())
@@ -1073,7 +1073,7 @@ export function createWizard(props: { session: Session }) {
     if (!now.cable && mine.cables.has(now.id)) now.cable = mine.cables.get(now.id)
     if (!now.radio && mine.radios.has(now.id)) now.radio = mine.radios.get(now.id)
     led.set(now.id, props.session.id)
-    if (step.value !== 'keys' || !probing) return
+    if (step.value !== 'findKeys' || !probing) return
     // It lost power, and with it the trackpads that were set up: start over with those.
     await stopProbing()
     await startProbing()
@@ -1100,7 +1100,7 @@ export function createWizard(props: { session: Session }) {
       await findCable(true)
     }
     aboutToSearch.value = false
-    if (step.value === 'keys' && !probing) await startProbing()
+    if (step.value === 'findKeys' && !probing) await startProbing()
   })
   onBeforeUnmount(() => {
     endPart('left')
@@ -1158,13 +1158,13 @@ export function createWizard(props: { session: Session }) {
 
   const roles = computed(() => {
     const map = new Map<Pin, PinRole>()
-    const half = step.value === 'keys' ? shown.value : props.session
-    if (step.value === 'keys') candidatesOf(half).forEach((pin) => map.set(pin, 'candidate'))
+    const half = step.value === 'findKeys' ? shown.value : props.session
+    if (step.value === 'findKeys') candidatesOf(half).forEach((pin) => map.set(pin, 'candidate'))
     reserved.forEach((pin) => map.set(pin, 'reserved'))
     const link = isSplit.value ? cableOf(half) : undefined
     if (link) [link.tx, link.rx].forEach((pin) => map.set(pin, 'link'))
     setupOf(half).encoders.flatMap(encoderPins).forEach((pin) => map.set(pin, 'encoder'))
-    if (step.value === 'result' && result.value.ok) {
+    if (step.value === 'explainProblem' && result.value.ok) {
       for (const part of [result.value.wiring.matrix, ...result.value.wiring.more]) {
         if (part === 'None') continue
         if ('Direct' in part) part.Direct.pins.forEach((pin) => map.set(pin, 'direct'))
@@ -1297,7 +1297,7 @@ export function createWizard(props: { session: Session }) {
     const actions: Action[] = []
     /** Positions that are a switch, not a knob. */
     const keys: number[] = []
-    const suggested = step.value === 'suggest' ? suggestion.value : undefined
+    const suggested = step.value === 'suggestKeyboard' ? suggestion.value : undefined
     /** The layers above the first, and the letter rows, where a suggestion fills them. */
     const more: Action[][] = suggested ? suggested.layerNames.map(() => []) : []
     const rows: number[][] = [[], [], []]
@@ -1452,7 +1452,7 @@ export function createWizard(props: { session: Session }) {
         await setLetterRows(half, placed)
         await setMeta(half, { name: name.value.trim().slice(0, LIMITS.nameLength), controller: board.value.id })
         // Which keyboard of the catalogue this is, where the suggestion was taken: later screens offer what belongs to it.
-        setModel(half, step.value === 'suggest' || celebrating.value ? pickedCard.value?.keyboard?.id : undefined)
+        setModel(half, step.value === 'suggestKeyboard' || celebrating.value ? pickedCard.value?.keyboard?.id : undefined)
       }
       return true
     })
@@ -1545,7 +1545,7 @@ export function createWizard(props: { session: Session }) {
     })
     applying.value = false
     if (!done) {
-      if (step.value === 'keys') await startProbing()
+      if (step.value === 'findKeys') await startProbing()
       return
     }
     toast(backupSource.value ? `Set up as ${chosen.name}` : `Restored ${chosen.name}`)
@@ -1553,10 +1553,10 @@ export function createWizard(props: { session: Session }) {
   }
 
   // --- What is on the screen -----------------------------------------------------
-  const view = computed((): View => (step.value === 'keys' && (cable.state === 'searching' || found.value || aboutToSearch.value) ? 'cable' : step.value))
+  const view = computed((): View => (step.value === 'findKeys' && (cable.state === 'searching' || found.value || aboutToSearch.value) ? 'findCable' : step.value))
   /** Two boards are in play, so finding their cable is a step of its own. */
   const splitFlow = computed(
-    () => intended.value || view.value === 'cable' || arrivals.value.length > 0 || (!alone.value && !!other.value && !other.value.closed && isFresh(other.value)),
+    () => intended.value || view.value === 'findCable' || arrivals.value.length > 0 || (!alone.value && !!other.value && !other.value.closed && isFresh(other.value)),
   )
   /** The rows are asked for, unless the keyboard was recognised by its wiring and is not arranged by hand after all. */
   const needsRows = computed(() => !knownShape.value || byHand.value)
@@ -1589,12 +1589,12 @@ export function createWizard(props: { session: Session }) {
     { id: 'trackpad', name: 'Trackpad', shown: hasTrackpad.value },
   ])
   /** The dots on the screen. The page that is open always has its dot. */
-  const shownDots = computed(() => dots.value.filter((dot) => dot.shown || dot.id === STEPS[view.value].dot))
+  const shownDots = computed(() => dots.value.filter((dot) => dot.shown || dot.id === VIEWS[view.value].dot))
   const guideSteps = computed(() => shownDots.value.map((dot) => dot.name))
   const guideAt = computed(() => {
     // Saving comes after every step, whichever page shows it.
     if (applying.value) return shownDots.value.length - 1
-    return shownDots.value.findIndex((dot) => dot.id === STEPS[view.value].dot)
+    return shownDots.value.findIndex((dot) => dot.id === VIEWS[view.value].dot)
   })
   /** The menu of things most keyboards do not have. */
   const menu = ref(false)
@@ -1631,7 +1631,7 @@ export function createWizard(props: { session: Session }) {
 
   const canContinue = computed(() => {
     if (cable.state === 'searching' || flashing.value !== 'idle') return false
-    if (step.value === 'keys') {
+    if (step.value === 'findKeys') {
       return !lonelyHalf.value && !findingKnob.value && halves.value.every((half) => setupOf(half).collector.keys.length > 0)
     }
     return true
@@ -1641,47 +1641,47 @@ export function createWizard(props: { session: Session }) {
   const explaining = ref(false)
 
   function next() {
-    if (step.value in PAGES_BESIDE_KEYS) return go('keys')
-    if (step.value === 'keys' && problem.value) return go('result')
+    if (step.value in PAGES_BESIDE_FIND_KEYS) return go('findKeys')
+    if (step.value === 'findKeys' && problem.value) return go('explainProblem')
     // The trackpad's page has parts of its own, and goes on by itself after the last one.
-    if (step.value === 'trackpad' && trackpadShown.value) return endPart('next')
+    if (step.value === 'setUpTrackpad' && trackpadShown.value) return endPart('next')
     goOn()
   }
   /** On to the next step this keyboard needs. After the last one the keyboard is saved. */
   function goOn() {
-    if (step.value === 'keys' || step.value === 'rows') {
+    if (step.value === 'findKeys' || step.value === 'arrangeRows') {
       // The finished keyboard starts afresh, with a suggestion.
       byHand.value = false
       suggestLayer.value = 0
     }
-    if (step.value === 'keys' && knownShape.value) suggestionId.value = knownShape.value.id
+    if (step.value === 'findKeys' && knownShape.value) suggestionId.value = knownShape.value.id
     const to = stepAfter(step.value)
     if (to) go(to)
     else saveKeyboard()
   }
   /** The keyboard is saved on the step it was finished on, so that its keys travel into the editor. */
   function saveKeyboard() {
-    const finishedOn = path.value.find((each) => each === 'suggest' || each === 'letters')
+    const finishedOn = path.value.find((each) => each === 'suggestKeyboard' || each === 'placeLetters')
     if (finishedOn && finishedOn !== step.value) go(finishedOn)
     // To the user this is the way on, though the page was shown before.
     direction.value = 'forward'
     apply()
   }
   function back() {
-    if (step.value in PAGES_BESIDE_KEYS) return go('keys')
-    const to = stepBefore(step.value) ?? 'keys'
+    if (step.value in PAGES_BESIDE_FIND_KEYS) return go('findKeys')
+    const to = stepBefore(step.value) ?? 'findKeys'
     // A suggestion that was declined is offered again.
-    if (to !== 'letters') byHand.value = false
+    if (to !== 'placeLetters') byHand.value = false
     go(to)
   }
   const nextLabel = computed(() => {
     if (applying.value) return 'Saving…'
-    if (view.value === 'keys' || view.value === 'cable') return "That's all of them"
-    if (view.value === 'suggest') return 'This is my keyboard'
-    if (view.value === 'rows') return rowsMarked.value ? (stepAfter('rows') ? 'Continue' : 'Finish') : 'Skip'
-    if (view.value === 'trackpad') return trackpadPart.value === 'settings' ? 'Continue' : 'Skip'
-    if (view.value === 'letters') return !lettersPlaced.value ? 'Skip' : stepAfter('letters') ? 'Continue' : 'Finish'
-    if (view.value === 'result') return 'Press the keys again'
+    if (view.value === 'findKeys' || view.value === 'findCable') return "That's all of them"
+    if (view.value === 'suggestKeyboard') return 'This is my keyboard'
+    if (view.value === 'arrangeRows') return rowsMarked.value ? (stepAfter('arrangeRows') ? 'Continue' : 'Finish') : 'Skip'
+    if (view.value === 'setUpTrackpad') return trackpadPart.value === 'settings' ? 'Continue' : 'Skip'
+    if (view.value === 'placeLetters') return !lettersPlaced.value ? 'Skip' : stepAfter('placeLetters') ? 'Continue' : 'Finish'
+    if (view.value === 'explainProblem') return 'Press the keys again'
     return isSplit.value ? 'Press the keys' : 'Continue'
   })
   const wizard = {

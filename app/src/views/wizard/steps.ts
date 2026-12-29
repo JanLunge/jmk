@@ -4,18 +4,18 @@ import type { Component } from 'vue'
 import BoardStep from './BoardStep.vue'
 import BuildStep from './BuildStep.vue'
 import CableStep from './CableStep.vue'
+import ConnectOtherHalfStep from './ConnectOtherHalfStep.vue'
 import ResultStep from './ResultStep.vue'
-import ShapeStep from './ShapeStep.vue'
 import TrackpadStep from './TrackpadStep.vue'
 
 /** The steps on the way through the setup. */
-export type MainStep = 'keys' | 'rows' | 'suggest' | 'letters' | 'trackpad'
-/** The pages that open from the keys. */
-export type PageBesideKeys = 'cable' | 'board' | 'shape' | 'result'
+export type MainStep = 'findKeys' | 'arrangeRows' | 'suggestKeyboard' | 'placeLetters' | 'setUpTrackpad'
+/** The pages that open from the step that finds the keys. */
+export type PageBesideFindKeys = 'findCable' | 'chooseBoard' | 'connectOtherHalf' | 'explainProblem'
 /** What can be on the screen. */
-export type View = MainStep | PageBesideKeys
+export type View = MainStep | PageBesideFindKeys
 /** What the wizard can go to: all but the cable's page, which shows up by itself. */
-export type Step = Exclude<View, 'cable'>
+export type Step = Exclude<View, 'findCable'>
 /** The dots. The first two are done before the wizard opens. */
 export type Dot = 'plug' | 'firmware' | 'cable' | 'keys' | 'rows' | 'keyboard' | 'trackpad'
 
@@ -34,31 +34,35 @@ export interface KeyboardNeeds {
  * on the screen between them.
  */
 export const MAIN_STEPS: Record<MainStep, { page: Component; dot: Dot; neededFor: (keyboard: KeyboardNeeds) => boolean }> = {
-  keys: { page: BuildStep, dot: 'keys', neededFor: () => true },
-  rows: { page: BuildStep, dot: 'rows', neededFor: (keyboard) => keyboard.needsRows },
-  suggest: { page: BuildStep, dot: 'keyboard', neededFor: (keyboard) => keyboard.keymapFrom === 'suggestion' },
-  letters: { page: BuildStep, dot: 'keyboard', neededFor: (keyboard) => keyboard.keymapFrom === 'letters' },
-  trackpad: { page: TrackpadStep, dot: 'trackpad', neededFor: (keyboard) => keyboard.hasTrackpad },
+  findKeys: { page: BuildStep, dot: 'keys', neededFor: () => true },
+  arrangeRows: { page: BuildStep, dot: 'rows', neededFor: (keyboard) => keyboard.needsRows },
+  suggestKeyboard: { page: BuildStep, dot: 'keyboard', neededFor: (keyboard) => keyboard.keymapFrom === 'suggestion' },
+  placeLetters: { page: BuildStep, dot: 'keyboard', neededFor: (keyboard) => keyboard.keymapFrom === 'letters' },
+  setUpTrackpad: { page: TrackpadStep, dot: 'trackpad', neededFor: (keyboard) => keyboard.hasTrackpad },
 }
 
-/** Pages that open from the keys, and lead back there. */
-export const PAGES_BESIDE_KEYS: Record<PageBesideKeys, { page: Component; dot: Dot }> = {
+/** Pages that open from the step that finds the keys, and lead back there. */
+export const PAGES_BESIDE_FIND_KEYS: Record<PageBesideFindKeys, { page: Component; dot: Dot }> = {
   // Takes the place of the keys while the app searches for the cable, and goes
-  // away by itself. The wizard is on the keys step all the while.
-  cable: { page: CableStep, dot: 'cable' },
+  // away by itself. The wizard is on `findKeys` all the while.
+  findCable: { page: CableStep, dot: 'cable' },
   // Which controller it is, and pins to protect.
-  board: { page: BoardStep, dot: 'keys' },
+  chooseBoard: { page: BoardStep, dot: 'keys' },
   // The other half of a split keyboard, and how the halves are linked.
-  shape: { page: ShapeStep, dot: 'keys' },
+  connectOtherHalf: { page: ConnectOtherHalfStep, dot: 'keys' },
   // Only when the wiring could not be read.
-  result: { page: ResultStep, dot: 'keys' },
+  explainProblem: { page: ResultStep, dot: 'keys' },
 }
 
-/** Everything that can be on the screen: the main steps, then the pages beside the keys. */
-export const STEPS: Record<View, { page: Component; dot: Dot }> = { ...MAIN_STEPS, ...PAGES_BESIDE_KEYS }
+/**
+ * Everything that can be on the screen, to look up its page and its dot. The
+ * pages beside `findKeys` come last, so that they slide in forwards and out
+ * backwards.
+ */
+export const VIEWS: Record<View, { page: Component; dot: Dot }> = { ...MAIN_STEPS, ...PAGES_BESIDE_FIND_KEYS }
 
 /** Whether a step comes after another one. */
 export function isAfter(step: Step, other: Step): boolean {
-  const order = Object.keys(STEPS)
+  const order = Object.keys(VIEWS)
   return order.indexOf(step) > order.indexOf(other)
 }

@@ -114,7 +114,7 @@ export async function plugInNew(page: Page) {
 
 /** The page about setting up two halves together. */
 export async function openShape(page: Page) {
-  await special(page, 'open-shape')
+  await special(page, 'open-connect-other-half')
   await expect(page.locator('[data-test=split-guide]')).toBeVisible()
 }
 
