@@ -197,6 +197,9 @@ test('setup: a trackpad is found, and two swipes on it tell how it sits', async 
   for (let key = 0; key < 6; key++) await tap(page, key)
   await expect(page.locator('[data-test=count]')).toContainText('6 key')
   await page.click('[data-test=next]')
+  // The keyboard is finished first; the trackpad comes last.
+  await page.click('[data-test=next]')
+  await expect(page.locator('[data-test=suggestion]')).toBeVisible()
   await page.click('[data-test=next]')
 
   const heading = page.locator('[data-test=swipe-heading]')
@@ -214,6 +217,8 @@ test('setup: a trackpad is found, and two swipes on it tell how it sits', async 
   })
   // The virtual trackpad sits turned by a quarter.
   expect(pointer).toMatchObject({ swap_xy: true, invert_x: true, invert_y: false, scroll: false })
+  await page.click('[data-test=next]')
+  await expect(page.locator('[data-test=rename]')).toBeVisible()
 })
 
 test('setup: painted rows give the letters on a keyboard that can hold them', async ({ page }) => {

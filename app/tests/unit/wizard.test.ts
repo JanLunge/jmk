@@ -231,7 +231,7 @@ it('finds the trackpad of a keyboard that still listens for keys, as the app was
   expect(session.settings.pointers).toHaveLength(1)
 })
 
-it('learns which way the trackpad sits from two swipes, after the rows', async () => {
+it('learns which way the trackpad sits from two swipes, once the keyboard is finished', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
   finds(session, [PAD])
@@ -244,6 +244,8 @@ it('learns which way the trackpad sits from two swipes, after the rows', async (
   const found = session.settings.pointers[0]
   const asked = () => until(() => wizard.trackpadShown.value)
   wizard.next()
+  wizard.next()
+  expect(wizard.view.value).toBe('suggest')
   wizard.next()
   await asked()
   expect(wizard.view.value).toBe('trackpad')
@@ -278,11 +280,15 @@ it('learns which way the trackpad sits from two swipes, after the rows', async (
   wizard.next()
   await until(() => wizard.trackpadPart.value === 'settings')
   wizard.next()
+  // The keyboard is saved as it was finished before the swipes, and the dots do not step back for it.
   await until(() => wizard.view.value === 'suggest')
+  expect(wizard.guideSteps.value[wizard.guideAt.value]).toBe('Trackpad')
+  await until(() => !session.setup)
+  expect((await during(session.client.layout())).length).toBeGreaterThan(0)
   expect((await during(session.client.pointers()))[0].pointer).toEqual(turned)
 }, 20_000)
 
-it('leaves the trackpad as it was when the swipes are left for the rows, and asks again', async () => {
+it('leaves the trackpad as it was when the swipes are left for the keyboard, and asks again', async () => {
   const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
   const session = await during(openSession(transport))
   finds(session, [PAD])
@@ -295,11 +301,12 @@ it('leaves the trackpad as it was when the swipes are left for the rows, and ask
   const found = session.settings.pointers[0]
   wizard.next()
   wizard.next()
+  wizard.next()
   await until(() => wizard.trackpadShown.value)
   expect(session.settings.pointers[0]).not.toEqual(found)
   wizard.back()
-  expect(wizard.view.value).toBe('rows')
-  await until(() => startProbe.mock.calls.length === 2)
+  expect(wizard.view.value).toBe('suggest')
+  await until(() => !wizard.trackpadShown.value)
   expect((await during(session.client.pointers()))[0].pointer).toEqual(found)
   wizard.next()
   await until(() => wizard.trackpadShown.value)
@@ -307,8 +314,9 @@ it('leaves the trackpad as it was when the swipes are left for the rows, and ask
   // Left right after Skip, before the settings are shown.
   wizard.next()
   wizard.back()
-  await until(() => startProbe.mock.calls.length === 3)
-  expect(wizard.trackpadShown.value).toBeUndefined()
+  expect(wizard.view.value).toBe('suggest')
+  await until(() => !wizard.trackpadShown.value)
+  expect((await during(session.client.pointers()))[0].pointer).toEqual(found)
 })
 
 it('hears the swipes on a split that was set up before, from the half that types', async () => {
@@ -334,6 +342,7 @@ it('hears the swipes on a split that was set up before, from the half that types
     await during(right.client.info())
     pass(1000)
     transports.forEach(pressKeys)
+    wizard.next()
     wizard.next()
     wizard.next()
     await until(() => wizard.trackpadShown.value)
