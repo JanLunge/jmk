@@ -242,7 +242,12 @@ async function factoryReset() {
     // Both halves of a split, or the one left over would still wait for the other. The half reached
     // through the cable goes first: once this one forgets the cable, the other cannot be told any more.
     const halves = [props.session, ...(otherHalf.value ? [otherHalf.value] : [])].sort((a, b) => Number(b.transport.kind === 'cable') - Number(a.transport.kind === 'cable'))
-    for (const half of halves) await half.client.factoryReset()
+    for (const half of halves) {
+      // The keyboard stands still while it erases, which would cut off the drivers of these.
+      if (canSetPointers(half)) await half.client.setPointers([])
+      if (canDisplay(half)) await half.client.setDisplay(null)
+      await half.client.factoryReset()
+    }
     // What the app remembered about how the halves reach each other went with it: the next setup finds it anew.
     for (const half of halves) half.cable = half.radio = undefined
     for (const half of halves) {
