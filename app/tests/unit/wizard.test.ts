@@ -6,6 +6,7 @@ import { app } from '../../src/lib/app'
 import { DEFINITION_SCHEMA, parseDefinition } from '../../src/lib/definition'
 import type { FoundSensor, HostEvent } from '../../src/lib/protocol'
 import { knobKey } from '../../src/lib/layout'
+import { HEIGHT_TEST_PICTURE } from '../../src/lib/display'
 import { applyDefinition, exportDefinition, knobPositions, openSession, setHardware, type Session } from '../../src/lib/session'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
 import { loadBridge } from '../../src/lib/wasm'
@@ -83,6 +84,7 @@ async function startSetup(session: Session) {
 }
 
 const PAD: FoundSensor = { address: 0x74, sda: 8, scl: 9 }
+const DISPLAY: FoundSensor = { address: 0x3c, sda: 10, scl: 11 }
 /** The virtual keyboard has no I2C to search; it answers as if it had found these. */
 function finds(session: Session, found: FoundSensor[]) {
   session.client.findSensors = async () => found
@@ -360,6 +362,81 @@ it('hears the swipes on a split that was set up before, from the half that types
     app.sessions.length = 0
     app.pairs.length = 0
   }
+}, 20_000)
+
+/** Set up a Cheapino on which these are found, up to its rows. */
+async function setUpToRows(found: FoundSensor[]) {
+  const transport = new VirtualTransport('Cheapino', { switches: CHEAPINO.switches, encoders: [] }, 1)
+  const session = await during(openSession(transport))
+  finds(session, found)
+  const startProbe = vi.spyOn(session.client, 'startProbe')
+  const wizard = await startSetup(session)
+  await until(() => startProbe.mock.calls.length)
+  await during(session.client.info())
+  pass(1000)
+  pressKeys(transport)
+  wizard.next()
+  expect(wizard.view.value).toBe('rows')
+  return { session, wizard, startProbe }
+}
+
+it.each([32, 64] as const)('finds the display before the keys, and asks for its height after the trackpad: %i rows', async (height) => {
+  const { session, wizard, startProbe } = await setUpToRows([PAD, DISPLAY])
+  for (const pin of [PAD.sda, PAD.scl, DISPLAY.sda, DISPLAY.scl]) expect(startProbe.mock.calls[0][0]).not.toContain(pin)
+  expect(wizard.keyTotal.value).toBe(13)
+  const found = session.settings.display
+  wizard.next()
+  expect(wizard.view.value).toBe('suggest')
+  wizard.next()
+  const skipTrackpad = async () => {
+    await until(() => wizard.trackpadShown.value)
+    expect(wizard.view.value).toBe('trackpad')
+    expect(wizard.displayAsked.value).toBeUndefined()
+    wizard.next()
+    await until(() => wizard.trackpadPart.value === 'settings')
+    wizard.next()
+    await until(() => wizard.displayAsked.value)
+  }
+  await skipTrackpad()
+  expect(wizard.view.value).toBe('display')
+  expect(wizard.guideSteps.value[wizard.guideAt.value]).toBe('Display')
+  expect(session.settings.display?.height).toBe(64)
+  expect(session.settings.displayPicture).toEqual(HEIGHT_TEST_PICTURE)
+
+  // Back goes to the trackpad, and then it asks again.
+  wizard.back()
+  await until(() => wizard.trackpadShown.value)
+  expect(session.settings.displayPicture.width).toBe(0)
+  expect(session.settings.display).toEqual(found)
+  await skipTrackpad()
+  wizard.answerDisplay(height)
+  // The keyboard is saved as it was finished before the trackpad, and the dots do not step back for it.
+  await until(() => wizard.view.value === 'suggest')
+  expect(wizard.guideSteps.value[wizard.guideAt.value]).toBe('Display')
+  await until(() => !session.setup)
+  expect(session.settings.display?.height).toBe(height)
+  expect(session.settings.displayPicture.width).toBe(0)
+  expect(session.settings.displayLook.picture_after_s).toBeNull()
+}, 20_000)
+
+it('leaves the display as it was found when its question is skipped or left', async () => {
+  const { session, wizard } = await setUpToRows([DISPLAY])
+  const found = session.settings.display
+  wizard.next()
+  expect(wizard.view.value).toBe('suggest')
+  wizard.next()
+  await until(() => wizard.displayAsked.value)
+  wizard.back()
+  expect(wizard.view.value).toBe('suggest')
+  await until(() => !session.settings.displayPicture.width)
+  expect(session.settings.display).toEqual(found)
+
+  wizard.next()
+  await until(() => wizard.displayAsked.value)
+  expect(session.settings.display).not.toEqual(found)
+  wizard.next()
+  await until(() => !session.setup)
+  expect(session.settings.display).toEqual(found)
 }, 20_000)
 
 it('sets up a trackpad that the first search missed, once the keys are found', async () => {

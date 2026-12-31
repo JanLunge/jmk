@@ -13,6 +13,7 @@ import { chooseLink, findWires, likelyHalf } from '../../lib/cable'
 import { encoderContacts, encoderPins, KeyCollector, KnobFinder, pinsOf, SETTLE_MS } from '../../lib/collector'
 import { acknowledge } from '../../lib/sound'
 import { inferWiring, type KeySignature } from '../../lib/infer'
+import { displayPins, HEIGHT_TEST_PICTURE, NO_PICTURE } from '../../lib/display'
 import { isTrackpad, pointerPins } from '../../lib/pointers'
 import { NEVER, withSetting } from '../../lib/pointerSettings'
 import { RENEW_MS } from '../../lib/smoothscroll'
@@ -27,7 +28,7 @@ import { setModel } from '../../lib/model'
 import { morph, setBoardIds } from '../../lib/morph'
 import type { Action, Contact, Encoder, HardwareConfig, KeyGeometry, Pin } from '../../lib/protocol'
 import { LIMITS } from '../../lib/protocol'
-import { addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, changePointer, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
+import { addFoundDisplay, addFoundTrackpads, applyDefinition, canLinkAnyPins, canShareWire, canStyleDisplay, changePointer, hasRadio, linkFor, radioLink, isConfigured, knobSpot, linkPins, pinsInUse, reserveBoardPins, splitOffset, needsRestart, restart, save, setActions, setDisplay, setDisplayLook, setDisplayPicture, setHardware, setLayerCount, setLayout, setLetterRows, setMeta, SPLIT_PROTOCOL, starterLayout, type Session } from '../../lib/session'
 
 // Where each keyboard's setup had got to, so it carries on there when the
 // keyboard drops off for a firmware update and comes back.
@@ -95,7 +96,7 @@ export function createWizard(props: { session: Session }) {
   // Pressing the keys is the setup. The controller and the split pages are
   // side trips for boards that need them; 'result' only shows when the
   // wiring could not be read.
-  const STEPS = ['board', 'shape', 'keys', 'rows', 'suggest', 'letters', 'trackpad', 'result'] as const
+  const STEPS = ['board', 'shape', 'keys', 'rows', 'suggest', 'letters', 'trackpad', 'display', 'result'] as const
   type Step = (typeof STEPS)[number]
   const resumed = resume.get(props.session.id)
   const mine: Kept = kept.get(props.session.id) ?? { setups: reactive(new Map()), probed: '', cables: new Map(), radios: reactive(new Map()), history: [] }
@@ -651,8 +652,11 @@ export function createWizard(props: { session: Session }) {
     bump.value++
   }
 
-  /** The pins of a half's trackballs and trackpads. The keyboard refuses to look for keys or a cable there. */
-  const attachmentPins = (half: Session): Pin[] => half.settings.pointers.flatMap(pointerPins)
+  /** The pins of a half's trackballs, trackpads and display. The keyboard refuses to look for keys or a cable there. */
+  function attachmentPins(half: Session): Pin[] {
+    const { pointers, display } = half.settings
+    return [...pointers.flatMap(pointerPins), ...(display ? displayPins(display) : [])]
+  }
 
   const candidatesOf = (half: Session) => {
     const link = isSplit.value ? cableOf(half) : undefined
@@ -922,7 +926,7 @@ export function createWizard(props: { session: Session }) {
     return partEnds()
   }
 
-  /** One trackpad after the other, then the keyboard is saved. */
+  /** One trackpad after the other, then on to the displays. */
   let settingUp = Promise.resolve()
   async function setUpTrackpads() {
     for (const { half, index } of allTrackpads.value) {
@@ -946,12 +950,56 @@ export function createWizard(props: { session: Session }) {
     (closed) => closed && go('keys'),
   )
 
-  /** Set up the trackpads of each half before the keys are looked for: their pins would look like keys. */
+  // --- Displays -------------------------------------------------------------------
+  /** The halves in play that have a display. */
+  const allDisplays = computed(() => halves.value.filter((half) => half.settings.display && canStyleDisplay(half)))
+  /** The half whose display shows the test picture, until the user says what they see. */
+  const displayAsked = shallowRef<Session>()
+  /** The rows the display has, something else than the pictures on the page, or leaving the page. */
+  type DisplayAnswer = 32 | 64 | 'other' | 'left'
+  let answerDisplay: (answer: DisplayAnswer) => void = () => {}
+
+  /** Have the display show the test picture, ask what the user sees, and set its height by that. */
+  async function askDisplayHeight(half: Session): Promise<DisplayAnswer> {
+    const display = half.settings.display!
+    const answered = new Promise<DisplayAnswer>((resolve) => (answerDisplay = resolve))
+    await setDisplayPicture(half, HEIGHT_TEST_PICTURE)
+    await setDisplayLook(half, { ...half.settings.displayLook, portrait: false, picture_after_s: 0 })
+    await setDisplay(half, { ...display, height: 64 })
+    displayAsked.value = half
+    const answer = await answered
+    displayAsked.value = undefined
+    if (!half.closed) {
+      await setDisplay(half, typeof answer === 'number' ? { ...display, height: answer } : display)
+      await setDisplayLook(half, { ...half.settings.displayLook, picture_after_s: null })
+      await setDisplayPicture(half, NO_PICTURE)
+    }
+    return answer
+  }
+
+  /** One display after the other, then the keyboard is saved. */
+  async function setUpDisplays() {
+    for (const half of allDisplays.value) {
+      const answer = (await attempt(() => askDisplayHeight(half))) ?? 'left'
+      // The page may have been left while the display was set up.
+      if (answer === 'left' || step.value !== 'display') return
+    }
+    saveKeyboard()
+  }
+
+  // Unplugged: it is set up again with the keys once it is back.
+  watch(
+    () => displayAsked.value?.closed,
+    (closed) => closed && go('keys'),
+  )
+
+  /** Set up the trackpads and display of each half before the keys are looked for: their pins would look like keys. */
   async function prepareAttachments() {
     for (const half of halves.value) {
       // It still listens for keys if the app was closed during a setup, and does not search then.
       await attempt(() => half.client.stopProbe())
       await attempt(() => addFoundTrackpads(half))
+      if (!half.settings.display) await attempt(() => addFoundDisplay(half))
       // The setup went on to something else meanwhile.
       if (!probing) return
     }
@@ -1071,13 +1119,15 @@ export function createWizard(props: { session: Session }) {
   const listens = (at: Step) => at === 'keys' || at === 'rows'
   watch(step, async (now) => {
     if (now !== 'keys') skipPress()
-    // The trackpad works as before again, before anything else starts.
+    // The trackpad and display work as before again, before anything else starts.
     endPart('left')
+    answerDisplay('left')
     await settingUp
     if (step.value !== now) return
     if (listens(now) && !probing) await startProbing()
     else if (!listens(now) && now !== 'result') await stopProbing()
     if (step.value === 'trackpad') settingUp = setUpTrackpads()
+    if (step.value === 'display') settingUp = setUpDisplays()
   })
   watch(searchUnasked, (now) => now && findCable(true))
   watch(radioUnasked, (now) => now && joinByRadio())
@@ -1090,7 +1140,7 @@ export function createWizard(props: { session: Session }) {
     if (!now.radio && mine.radios.has(now.id)) now.radio = mine.radios.get(now.id)
     led.set(now.id, props.session.id)
     if (step.value !== 'keys' || !probing) return
-    // It lost power, and with it the trackpads that were set up: start over with those.
+    // It lost power, and with it the trackpads and display that were set up: start over with those.
     await stopProbing()
     await startProbing()
   })
@@ -1120,6 +1170,7 @@ export function createWizard(props: { session: Session }) {
   })
   onBeforeUnmount(() => {
     endPart('left')
+    answerDisplay('left')
     return stopProbing()
   })
 
@@ -1582,12 +1633,12 @@ export function createWizard(props: { session: Session }) {
   )
   /** After the rows comes a suggested keyboard, unless the user declined it. */
   const offersKeyboard = computed(() => {
-    const onLetters = view.value === 'letters' || (view.value === 'trackpad' && finishedOn.value === 'letters')
+    const onLetters = view.value === 'letters' || ((view.value === 'trackpad' || view.value === 'display') && finishedOn.value === 'letters')
     return !!suggestion.value && !(byHand.value && onLetters)
   })
   /** The halves in play talk by Bluetooth, or are about to. */
   const wireless = computed(() => byRadio.value || !!radioOf(props.session) || radioBoth.value)
-  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : []), ...(allTrackpads.value.length ? ['Trackpad'] : [])])
+  const guideSteps = computed(() => [...(splitFlow.value ? ['Plug in', 'Firmware', wireless.value ? 'Join the halves' : 'Find the cable'] : ['Plug in', 'Firmware']), 'Find the keys', 'Rows', ...(offersKeyboard.value ? ['Your keyboard'] : fitsLetters.value ? ['Letters'] : []), ...(allTrackpads.value.length ? ['Trackpad'] : []), ...(allDisplays.value.length ? ['Display'] : [])])
   const guideAt = computed(() => {
     // Saving comes after every step, whichever page shows it.
     if (applying.value) return guideSteps.value.length - 1
@@ -1595,7 +1646,8 @@ export function createWizard(props: { session: Session }) {
     const keysAt = guideSteps.value.indexOf('Find the keys')
     if (view.value === 'rows') return keysAt + 1
     if (view.value === 'letters' || view.value === 'suggest') return keysAt + 2
-    if (view.value === 'trackpad') return guideSteps.value.length - 1
+    if (view.value === 'trackpad') return guideSteps.value.indexOf('Trackpad')
+    if (view.value === 'display') return guideSteps.value.indexOf('Display')
     return keysAt
   })
   /** The menu of things most keyboards do not have. */
@@ -1649,6 +1701,10 @@ export function createWizard(props: { session: Session }) {
       if (trackpadShown.value) endPart('next')
       else afterTrackpads()
     }
+    else if (step.value === 'display') {
+      if (displayAsked.value) answerDisplay('other')
+      else saveKeyboard()
+    }
     else if (step.value === 'suggest') afterKeyboard()
     else if (step.value === 'letters') afterKeyboard()
     else go('keys')
@@ -1664,22 +1720,28 @@ export function createWizard(props: { session: Session }) {
     else if (fitsLetters.value) go('letters')
     else afterKeyboard()
   }
-  /** The step the keyboard was finished on, before the trackpads. */
+  /** The step the keyboard was finished on, before the trackpads and displays. */
   const finishedOn = ref<'rows' | 'suggest' | 'letters'>('rows')
-  /** On from the finished keyboard: to the trackpads, if there are any. */
+  /** On from the finished keyboard: to the trackpads and displays, if there are any. */
   function afterKeyboard() {
-    if (!allTrackpads.value.length) return apply()
+    if (!allTrackpads.value.length && !allDisplays.value.length) return apply()
     finishedOn.value = step.value === 'suggest' || step.value === 'letters' ? step.value : 'rows'
-    go('trackpad')
+    if (allTrackpads.value.length) go('trackpad')
+    else go('display')
+  }
+  function afterTrackpads() {
+    if (allDisplays.value.length) go('display')
+    else saveKeyboard()
   }
   /** The keyboard is saved on the step it was finished on, so that its keys travel into the editor. */
-  function afterTrackpads() {
+  function saveKeyboard() {
     // The rows would listen for keys again.
     if (finishedOn.value !== 'rows') go(finishedOn.value)
     apply()
   }
   function back() {
-    if (step.value === 'trackpad') {
+    if (step.value === 'display' && allTrackpads.value.length) return go('trackpad')
+    if (step.value === 'trackpad' || step.value === 'display') {
       // A suggestion that was declined is offered again.
       if (finishedOn.value === 'suggest') byHand.value = false
       return go(finishedOn.value)
@@ -1693,9 +1755,10 @@ export function createWizard(props: { session: Session }) {
     if (applying.value) return 'Saving…'
     if (view.value === 'keys' || view.value === 'cable') return "That's all of them"
     if (view.value === 'suggest') return 'This is my keyboard'
-    if (view.value === 'rows') return rowsMarked.value ? (allTrackpads.value.length || suggestion.value || fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
+    if (view.value === 'rows') return rowsMarked.value ? (allTrackpads.value.length || allDisplays.value.length || suggestion.value || fitsLetters.value ? 'Continue' : 'Finish') : 'Skip'
     if (view.value === 'trackpad') return trackpadPart.value === 'settings' ? 'Continue' : 'Skip'
-    if (view.value === 'letters') return !lettersPlaced.value ? 'Skip' : allTrackpads.value.length ? 'Continue' : 'Finish'
+    if (view.value === 'display') return 'Skip'
+    if (view.value === 'letters') return !lettersPlaced.value ? 'Skip' : allTrackpads.value.length || allDisplays.value.length ? 'Continue' : 'Finish'
     if (view.value === 'result') return 'Press the keys again'
     return isSplit.value ? 'Press the keys' : 'Continue'
   })
@@ -1822,6 +1885,8 @@ export function createWizard(props: { session: Session }) {
     backupInput,
     pickBackup,
     restoreBackup,
+    displayAsked,
+    answerDisplay: (answer: DisplayAnswer) => answerDisplay(answer),
     trackpadShown,
     trackpadPart,
     swipeAgain: () => endPart('again'),

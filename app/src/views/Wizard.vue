@@ -17,6 +17,7 @@ import { createWizard } from './wizard/useWizard'
 import BoardStep from './wizard/BoardStep.vue'
 import ShapeStep from './wizard/ShapeStep.vue'
 import CableStep from './wizard/CableStep.vue'
+import DisplayStep from './wizard/DisplayStep.vue'
 import BuildStep from './wizard/BuildStep.vue'
 import TrackpadStep from './wizard/TrackpadStep.vue'
 import ResultStep from './wizard/ResultStep.vue'
@@ -109,6 +110,9 @@ watch(view, (_, was) => (cameFrom.value = was), { flush: 'sync' })
 
       <!-- Which way the trackpad sits -------------------------------------->
       <TrackpadStep v-else-if="view === 'trackpad'" key="trackpad" />
+
+      <!-- Which size the display is ---------------------------------------->
+      <DisplayStep v-else-if="view === 'display'" key="display" />
 
       <!-- Only when the presses did not add up to a wiring ------------------->
       <ResultStep v-else key="result" />
