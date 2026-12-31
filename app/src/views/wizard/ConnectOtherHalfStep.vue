@@ -4,7 +4,7 @@ import BoardDiagram from '../../components/BoardDiagram.vue'
 import { pinLabel } from '../../lib/boards'
 import { desktop } from '../../lib/desktop'
 import { bootDrives } from '../../lib/firmware'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { session, info, board, nameOf, isUsb, canSplit, stale, cableOf, radioOf, isFresh, others, otherId, other, second, cable, isSplit, setUpAlone, findCable, flashing, flashProblem, updateThis, updateOther, installNew, bothReady, radioBoth, joinByRadio, mainId, setMain, roles } = useWizard()
 </script>

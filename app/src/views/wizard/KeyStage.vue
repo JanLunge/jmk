@@ -11,16 +11,16 @@ import { hasKey } from '../../lib/layout'
 import type { KeyRect } from '../../lib/protocol'
 import type { Session } from '../../lib/session'
 import { splitRows } from '../../lib/starter'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { session, isSplit, ordered, setupOf, shown, sideName, firstId, keyTotal, bump, view, endsOf, likelyEnds, isGuessedEnd, toggleRowEnd, morphId, moveKey, drafted, suggestLayer, celebrating, letterRows, rowTexts, stroke, paintFrom } =
   useWizard()
 
 /** What the stage shows: keys as they are pressed, their rows, the finished keyboard, or the keyboard to place letters on. */
 const mode = computed(() => {
-  if (view.value === 'suggest' && drafted.value?.suggested) return 'shape'
-  if (view.value === 'letters' && drafted.value) return 'letters'
-  return view.value === 'rows' ? 'rows' : 'keys'
+  if (view.value === 'suggestKeyboard' && drafted.value?.suggested) return 'shape'
+  if (view.value === 'placeLetters' && drafted.value) return 'letters'
+  return view.value === 'arrangeRows' ? 'rows' : 'keys'
 })
 /** The keys are drawn as the keyboard, not as a list in rows. */
 const drawn = computed(() => mode.value === 'shape' || mode.value === 'letters')

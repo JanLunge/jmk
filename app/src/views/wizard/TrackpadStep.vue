@@ -8,7 +8,7 @@ import { NEVER, SETTING_DEFAULTS, settingOf, withSetting, type SettingName } fro
 import { isTrackpad, seesSeveralFingers, trackpadHeading } from '../../lib/pointers'
 import type { Pointer } from '../../lib/protocol'
 import { changePointer } from '../../lib/session'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { trackpadShown, trackpadPart, swipeUnclear, swipeAgain, isSplit, nameOf } = useWizard()
 

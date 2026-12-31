@@ -4,7 +4,7 @@
 // stage (KeyStage.vue); this is what is said above the keys (`head`) and the
 // rows and arrangements to pick below (`tail`).
 import { ALPHA_ROW_NAMES, ALPHAS, NUMBER_ROW_NAME } from '../../lib/starter'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 defineProps<{ part: 'head' | 'tail' }>()
 

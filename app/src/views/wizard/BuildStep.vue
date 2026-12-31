@@ -9,7 +9,7 @@ import LettersStep from './LettersStep.vue'
 import KeyStage from './KeyStage.vue'
 import RowsStep from './RowsStep.vue'
 import SuggestStep from './SuggestStep.vue'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { view } = useWizard()
 </script>
@@ -17,16 +17,16 @@ const { view } = useWizard()
 <template>
   <section class="page build">
     <Transition name="words" mode="out-in">
-      <KeysStep v-if="view === 'keys'" key="keys" part="head" />
-      <RowsStep v-else-if="view === 'rows'" key="rows" part="head" />
-      <LettersStep v-else-if="view === 'letters'" key="letters" part="head" />
+      <KeysStep v-if="view === 'findKeys'" key="keys" part="head" />
+      <RowsStep v-else-if="view === 'arrangeRows'" key="rows" part="head" />
+      <LettersStep v-else-if="view === 'placeLetters'" key="letters" part="head" />
       <SuggestStep v-else key="suggest" part="head" />
     </Transition>
     <KeyStage />
     <Transition name="words" mode="out-in">
-      <KeysStep v-if="view === 'keys'" key="keys" part="tail" />
-      <RowsStep v-else-if="view === 'rows'" key="rows" part="tail" />
-      <LettersStep v-else-if="view === 'letters'" key="letters" part="tail" />
+      <KeysStep v-if="view === 'findKeys'" key="keys" part="tail" />
+      <RowsStep v-else-if="view === 'arrangeRows'" key="rows" part="tail" />
+      <LettersStep v-else-if="view === 'placeLetters'" key="letters" part="tail" />
       <SuggestStep v-else key="suggest" part="tail" />
     </Transition>
   </section>

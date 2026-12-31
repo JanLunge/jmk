@@ -2,7 +2,7 @@
 // How two halves reach each other, found without asking: a cable, or their radios.
 import SplitPicture from '../../components/SplitPicture.vue'
 import { pinLabel } from '../../lib/boards'
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 const { session, other, board, cableOf, cable, wireless, heard } = useWizard()
 /** What each half says about the radio, under its picture. */

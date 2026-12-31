@@ -3,7 +3,7 @@
 // the user fixes what is off, by pressing or clicking a row's last key on the
 // stage (KeyStage.vue), and drags a key that was pressed out of turn to where
 // it belongs. This is what is said above the keys (`head`) and below them (`tail`).
-import { useWizard } from './useWizard'
+import { useWizard } from './wizardContext'
 
 defineProps<{ part: 'head' | 'tail' }>()
 
