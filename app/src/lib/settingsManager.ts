@@ -156,8 +156,8 @@ export class SettingsManager {
     await this.changeTogether({ [name]: value } as unknown as Partial<Settings>)
   }
 
-  /** Change what counts the keys by the same numbers: their wiring, their places, what they do, and the combos. */
-  async setKeys(keys: Pick<Settings, 'hardware' | 'layout' | 'layers' | 'combos'>): Promise<void> {
+  /** Change what counts the keys by the same numbers: their wiring, their places, what they do, and what names them. */
+  async setKeys(keys: Pick<Settings, 'hardware'> & Partial<Pick<Settings, 'layout' | 'layers' | 'combos' | 'letterRows' | 'lighting'>>): Promise<void> {
     await this.changeTogether(keys)
   }
 

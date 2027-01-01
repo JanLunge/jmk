@@ -13,7 +13,7 @@ export async function showBench(page: Page) {
 // Nothing in the page marks that moment, so these helpers keep the time.
 
 /** Time for the virtual keyboard to scan a key that went down or came up (scanning and debouncing). */
-const scanned = (page: Page, ms: number) => page.waitForTimeout(ms)
+export const scanned = (page: Page, ms: number) => page.waitForTimeout(ms)
 
 /** Hold a key of the virtual keyboard in front for a moment. */
 export async function tap(page: Page, key: number, holdMs = 110) {

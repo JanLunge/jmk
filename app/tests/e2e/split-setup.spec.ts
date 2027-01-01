@@ -166,7 +166,7 @@ test('split keyboard: finding the keys again covers both halves', async ({ page 
   await openDemo(page, 'split')
   await runSplitWizard(page)
   await page.click('[data-test=nav-hardware]')
-  await expect(page.locator('[data-test=add-key-split]')).toBeVisible()
+  await expect(page.locator('[data-test=add-key]')).toBeEnabled() // with both halves here
   await page.click('[data-test=rerun]')
   await page.click('[data-test=rerun-confirm]')
   // The cable is known already, so there is no search this time.

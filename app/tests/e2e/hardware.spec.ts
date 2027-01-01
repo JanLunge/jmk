@@ -1,6 +1,6 @@
 // The hardware tab: wirings the setup finds, knobs, keys added later and access to the keyboard on Linux.
 import { expect, test } from '@playwright/test'
-import { assign, giveLetters, hold, pastTappingTerm, release, openDemo, probingSettled, runWizard, saved, skipArranging, tap, transitionsDone, typed } from './helpers'
+import { assign, giveLetters, hold, pastTappingTerm, release, openDemo, probingSettled, runWizard, saved, scanned, skipArranging, tap, transitionsDone, typed } from './helpers'
 
 test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
   await openDemo(page, 'knobpad')
@@ -131,6 +131,46 @@ test('a key skipped during setup is added afterwards', async ({ page }) => {
   await tap(page, 5)
   await tap(page, 0)
   await expect(typed(page)).toHaveText('fa')
+})
+
+test('a knob skipped during setup is added afterwards, and taken out again', async ({ page }) => {
+  await openDemo(page, 'knobpad')
+  await runWizard(page) // the knob is left out
+  await page.click('[data-test=nav-hardware]')
+  const card = page.locator('[data-test=knobs]')
+  await card.scrollIntoViewIfNeeded()
+  if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/knob-none.png` })
+  await page.click('[data-test=add-knob]')
+  await probingSettled(page)
+  if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/knob-turn.png` })
+  for (let i = 0; i < 4; i++) {
+    await page.click('[data-test=knob-cw-0]')
+    await scanned(page, 140)
+  }
+  await expect(page.locator('[data-test=add-knob-listening]')).toContainText('Now press the knob')
+  if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/knob-press.png` })
+  // Pressing it is a key the keyboard has already.
+  await tap(page, 3)
+  await expect(page.locator('[data-test=reverse-0]')).toBeVisible()
+  await saved(page)
+  if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/knob-added.png` })
+
+  await page.click('[data-test=nav-keymap]')
+  // One round key with its two turns; the letters are still where they were.
+  await expect(page.locator('[data-test=keymap-board] [data-knob="4"] [data-pos]')).toHaveCount(3)
+  if (process.env.SHOTS) await page.locator('[data-test=keymap-board]').locator('..').screenshot({ path: `${process.env.SHOTS}/knob-keymap.png` })
+  await assign(page, 5, 27) // clockwise: X
+  await page.click('[data-test=knob-cw-0]')
+  await tap(page, 3)
+  await expect(typed(page)).toHaveText('xd')
+
+  await page.click('[data-test=nav-hardware]')
+  await page.click('[data-test=remove-knob-0]')
+  await expect(page.locator('[data-test=reverse-0]')).toHaveCount(0)
+  await saved(page)
+  await page.click('[data-test=knob-cw-0]')
+  await tap(page, 0)
+  await expect(typed(page)).toHaveText('xda')
 })
 
 test('linux: a keyboard the system keeps the app from is let in with one click', async ({ page }) => {

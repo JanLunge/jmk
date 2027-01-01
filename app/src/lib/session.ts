@@ -3,7 +3,7 @@
 // to its flash when the user saves.
 
 import { markRaw, reactive, type Raw } from 'vue'
-import type { AddPlan } from './addkey'
+import { withoutKnob, type AddPlan, type KnobPlan } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { encoderPins } from './collector'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
@@ -36,7 +36,7 @@ import type {
   SplitStatus,
   TapDance,
 } from './protocol'
-import { DEFAULT_POWER, isNoDance, LIMITS, NO_DANCE } from './protocol'
+import { DEFAULT_POWER, isNoDance, LIMITS, NO_DANCE, UNDERGLOW } from './protocol'
 import { bounds, gridLayout, hasKey, NO_KEY, UNIT } from './layout'
 import { SettingsManager } from './settingsManager'
 import type { Transport } from './transport'
@@ -783,42 +783,143 @@ export function setMacroName(session: Session, index: number, name: string): Pro
   return session.settingsManager.set('macroNames', replaced(session.settings.macroNames, index, fitName(name)))
 }
 
-/**
- * Add the key a plan describes: extend the wiring if needed and draw the
- * key. Everything already set up keeps its key,
- * even where the positions are renumbered. Returns the key's position.
- */
-export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true }>): Promise<number> {
-  const oldLength = Math.max(positionCount(session), session.settings.layout.length, ...session.settings.layers.map((l) => l.length))
-  const length = Math.max(plan.pos, ...[...Array(oldLength).keys()].map(plan.move)) + 1
-  const layout: KeyGeometry[] = Array.from({ length }, () => ({ ...NO_KEY }))
-  session.settings.layout.forEach((key, old) => (layout[plan.move(old)] = key))
-  if (hasKey(layout[plan.pos])) throw new Error('That key is already part of the keyboard.')
-  layout[plan.pos] = freeSpot(session.settings.layout, plan)
-  const layers = session.settings.layers.map((layer) => {
-    const moved: Action[] = Array(length).fill('Transparent')
-    layer.forEach((action, old) => (moved[plan.move(old)] = action))
-    return moved
-  })
-  const combos = session.settings.combos.map((combo) => ({ ...combo, keys: combo.keys.map(plan.move) }))
-  await session.settingsManager.setKeys({ hardware: plan.hardware, layout, layers, combos })
-  session.pressed.clear()
-  session.usedLayer.clear()
-  return plan.pos
+/** What changes when positions are added or taken out, in this half's own numbering. */
+interface Renumbering {
+  hardware: HardwareConfig
+  /** Where a position ends up; undefined for one that is gone. */
+  move: (old: number) => number | undefined
+  /** Change the picture and the base layer, both in the new numbering already. `at` turns a position of this half into one of the keyboard. */
+  fill?: (layout: KeyGeometry[], base: Action[], at: (own: number) => number) => void
 }
 
-/** A place to draw an added key: its spot in the grid if that is empty, else under the keyboard. */
-function freeSpot(layout: KeyGeometry[], plan: Extract<AddPlan, { ok: true }>): KeyGeometry {
-  const matrix = plan.hardware.matrix
+/**
+ * Give this board's positions new numbers, in everything that names a key by
+ * its number. The halves of a split number their keys one after the other, so
+ * there the other half's wiring (`partner`) follows.
+ */
+async function renumber(session: Session, { hardware, move, fill }: Renumbering, partner?: Session): Promise<void> {
+  const before = session.settings.hardware
+  const offset = splitOffset(before)
+  if (before.split !== 'None' && !partner) throw new Error('The other half has to be connected too: the two halves number their keys together.')
+  // What another half changed since is read first: its lights name keys by number too.
+  if (partner?.stale) await refresh(partner)
+  const moved = (old: number): number | undefined => {
+    if (old < offset) return old
+    const to = move(old - offset)
+    return to === undefined ? undefined : offset + to
+  }
+  const grown = localPositions(hardware) - localPositions(before)
+  const oldLength = Math.max(positionCount(session), session.settings.layout.length, ...session.settings.layers.map((l) => l.length))
+  const renumbered = <T>(list: T[], empty: () => T): T[] => {
+    const next = Array.from({ length: oldLength + grown }, empty)
+    list.forEach((entry, old) => {
+      const to = moved(old)
+      if (to !== undefined) next[to] = entry
+    })
+    return next
+  }
+  const still = (positions: number[]) => positions.flatMap((pos) => moved(pos) ?? [])
+  const lightsOf = (half: Session): LightingConfig => ({
+    ...half.settings.lighting,
+    leds: half.settings.lighting.leds.map((led) => (led.key === UNDERGLOW ? led : { ...led, key: moved(led.key) ?? UNDERGLOW })),
+  })
+
+  const layout = renumbered(session.settings.layout, (): KeyGeometry => ({ ...NO_KEY }))
+  const layers = session.settings.layers.map((layer) => renumbered(layer, (): Action => 'Transparent'))
+  fill?.(layout, layers[0], (own) => offset + own)
+  const combos = session.settings.combos.filter((combo) => still(combo.keys).length === combo.keys.length).map((combo) => ({ ...combo, keys: still(combo.keys) }))
+  const letterRows = session.settings.letterRows.map(still)
+
+  // The other half makes room first: if it cannot, nothing has changed yet.
+  const far = partner?.settings.hardware
+  const farLights = partner?.settings.lighting
+  const shifts = partner && far && far.split !== 'None' && splitOffset(far) > offset && grown !== 0
+  if (shifts) {
+    const split = { Half: { ...(far.split as { Half: { link: LinkConfig; offset: number } }).Half, offset: splitOffset(far) + grown } }
+    await partner.settingsManager.setKeys({ hardware: { ...far, split }, lighting: lightsOf(partner) })
+  }
+  try {
+    await session.settingsManager.setKeys({ hardware, layout, layers, combos, letterRows, lighting: lightsOf(session) })
+  } catch (error) {
+    if (shifts) await partner.settingsManager.setKeys({ hardware: far, lighting: farLights! }).catch(() => {})
+    throw error
+  }
+  for (const half of partner ? [session, partner] : [session]) {
+    half.pressed.clear()
+    half.usedLayer.clear()
+    // Each half tells how many positions the other one has.
+    if (half.settings.hardware.split !== 'None') half.split = await half.client.splitStatus()
+  }
+}
+
+/**
+ * Add a key found after the setup. The keymap, layout and combos move along
+ * with the wiring; the new key starts empty, like every key of a new
+ * keyboard. Returns its position. A split needs its other half (`partner`).
+ */
+export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true }>, partner?: Session): Promise<number> {
+  const pos = splitOffset(session.settings.hardware) + plan.pos
+  await renumber(
+    session,
+    {
+      ...plan,
+      fill: (layout) => {
+        if (hasKey(layout[pos])) throw new Error('That key is already part of the keyboard.')
+        layout[pos] = freeSpot(session, layout, plan)
+      },
+    },
+    partner,
+  )
+  return pos
+}
+
+/**
+ * Add a knob found after the setup, on the key that pressing it is, if there
+ * is one. It changes the volume, as after the setup, and the press starts
+ * empty if it is a new key.
+ */
+export async function addKnob(session: Session, plan: Extract<KnobPlan, { ok: true }>, partner?: Session): Promise<void> {
+  await renumber(
+    session,
+    {
+      ...plan,
+      fill: (layout, base, at) => {
+        // A key that the knob's contacts were taken for in the setup.
+        for (const contact of plan.contacts) {
+          layout[at(contact)] = { ...NO_KEY }
+          base[at(contact)] = { Basic: 'None' }
+        }
+        if (plan.press !== undefined && !hasKey(layout[at(plan.press)])) {
+          layout[at(plan.press)] = freeSpot(session, layout, { hardware: plan.hardware, pos: plan.press })
+        }
+        const own = layout.slice(at(0), at(plan.pos))
+        layout[at(plan.pos)] = plan.press !== undefined ? { ...layout[at(plan.press)] } : knobSpot(own.some(hasKey) ? own : layout)
+        base[at(plan.pos)] = { Basic: { Consumer: 0xea } }
+        base[at(plan.pos + 1)] = { Basic: { Consumer: 0xe9 } }
+      },
+    },
+    partner,
+  )
+}
+
+/** Take out the knob at `index` of this board's list. The key that pressing it is stays. */
+export const removeKnob = (session: Session, index: number, partner?: Session): Promise<void> =>
+  renumber(session, withoutKnob(session.settings.hardware, index), partner)
+
+/** A place to draw an added key: its spot in the grid if that is empty, else under this half's keys. */
+function freeSpot(session: Session, layout: KeyGeometry[], { hardware, pos }: { hardware: HardwareConfig; pos: number }): KeyGeometry {
+  const matrix = hardware.matrix
   const drawn = layout.filter(hasKey)
-  if (matrix !== 'None' && 'Matrix' in matrix) {
+  const offset = splitOffset(session.settings.hardware)
+  if (offset === 0 && matrix !== 'None' && 'Matrix' in matrix) {
     const cols = matrix.Matrix.cols.length
-    const spot = { x: (plan.pos % cols) * UNIT, y: Math.floor(plan.pos / cols) * UNIT, w: UNIT, h: UNIT, r: 0 }
+    const spot = { x: (pos % cols) * UNIT, y: Math.floor(pos / cols) * UNIT, w: UNIT, h: UNIT, r: 0 }
     const overlaps = (key: KeyGeometry) =>
       key.x < spot.x + spot.w && spot.x < key.x + key.w && key.y < spot.y + spot.h && spot.y < key.y + key.h
     if (!drawn.some(overlaps)) return spot
   }
-  const box = bounds(drawn)
+  const own = layout.slice(offset, offset + localPositions(hardware)).filter(hasKey)
+  const box = bounds(own.length ? own : drawn)
   return { x: Math.round(box.x), y: Math.round(box.y + box.h + UNIT / 4), w: UNIT, h: UNIT, r: 0 }
 }
 
