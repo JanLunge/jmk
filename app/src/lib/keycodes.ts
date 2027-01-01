@@ -1,7 +1,7 @@
 // What can be put on a key, with the names people know them by.
 
 import { ALTGR_BIT, charsOf, heldName, keyFor, language, US } from './language'
-import type { Action, Basic, MacroStep, TapDance, Wireless } from './protocol'
+import type { Action, Basic, LayerStep, MacroStep, TapDance, Wireless } from './protocol'
 
 export interface KeyInfo {
   usage: number
@@ -338,6 +338,15 @@ export interface Legend {
   word?: string
 }
 
+/** The keys that go one layer up or down. */
+export const LAYER_STEPS: { step: LayerStep; label: string; name: string; legend: { main: string; sub: string } }[] = [
+  { step: 'Previous', label: '⟲ previous', name: 'Previous layer, stopping at the base', legend: { main: 'L−', sub: 'previous' } },
+  { step: 'Next', label: '⟳ next', name: 'Next layer, stopping at the highest', legend: { main: 'L+', sub: 'next' } },
+  { step: 'PreviousAround', label: '⟲ previous, around', name: 'Previous layer, from the base on to the highest', legend: { main: 'L−', sub: 'around' } },
+  { step: 'NextAround', label: '⟳ next, around', name: 'Next layer, from the highest back to the base', legend: { main: 'L+', sub: 'around' } },
+]
+const layerStep = (step: LayerStep) => LAYER_STEPS.find((each) => each.step === step)!
+
 export function basicLegend(basic: Basic): Legend {
   if (basic === 'None') return { main: '', kind: 'empty' }
   if ('Key' in basic) {
@@ -361,6 +370,7 @@ export function basicLegend(basic: Basic): Legend {
   if ('OneShotMods' in basic) return { main: modsLabel(basic.OneShotMods), sub: 'one-shot', kind: 'mod' }
   if ('OneShotKey' in basic) return { main: keyLabel(basic.OneShotKey), sub: 'one-shot', kind: 'key' }
   if ('OneShotLayer' in basic) return { main: `L${basic.OneShotLayer}`, sub: 'next key', kind: 'layer', layer: basic.OneShotLayer }
+  if ('StepLayer' in basic) return { ...layerStep(basic.StepLayer).legend, kind: 'layer' }
   if ('Macro' in basic) return { main: `M${basic.Macro + 1}`, sub: 'macro', kind: 'macro' }
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return { main: mouseAction(basic)?.label ?? 'Mouse', kind: 'media' }
   if ('Pointing' in basic) return { main: mouseAction(basic)?.label ?? 'Ball', sub: 'trackball', kind: 'media' }
@@ -408,6 +418,7 @@ export function describeBasic(basic: Basic): string {
   if ('OneShotMods' in basic) return `${modsLabel(basic.OneShotMods)} for the next key`
   if ('OneShotKey' in basic) return `${keyName(basic.OneShotKey)}, held until the next key`
   if ('OneShotLayer' in basic) return `Layer ${basic.OneShotLayer} for the next key`
+  if ('StepLayer' in basic) return layerStep(basic.StepLayer).name
   if ('Macro' in basic) return `Macro ${basic.Macro + 1}`
   if ('MouseButtons' in basic) return mouseAction(basic)?.name ?? `Mouse buttons 0x${basic.MouseButtons.toString(16)}`
   if ('MouseMove' in basic) return mouseAction(basic)?.name ?? 'Move cursor'

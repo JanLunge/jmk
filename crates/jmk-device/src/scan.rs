@@ -45,7 +45,17 @@ struct ScannedEncoder {
     last: Option<u8>,
     /// Signal changes since the last click; positive is clockwise.
     steps: i8,
+    /// Scans in a row that read the same, up to [`RESTING_SCANS`].
+    still: u16,
+    /// Where the knob last rested, and the reading it rests at in a dent
+    /// once it rested there twice in a row: held halfway for a moment, it
+    /// does not count.
+    rested: Option<u8>,
+    dent: Option<u8>,
 }
+
+/// A knob that reads the same for this many scans (a millisecond each) rests.
+const RESTING_SCANS: u16 = 500;
 
 impl ScannedEncoder {
     /// The two signals now, as in `last`. `closed` are the switches as this scan read them.
@@ -57,12 +67,41 @@ impl ScannedEncoder {
         a << 1 | b
     }
 
+    /// Learn where the dents are from where the knob rests. Only a knob with
+    /// a full cycle of four changes per click rests at one reading.
+    fn watch_rest(&mut self, now: u8) {
+        if self.last != Some(now) {
+            self.still = 0;
+            return;
+        }
+        if self.still == RESTING_SCANS {
+            return;
+        }
+        self.still += 1;
+        if self.still < RESTING_SCANS {
+            return;
+        }
+        let rested_here_before = self.rested.replace(now) == Some(now);
+        if rested_here_before && self.steps_per_detent == 4 && self.dent != Some(now) {
+            self.dent = Some(now);
+            self.steps = 0;
+        }
+    }
+
     /// Follow the signals to `now`. At the end of a click, whether it went clockwise.
     fn turn(&mut self, now: u8) -> Option<bool> {
+        self.watch_rest(now);
         // Quadrature decoding: which way each valid signal change turns.
         const TURN: [i8; 16] = [0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0];
         let last = self.last.replace(now)?;
         self.steps += TURN[(last << 2 | now) as usize];
+        // Turned fast, both signals can change between two scans, and two
+        // steps go missing. Back in a dent that is still a whole click, and
+        // the count starts afresh instead of staying off.
+        if self.dent == Some(now) && last != now {
+            let steps = core::mem::take(&mut self.steps);
+            return (steps.abs() >= 2).then_some(steps > 0);
+        }
         if self.steps.abs() < self.steps_per_detent.clamp(1, 16) as i8 {
             return None;
         }
@@ -128,7 +167,15 @@ impl Scanner {
                 }
             }
             let steps_per_detent = encoder.steps_per_detent;
-            let _ = self.encoders.push(ScannedEncoder { contacts, steps_per_detent, last: None, steps: 0 });
+            let _ = self.encoders.push(ScannedEncoder {
+                contacts,
+                steps_per_detent,
+                last: None,
+                steps: 0,
+                still: 0,
+                rested: None,
+                dent: None,
+            });
         }
         self.inverted =
             scan.inverted.iter().filter(|pos| (**pos as usize) < MAX_KEYS).fold(0, |bits, pos| bits | 1 << pos);

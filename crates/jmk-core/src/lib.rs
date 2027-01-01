@@ -21,6 +21,7 @@ pub use action::{
     Direction,
     HoldTapFlavor,
     HoldTapProfile,
+    LayerStep,
     MacroStep,
     MouseKeys,
     PointingKey,

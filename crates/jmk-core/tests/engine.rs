@@ -13,6 +13,7 @@ use jmk_core::{
     HoldTapProfile,
     KeyboardReport,
     Keymap,
+    LayerStep,
     MacroStep,
     MouseKeys,
     MouseReport,
@@ -801,4 +802,44 @@ fn reset_lets_go_of_mouse_keys() {
     rig.out();
     rig.engine.reset(&mut rig.log);
     assert_eq!(rig.out(), ["buttons 0", "mouse keys 0 0 0"]);
+}
+
+/// Keys 0 and 1 step through three layers; only the base says so, the other layers let it through.
+fn stepping(up: LayerStep, down: LayerStep) -> Rig {
+    Rig::new(vec![
+        vec![basic(Basic::StepLayer(up)), basic(Basic::StepLayer(down)), key(kc::A)],
+        vec![Action::Transparent, Action::Transparent, key(kc::B)],
+        vec![Action::Transparent, Action::Transparent, key(kc::C)],
+    ])
+}
+
+/// What key 2 types after each press of these keys.
+fn typed_after(rig: &mut Rig, steps: &[u16]) -> Vec<String> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let at = index as u64 * 100;
+            rig.press(*step, at);
+            rig.release(*step, at);
+            rig.press(2, at + 10);
+            rig.release(2, at + 20);
+            rig.out().remove(0)
+        })
+        .collect()
+}
+
+#[test]
+fn stepping_through_the_layers_stops_at_both_ends() {
+    let mut rig = stepping(LayerStep::Next, LayerStep::Previous);
+    assert_eq!(
+        typed_after(&mut rig, &[1, 0, 0, 0, 1, 1, 1]),
+        ["00:04", "00:05", "00:06", "00:06", "00:05", "00:04", "00:04"]
+    );
+}
+
+#[test]
+fn stepping_around_goes_on_at_the_other_end() {
+    let mut rig = stepping(LayerStep::NextAround, LayerStep::PreviousAround);
+    assert_eq!(typed_after(&mut rig, &[0, 0, 0, 1, 1]), ["00:05", "00:06", "00:04", "00:06", "00:05"]);
 }

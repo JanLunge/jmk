@@ -989,6 +989,34 @@ fn a_cheapino_knob_turns_while_a_key_in_its_column_is_held() {
 }
 
 #[test]
+fn a_knob_turned_too_fast_loses_no_click_and_stays_in_step() {
+    let mut rig = cheapino();
+    let click = [(TURN_A, true), (TURN_B, true), (TURN_A, false), (TURN_B, false)];
+    let click_back = [(TURN_B, true), (TURN_A, true), (TURN_B, false), (TURN_A, false)];
+    // It rests in two dents, so the keyboard knows where they are.
+    for _ in 0..2 {
+        play(&mut rig, 10, &click);
+        rig.run(600);
+    }
+    // Both contacts close between two scans.
+    rig.kb.set_key(TURN_A, true);
+    assert_eq!(play(&mut rig, 10, &click[1..]), ["00:17", "00:"]);
+    // The very next click back counts.
+    assert_eq!(play(&mut rig, 10, &click_back), ["00:16", "00:"]);
+    assert_eq!(play(&mut rig, 10, &click), ["00:17", "00:"]);
+}
+
+#[test]
+fn a_knob_held_halfway_still_taps_once_per_click() {
+    let mut rig = cheapino();
+    let click = [(TURN_A, true), (TURN_B, true), (TURN_A, false), (TURN_B, false)];
+    for _ in 0..3 {
+        assert_eq!(play(&mut rig, 600, &click[..2]), [""; 0]);
+        assert_eq!(play(&mut rig, 600, &click[2..]), ["00:17", "00:"]);
+    }
+}
+
+#[test]
 fn a_knob_in_the_matrix_with_two_steps_per_click_taps_at_each() {
     let mut rig = cheapino();
     let knob = Encoder { steps_per_detent: 2, ..CHEAPINO_KNOB };

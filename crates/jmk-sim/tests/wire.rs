@@ -26,6 +26,7 @@ use jmk_core::{
     ComboOptions,
     HoldTapFlavor,
     HoldTapProfile,
+    LayerStep,
     MacroStep,
     Wireless,
 };
@@ -187,6 +188,7 @@ fn types() -> Vec<(&'static str, Shape)> {
         // The keymap.
         Action,
         Basic,
+        LayerStep,
         Wireless,
         HoldTapProfile,
         HoldTapFlavor,

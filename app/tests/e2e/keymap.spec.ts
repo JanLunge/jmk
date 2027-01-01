@@ -48,6 +48,39 @@ test('layers and hold-tap', async ({ page }) => {
   await expect(typed(page)).toHaveText('b1ccB')
 })
 
+test('a knob goes through the layers, set up once on the base layer', async ({ page }) => {
+  await openDemo(page, 'knobpad')
+  await runWizard(page, { knob: true })
+  await page.click('[data-test=add-layer]')
+  await assign(page, 0, 0x1e) // layer 1: 1
+  await page.click('[data-test=add-layer]')
+  await assign(page, 0, 0x1f) // layer 2: 2
+  await page.click('[data-test=layer-0]')
+  for (const [pos, step] of [[4, 'Previous'], [5, 'Next']] as const) {
+    await page.locator(`[data-test=keymap-board] [data-pos="${pos}"]`).dispatchEvent('pointerdown')
+    await page.dispatchEvent('body', 'pointerup')
+    await page.click('[data-test=tab-layers]')
+    await page.click(`[data-test=layer-step-${step}]`)
+  }
+  await expect(page.locator('[data-test=action-description]')).toContainText('Next layer, stopping at the highest')
+  await saved(page)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/step-layers.png` })
+
+  // Which way is clockwise was told in the setup.
+  const turn = async (way: 'cw' | 'ccw', layer: number) => {
+    await page.click(`[data-test=knob-${way}-0]`)
+    await expect(page.locator(`[data-test=layer-${layer}]`)).toHaveClass(/live/)
+    await tap(page, 0)
+  }
+  await turn('cw', 1)
+  await turn('cw', 2)
+  await turn('cw', 2) // the last one
+  await turn('ccw', 1)
+  await page.click('[data-test=knob-ccw-0]')
+  await tap(page, 0)
+  await expect(typed(page)).toHaveText('1221a')
+})
+
 test('one-shot: a layer for the next key, and any key held until the next one', async ({ page }) => {
   await openDemo(page, 'macropad')
   await runWizard(page)

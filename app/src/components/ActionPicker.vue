@@ -5,13 +5,13 @@
 // drag it onto any key.
 import { computed, ref, watch } from 'vue'
 import { startDrag, type Dragged } from '../lib/drag'
-import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, HOLD_NAMES, TAP_COUNTS, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
+import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, HOLD_NAMES, TAP_COUNTS, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, LAYER_STEPS, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
 import type { Action, Basic, TapDance } from '../lib/protocol'
 import { DANCE_TERM, NO_DANCE, danceTerm } from '../lib/protocol'
 import { BLUETOOTH_PROFILES } from '../lib/client'
-import { canMouse, canOneShot, canTapDance, canTrackball, freeTapDance, hasWirelessKeys, macroLabel, setTapDance, type Session } from '../lib/session'
+import { canMouse, canOneShot, canStepLayers, canTapDance, canTrackball, freeTapDance, hasWirelessKeys, macroLabel, setTapDance, type Session } from '../lib/session'
 import { attempt } from '../lib/app'
 import MacroEditor from './MacroEditor.vue'
 
@@ -256,7 +256,7 @@ const home = computed<TabId | undefined>(() => {
   if ('OneShotKey' in basic) return ON_BOARD.has(basic.OneShotKey) ? 'keys' : 'more'
   if ('OneShotLayer' in basic) return 'layers'
   if ('ModKey' in basic) return modKeyChar(basic.ModKey.mods, basic.ModKey.key) ? 'symbols' : ON_BOARD.has(basic.ModKey.key) ? 'keys' : 'more'
-  if ('MomentaryLayer' in basic || 'ToggleLayer' in basic || 'ToLayer' in basic) return 'layers'
+  if ('MomentaryLayer' in basic || 'ToggleLayer' in basic || 'ToLayer' in basic || 'StepLayer' in basic) return 'layers'
   if ('OneShotMods' in basic) return 'mods'
   if ('Consumer' in basic) return 'media'
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic || 'Pointing' in basic) return 'mouse'
@@ -408,6 +408,12 @@ const summary = computed(() => {
             <button v-if="canOneShot(session)" class="key-btn tint" :class="{ on: same({ OneShotLayer: layer }) }" title="Tap it and only the next key comes from this layer; hold it and it works like “while held”" :data-test="'layer-once-' + layer" draggable="true" @dragstart="drag($event, { basic: { OneShotLayer: layer } })" @click="choose({ OneShotLayer: layer })">next key</button>
           </div>
         </div>
+        <template v-if="canStepLayers(session) && layerCount > 1">
+          <p class="muted small">Or one layer further, for a knob that turns through the layers. Set both turns on the base layer and leave them see-through (▽) on the others. “Around” goes on at the other end instead of stopping.</p>
+          <div class="grid big">
+            <button v-for="each in LAYER_STEPS" :key="each.step" class="key-btn" :class="{ on: same({ StepLayer: each.step }) }" :title="each.name" :data-test="'layer-step-' + each.step" draggable="true" @dragstart="drag($event, { basic: { StepLayer: each.step } })" @click="choose({ StepLayer: each.step })">{{ each.label }}</button>
+          </div>
+        </template>
       </section>
 
       <section v-else-if="tab === 'mods'" class="page scroll">
