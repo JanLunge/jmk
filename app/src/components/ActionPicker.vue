@@ -5,13 +5,13 @@
 // drag it onto any key.
 import { computed, ref, watch } from 'vue'
 import { startDrag, type Dragged } from '../lib/drag'
-import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, HOLD_NAMES, TAP_COUNTS, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, LAYER_STEPS, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
+import { ANSI_BLOCKS, boardBlocks, describeAction, describeBasic, HOLD_NAMES, TAP_COUNTS, describeWireless, EXTRA_KEYS, KEY_GROUPS, keyIcon, keyLabel, keyName, LAYER_STEPS, LIGHT_KEYS, MEDIA_KEYS, MOD_BITS, modKeyChar, modsLabel, MOUSE_ACTIONS, TRACKBALL_ACTIONS, WIRELESS_KEYS } from '../lib/keycodes'
 import { ALTGR_BIT, language, languageId, LANGUAGES, symbols } from '../lib/language'
 import { layerHex } from '../lib/layers'
 import type { Action, Basic, TapDance } from '../lib/protocol'
 import { DANCE_TERM, NO_DANCE, danceTerm } from '../lib/protocol'
 import { BLUETOOTH_PROFILES } from '../lib/client'
-import { canMouse, canOneShot, canStepLayers, canTapDance, canTrackball, freeTapDance, hasWirelessKeys, macroLabel, setTapDance, type Session } from '../lib/session'
+import { canLightKeys, canMouse, canOneShot, canStepLayers, canTapDance, canTrackball, freeTapDance, hasWirelessKeys, macroLabel, setTapDance, type Session } from '../lib/session'
 import { attempt } from '../lib/app'
 import MacroEditor from './MacroEditor.vue'
 
@@ -208,6 +208,7 @@ const everything = computed<Found[]>(() => [
   ...(canMouse(props.session) ? MOUSE_ACTIONS : []),
   ...(canTrackball(props.session) ? TRACKBALL_ACTIONS : []),
   ...MOD_BITS.slice(0, 4).map((mod) => ({ label: `${mod.label} once`, name: `${mod.label} for the next key only`, basic: { OneShotMods: mod.bit } as Basic })),
+  ...(canLightKeys(props.session) ? LIGHT_KEYS.map((each) => ({ label: each.label, name: each.name, basic: { Lighting: each.light } as Basic })) : []),
   ...(hasWirelessKeys(props.session)
     ? [
         ...PROFILE_NUMBERS.map((profile) => ({ label: `Profile ${profile + 1}`, name: `Bluetooth profile ${profile + 1}`, basic: { Wireless: { Profile: profile } } as Basic })),
@@ -235,6 +236,7 @@ const TABS = [
   { id: 'mods', name: 'One-shot' },
   { id: 'media', name: 'Media' },
   { id: 'mouse', name: 'Mouse' },
+  { id: 'lights', name: 'Lights' },
   { id: 'bluetooth', name: 'Bluetooth' },
   { id: 'macros', name: 'Macros' },
   { id: 'more', name: 'More' },
@@ -242,7 +244,7 @@ const TABS = [
 type TabId = (typeof TABS)[number]['id']
 /** Older firmware cannot store what some pages offer; Bluetooth only for a board with a radio. */
 const supportedTabs = computed(() =>
-  TABS.filter((t) => (t.id !== 'mouse' || canMouse(props.session)) && (t.id !== 'bluetooth' || hasWirelessKeys(props.session))),
+  TABS.filter((t) => (t.id !== 'mouse' || canMouse(props.session)) && (t.id !== 'lights' || canLightKeys(props.session)) && (t.id !== 'bluetooth' || hasWirelessKeys(props.session))),
 )
 const tab = ref<TabId>('keys')
 
@@ -262,6 +264,7 @@ const home = computed<TabId | undefined>(() => {
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic || 'Pointing' in basic) return 'mouse'
   if ('Macro' in basic) return 'macros'
   if ('Wireless' in basic) return 'bluetooth'
+  if ('Lighting' in basic) return 'lights'
   return undefined
 })
 
@@ -479,6 +482,18 @@ const summary = computed(() => {
             </button>
           </div>
         </template>
+      </section>
+
+      <section v-else-if="tab === 'lights'" class="page scroll">
+        <p class="muted small">
+          Keys and knobs that change the lights without the computer. They change the base layer's lights, or those of the layer you are on if it has its own, and the keyboard remembers it.
+          <template v-if="session.settings.lighting.pin === null">This keyboard has no lights set up yet: that is done under Lighting.</template>
+        </p>
+        <div class="grid big">
+          <button v-for="each in LIGHT_KEYS" :key="each.light" class="key-btn" :class="{ on: same({ Lighting: each.light }) }" :title="each.name" :data-test="'light-' + each.light" draggable="true" @dragstart="drag($event, { basic: { Lighting: each.light } })" @click="choose({ Lighting: each.light })">
+            {{ each.label }}
+          </button>
+        </div>
       </section>
 
       <section v-else-if="tab === 'bluetooth'" class="page scroll" data-test="bluetooth-page">

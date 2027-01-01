@@ -449,6 +449,22 @@ describe('lights', () => {
     await during(applyKeymap(session, kept))
     expect((await during(session.client.layerLights()))[1]).toEqual({ Own: { keys: blue, underglow: blue } })
 
+    // A light key changes them on the keyboard, and the app follows, as a step to undo.
+    session.setup = false
+    session.settingsManager.startHistory()
+    await during(setAction(session, 0, 1, { Basic: { Lighting: 'NextHue' } }))
+    await during(new Promise((done) => setTimeout(done, 450)))
+    const { undo } = session.settingsManager.steps
+    for (const down of [true, false, true, false]) {
+      transport.setKey(1, down)
+      advanceVirtualTime(20)
+    }
+    await during(new Promise((done) => setTimeout(done, 600)))
+    expect(session.settings.lighting.keys.hue).toBe(16)
+    expect(session.settingsManager.steps.undo).toBe(undo + 1)
+    await during(session.settingsManager.undo())
+    expect((await during(session.client.lighting())).keys.hue).toBe(0)
+
     // Layer 3 is on while layers 1 and 2 are; the keyboard reports it as active.
     await during(setLayerCount(session, 4))
     await during(setLayerWith(session, 3, 0b110))

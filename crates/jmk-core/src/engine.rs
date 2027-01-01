@@ -7,6 +7,7 @@ use crate::action::{
     ComboOptions,
     HoldTapFlavor,
     HoldTapProfile,
+    LightKey,
     MacroStep,
     MouseKeys,
     TapDance,
@@ -176,6 +177,8 @@ pub struct Engine {
     macro_keys: Vec<u8, MAX_MACRO_KEYS>,
     /// Presses acted on since the last [`Engine::take_resolved`].
     resolved: Vec<Resolved, MAX_RESOLVED>,
+    /// Light keys pressed since the last [`Engine::take_light_keys`].
+    light_keys: Vec<LightKey, MAX_RESOLVED>,
 }
 
 impl Engine {
@@ -283,6 +286,11 @@ impl Engine {
     /// combo never do. Only the newest [`MAX_RESOLVED`] are kept.
     pub fn take_resolved(&mut self) -> Vec<Resolved, MAX_RESOLVED> {
         core::mem::take(&mut self.resolved)
+    }
+
+    /// The [`Basic::Lighting`] keys pressed since the last call, oldest first.
+    pub fn take_light_keys(&mut self) -> Vec<LightKey, MAX_RESOLVED> {
+        core::mem::take(&mut self.light_keys)
     }
 
     fn push(&mut self, keymap: &impl Keymap, out: &mut impl Output, ev: Event, now: Millis) {
@@ -496,6 +504,9 @@ impl Engine {
             }
             Basic::Custom(id) => out.custom(id, true),
             Basic::Wireless(command) => out.wireless(command),
+            Basic::Lighting(key) => {
+                let _ = self.light_keys.push(key);
+            }
             Basic::Macro(index) => {
                 // One macro at a time; a second one is ignored until it ends.
                 if self.playback.is_none() {

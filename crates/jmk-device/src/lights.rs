@@ -1,11 +1,15 @@
 //! Works out what colour every light shows.
 
-use jmk_core::Millis;
+use jmk_core::{
+    Action,
+    Basic,
+    LightKey,
+    Millis,
+};
 use jmk_proto::{
     ColorOrder,
     Effect,
     Indicator,
-    Indicators,
     KeyGeometry,
     KeyParts,
     LayerLight,
@@ -20,6 +24,7 @@ use jmk_proto::{
     MAX_LEDS,
 };
 
+use crate::config::Config;
 use crate::pins::{
     Pins,
     Pull,
@@ -51,17 +56,6 @@ struct Ripple {
     started: Millis,
 }
 
-/// What the lights show besides the base layer's effects: the indicators, how
-/// bright each one is by its place in the list, the layers' colours, and what
-/// the lights show on each layer.
-#[derive(Clone, Copy)]
-pub(crate) struct Looks<'a> {
-    pub indicators: &'a Indicators,
-    pub levels: &'a [u8],
-    pub layer_colors: &'a [u8],
-    pub layer_lights: &'a LayerLights,
-}
-
 pub(crate) struct Lights {
     frame: [[u8; 3]; MAX_LEDS],
     /// Glow left on each light from a key press.
@@ -70,6 +64,9 @@ pub(crate) struct Lights {
     next_frame: Millis,
     last_sent: Option<Millis>,
     identify: Option<u8>,
+    /// Until when the lights show what a light key changed, whatever the
+    /// layer it is on makes of it.
+    changing: Millis,
     /// Whether the plain light is on, once it was set.
     plain: Option<bool>,
     /// The chain's power: when it came on, and when the lights last showed
@@ -91,6 +88,7 @@ impl Lights {
             next_frame: 0,
             last_sent: None,
             identify: None,
+            changing: 0,
             plain: None,
             powered: None,
             lit_at: None,
@@ -108,6 +106,11 @@ impl Lights {
     pub fn changed(&mut self) {
         self.last_sent = None;
         self.plain = None;
+    }
+
+    /// A light key changed something.
+    pub fn light_key(&mut self, now: Millis) {
+        self.changing = now + CHANGING_MS;
     }
 
     /// A key of either half went down. `layout` is where every key sits,
@@ -133,7 +136,7 @@ impl Lights {
         // On any layer: the ring may still run when that layer comes on.
         let on_a_layer = |light: &LayerLight| match light {
             LayerLight::Own { keys, underglow } => ripples(keys, underglow),
-            LayerLight::Base | LayerLight::Tint => false,
+            LayerLight::Base | LayerLight::Tint | LayerLight::Keys => false,
         };
         if !ripples(&config.keys, &config.underglow) && !layer_lights.iter().any(on_a_layer) {
             return;
@@ -149,24 +152,21 @@ impl Lights {
     /// `clock` is the time the effects move by: the same on both halves of
     /// a split, so they move as one. `state` is the active layers and the
     /// lock keys as the computer reports them, for the indicators.
-    /// `power` is the pin that switches the chain's power, if it has one.
-    #[allow(clippy::too_many_arguments)]
-    pub fn tick(
-        &mut self,
-        config: &LightingConfig,
-        looks: Looks,
-        power: Option<Pin>,
-        state: (u8, u8),
-        now: Millis,
-        clock: Millis,
-        pins: &mut impl Pins,
-    ) {
-        let indicators = looks.indicators;
+    pub fn tick(&mut self, all: &Config, state: (u8, u8), now: Millis, clock: Millis, pins: &mut impl Pins) {
+        let Config { lighting: config, indicators, layer_colors, light_power: power, .. } = all;
+        let power = *power;
         if now < self.next_frame {
             return;
         }
         self.next_frame = now + FRAME_MS;
-        let (keys, underglow) = zones(config, looks, state.0);
+        let changing = now < self.changing;
+        let (keys, underglow) = zones(all, state.0, changing);
+        let layer_light = all.layer_lights[top_layer(state.0)];
+        // Only the keys that the layer changes, in this colour.
+        let only_keys = (layer_light == LayerLight::Keys && !changing && !all.lights_off)
+            .then(|| top_layer_color(state.0, layer_colors))
+            .flatten()
+            .map(|(hue, sat)| hsv(hue, sat, if keys.val == 0 { FIRST_BRIGHTNESS } else { keys.val }));
         let ripple_speed = keys.speed.max(underglow.speed);
         for ripple in &mut self.ripples {
             if ripple.is_some_and(|r| ripple_radius(ripple_speed, now - r.started) > 362 + RING) {
@@ -175,16 +175,14 @@ impl Lights {
         }
         // The last indicator of a light whose state is on, with its colour.
         let shown = |led: usize| {
-            let at = indicators
-                .list
-                .iter()
-                .rposition(|i| i.led as usize == led && is_on(i.shows, state, looks.layer_colors))?;
+            let at =
+                indicators.list.iter().rposition(|i| i.led as usize == led && is_on(i.shows, state, layer_colors))?;
             let i = indicators.list[at];
             let (hue, sat) = match i.shows {
-                Shows::TopLayer => top_layer_color(state.0, looks.layer_colors)?,
+                Shows::TopLayer => top_layer_color(state.0, layer_colors)?,
                 _ => (i.hue, i.sat),
             };
-            Some(hsv(hue, sat, looks.levels.get(at).copied().unwrap_or(255)))
+            Some(hsv(hue, sat, all.indicator_levels.get(at).copied().unwrap_or(255)))
         };
         if let Some(pin) = indicators.pin {
             let plain = shown(Indicator::BOARD as usize).is_some();
@@ -214,6 +212,9 @@ impl Lights {
                 None => {
                     let rgb = match shown(index) {
                         Some(rgb) => rgb,
+                        None if only_keys.is_some() && led.key != Led::UNDERGLOW => {
+                            only_keys.filter(|_| differs(all, state.0, led.key)).unwrap_or_default()
+                        }
                         None if zone.effect == Effect::Ripple => {
                             ripple_color(zone, led, &self.ripples, ripple_speed, now)
                         }
@@ -299,18 +300,23 @@ fn is_on(shows: Shows, (layers, locks): (u8, u8), layer_colors: &[u8]) -> bool {
 }
 
 /// What the lights under the keys and the underglow show on the highest layer
-/// that is on.
-fn zones(config: &LightingConfig, looks: Looks, layers: u8) -> (LightZone, LightZone) {
-    let base = (config.keys, config.underglow);
+/// that is on. While a light key is `changing` them, a layer that only makes
+/// something else of the base's lights shows those.
+fn zones(config: &Config, layers: u8, changing: bool) -> (LightZone, LightZone) {
+    if config.lights_off {
+        return Default::default();
+    }
+    let base = (config.lighting.keys, config.lighting.underglow);
     let top = top_layer(layers);
     if top == 0 {
         return base;
     }
-    match looks.layer_lights[top] {
-        LayerLight::Base => base,
+    match config.layer_lights[top] {
+        LayerLight::Base | LayerLight::Keys => base,
+        LayerLight::Tint if changing => base,
         LayerLight::Own { keys, underglow } => (keys, underglow),
         LayerLight::Tint => {
-            let Some((hue, sat)) = top_layer_color(layers, looks.layer_colors) else { return base };
+            let Some((hue, sat)) = top_layer_color(layers, &config.layer_colors) else { return base };
             let tinted = |zone: LightZone| {
                 let effect = if zone.effect == Effect::Rainbow { Effect::Solid } else { zone.effect };
                 LightZone { effect, hue, sat, ..zone }
@@ -320,8 +326,71 @@ fn zones(config: &LightingConfig, looks: Looks, layers: u8) -> (LightZone, Light
     }
 }
 
+/// Whether the key at `pos` does something else on these layers than on the
+/// base layer. One that does nothing there does not count.
+fn differs(config: &Config, layers: u8, pos: u8) -> bool {
+    let pos = pos as usize;
+    let action = |layer: usize| config.actions[layer].get(pos).copied().unwrap_or(Action::Transparent);
+    (1..config.layer_count as usize)
+        .rev()
+        .filter(|layer| layers >> layer & 1 != 0)
+        .map(action)
+        .find(|action| *action != Action::Transparent)
+        .is_some_and(|there| there != Action::Basic(Basic::None) && there != action(0))
+}
+
+const EFFECTS: [Effect; 5] = [Effect::Solid, Effect::Breathing, Effect::Rainbow, Effect::Reactive, Effect::Ripple];
+/// What lights start with that were never set up: as the configurator does.
+const FIRST_BRIGHTNESS: u8 = 77;
+const FIRST_SPEED: u8 = 20;
+/// How much one press changes the brightness and the speed, and the colour.
+const STEP: u8 = 17;
+const COLOR_STEP: u8 = 8;
+/// How long the lights show a change; see [`Lights::changing`].
+const CHANGING_MS: Millis = 2000;
+
+/// Change what the lights show on the layer `top`: its own lights if it has
+/// some, else those of the base. Nothing here may depend on this board's own
+/// wiring, as the other half does the same with its copy.
+pub(crate) fn press_light_key(config: &mut Config, key: LightKey, top: usize) {
+    // The other keys switch them on too, or they would seem to do nothing.
+    config.lights_off = key == LightKey::Toggle && !config.lights_off;
+    let zones = match config.layer_lights.get_mut(top) {
+        Some(LayerLight::Own { keys, underglow }) if top > 0 => [keys, underglow],
+        _ => [&mut config.lighting.keys, &mut config.lighting.underglow],
+    };
+    // One group that is off stays off, unless there is nothing else.
+    let all_off = zones.iter().all(|zone| zone.effect == Effect::Off);
+    for zone in zones {
+        if zone.effect == Effect::Off && !all_off || key == LightKey::Toggle {
+            continue;
+        }
+        let at = EFFECTS.iter().position(|effect| *effect == zone.effect);
+        match key {
+            LightKey::Toggle => {}
+            _ if at.is_none() => {
+                zone.effect = Effect::Solid;
+                if zone.val == 0 {
+                    *zone = LightZone { sat: 255, val: FIRST_BRIGHTNESS, speed: FIRST_SPEED, ..*zone };
+                }
+            }
+            LightKey::NextEffect => zone.effect = EFFECTS[(at.unwrap_or(0) + 1) % EFFECTS.len()],
+            LightKey::PreviousEffect => zone.effect = EFFECTS[(at.unwrap_or(0) + EFFECTS.len() - 1) % EFFECTS.len()],
+            LightKey::Brighter => zone.val = zone.val.saturating_add(STEP),
+            // Never dark: that is what the toggle is for.
+            LightKey::Dimmer => zone.val = zone.val.saturating_sub(STEP).max(STEP.min(zone.val)),
+            LightKey::NextHue => zone.hue = zone.hue.wrapping_add(COLOR_STEP),
+            LightKey::PreviousHue => zone.hue = zone.hue.wrapping_sub(COLOR_STEP),
+            LightKey::MoreColor => zone.sat = zone.sat.saturating_add(STEP),
+            LightKey::LessColor => zone.sat = zone.sat.saturating_sub(STEP),
+            LightKey::Faster => zone.speed = zone.speed.saturating_add(STEP),
+            LightKey::Slower => zone.speed = zone.speed.saturating_sub(STEP),
+        }
+    }
+}
+
 /// The highest of these layers, 0 for the base.
-fn top_layer(layers: u8) -> usize {
+pub(crate) fn top_layer(layers: u8) -> usize {
     7usize.saturating_sub(layers.leading_zeros() as usize)
 }
 

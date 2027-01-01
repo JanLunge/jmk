@@ -32,9 +32,24 @@ export type Basic =
   | { OneShotLayer: number }
   /** Go to the layer above or below, for a knob that turns through the layers. */
   | { StepLayer: LayerStep }
+  | { Lighting: LightKey }
 
 /** One layer up or down: stopping at the ends, or around from one end to the other. */
 export type LayerStep = 'Next' | 'Previous' | 'NextAround' | 'PreviousAround'
+
+/** What a light key changes: on the layer's own lights if it has some, else on the base's. */
+export type LightKey =
+  | 'Toggle'
+  | 'NextEffect'
+  | 'PreviousEffect'
+  | 'Brighter'
+  | 'Dimmer'
+  | 'NextHue'
+  | 'PreviousHue'
+  | 'MoreColor'
+  | 'LessColor'
+  | 'Faster'
+  | 'Slower'
 
 export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
 /**
@@ -250,7 +265,7 @@ export interface LightZone {
 }
 
 /** What the lights show on a layer: as on the base, the base's effects in the layer's colour, or effects of its own. */
-export type LayerLight = 'Base' | 'Tint' | { Own: { keys: LightZone; underglow: LightZone } }
+export type LayerLight = 'Base' | 'Tint' | 'Keys' | { Own: { keys: LightZone; underglow: LightZone } }
 
 export interface LightingConfig {
   pin: Pin | null
@@ -584,6 +599,8 @@ export type Request =
   /** What the lights show on each layer (protocol 37). */
   | 'GetLayerLights'
   | { SetLayerLights: LayerLight[] }
+  | 'GetLightsOff'
+  | { SetLightsOff: boolean }
 
 export type DeviceError =
   | 'Malformed'
@@ -634,6 +651,7 @@ export type Response =
   | { TapDance: TapDance }
   | { Encoders: Encoder[] }
   | { LayerLights: LayerLight[] }
+  | { LightsOff: boolean }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }
@@ -648,6 +666,8 @@ export type DeviceEvent =
   | { Scroll: { x: number; y: number } }
   /** A firmware log message; `seq` counts up by one per message, so a gap shows how many were lost. */
   | { Log: { seq: number; level: LogLevel; text: string } }
+  /** A light key changed what the lights show. */
+  | 'LightsChanged'
 
 export type LogLevel = 'Error' | 'Warn' | 'Info' | 'Debug' | 'Trace'
 export type DeviceMessage = { Response: Response } | { Event: DeviceEvent }

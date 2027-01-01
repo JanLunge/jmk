@@ -1,7 +1,7 @@
-enum Request: GetInfo Reboot GetHardware SetHardware GetLayerCount SetLayerCount GetActions SetActions GetHoldTapProfiles SetHoldTapProfile GetCombos SetCombos GetMacro SetMacro GetMeta SetMeta GetLayout SetLayout GetSplitStatus Save FactoryReset WatchKeys StartProbe StopProbe HoldLow GetLighting SetLighting IdentifyLed GetLayerColors SetLayerColors GetMacroName SetMacroName GetLetterRows SetLetterRows ResolveSplit SplitAgreed GetMoreWiring SetMoreWiring GetComboOptions SetComboOptions GetDoubles SetDoubles GetIndicators SetIndicators GetLayersWith SetLayersWith GetScan SetScan Peer GetPointing SetPointing HostScroll GetKeyParts SetKeyParts WatchLog GetPower GetBattery SetPower GetLightPower SetLightPower GetIndicatorLevels SetIndicatorLevels FindSensors GetPointers SetPointers GetWireless Wireless ForgetOtherHalf GetDisplay SetDisplay GetDisplayLook SetDisplayLook GetDisplayPicture SetDisplayPicture GetTapDance SetTapDance GetEncoders SetEncoders GetLayerLights SetLayerLights
-enum Response: Ok Error Info Hardware LayerCount Actions HoldTapProfiles Combos Macro Meta Layout SplitStatus Lighting LayerColors MacroName LetterRows MoreWiring ComboOptions Doubles Indicators LayersWith Scan Pointing KeyParts Power Battery LightPower IndicatorLevels Sensors Pointers Wireless Display DisplayLook DisplayPicture TapDance Encoders LayerLights
+enum Request: GetInfo Reboot GetHardware SetHardware GetLayerCount SetLayerCount GetActions SetActions GetHoldTapProfiles SetHoldTapProfile GetCombos SetCombos GetMacro SetMacro GetMeta SetMeta GetLayout SetLayout GetSplitStatus Save FactoryReset WatchKeys StartProbe StopProbe HoldLow GetLighting SetLighting IdentifyLed GetLayerColors SetLayerColors GetMacroName SetMacroName GetLetterRows SetLetterRows ResolveSplit SplitAgreed GetMoreWiring SetMoreWiring GetComboOptions SetComboOptions GetDoubles SetDoubles GetIndicators SetIndicators GetLayersWith SetLayersWith GetScan SetScan Peer GetPointing SetPointing HostScroll GetKeyParts SetKeyParts WatchLog GetPower GetBattery SetPower GetLightPower SetLightPower GetIndicatorLevels SetIndicatorLevels FindSensors GetPointers SetPointers GetWireless Wireless ForgetOtherHalf GetDisplay SetDisplay GetDisplayLook SetDisplayLook GetDisplayPicture SetDisplayPicture GetTapDance SetTapDance GetEncoders SetEncoders GetLayerLights SetLayerLights GetLightsOff SetLightsOff
+enum Response: Ok Error Info Hardware LayerCount Actions HoldTapProfiles Combos Macro Meta Layout SplitStatus Lighting LayerColors MacroName LetterRows MoreWiring ComboOptions Doubles Indicators LayersWith Scan Pointing KeyParts Power Battery LightPower IndicatorLevels Sensors Pointers Wireless Display DisplayLook DisplayPicture TapDance Encoders LayerLights LightsOff
 enum Error: Malformed OutOfRange UnusablePin ReservedPin DuplicatePin TooManyKeys Full Unsupported Storage NotConnected
-enum Event: Key Probe Resolved Layers Peer Scroll Log
+enum Event: Key Probe Resolved Layers Peer Scroll Log LightsChanged
 enum DeviceMessage: Response Event
 struct Info: protocol firmware mcu usable_pins max_keys max_layers uid
 enum Mcu: Rp2040 Rp2350 Nrf52840 Simulated
@@ -17,7 +17,7 @@ enum SplitSync: Unknown Same Behind Ahead Conflict
 enum Contact: Ground Supply Link
 struct LightingConfig: pin order limit leds keys underglow
 struct LightZone: effect hue sat val speed
-enum LayerLight: Base Tint Own
+enum LayerLight: Base Tint Own Keys
 struct Led: key x y
 enum ColorOrder: Grb Rgb
 enum Effect: Off Solid Breathing Rainbow Reactive Ripple
@@ -44,8 +44,9 @@ struct DisplayLook: brightness text_size dim_after_s off_after_s portrait pictur
 struct DisplayPicture: width height bits
 struct DisplayStatus: config found
 enum Action: Transparent Basic HoldTap TapDance
-enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom MouseButtons MouseMove MouseWheel Pointing Wireless OneShotKey OneShotLayer StepLayer
+enum Basic: None Key Mods ModKey Consumer MomentaryLayer ToggleLayer ToLayer OneShotMods Macro Custom MouseButtons MouseMove MouseWheel Pointing Wireless OneShotKey OneShotLayer StepLayer Lighting
 enum LayerStep: Next Previous NextAround PreviousAround
+enum LightKey: Toggle NextEffect PreviousEffect Brighter Dimmer NextHue PreviousHue MoreColor LessColor Faster Slower
 enum Wireless: Profile NextProfile PreviousProfile ForgetProfile PreferUsb PreferBluetooth ToggleOutput
 struct HoldTapProfile: flavor tapping_term_ms require_prior_idle_ms
 enum HoldTapFlavor: TapPreferred Balanced HoldPreferred

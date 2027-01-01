@@ -58,6 +58,44 @@ pub enum Basic {
     /// that goes through the layers. All other toggled layers go off, as
     /// with [`Basic::ToLayer`].
     StepLayer(LayerStep),
+    /// Changes what the lights show; see [`crate::Engine::take_light_keys`].
+    Lighting(LightKey),
+}
+
+/// What a [`Basic::Lighting`] key does when pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightKey {
+    /// Switch the lights off, and on again as they were.
+    Toggle,
+    NextEffect,
+    PreviousEffect,
+    Brighter,
+    Dimmer,
+    /// The colour further along the rainbow, and back.
+    NextHue,
+    PreviousHue,
+    /// A stronger colour, or one closer to white.
+    MoreColor,
+    LessColor,
+    Faster,
+    Slower,
+}
+
+impl LightKey {
+    /// In the order of their numbers, by which the halves of a split name them.
+    pub const ALL: [LightKey; 11] = [
+        LightKey::Toggle,
+        LightKey::NextEffect,
+        LightKey::PreviousEffect,
+        LightKey::Brighter,
+        LightKey::Dimmer,
+        LightKey::NextHue,
+        LightKey::PreviousHue,
+        LightKey::MoreColor,
+        LightKey::LessColor,
+        LightKey::Faster,
+        LightKey::Slower,
+    ];
 }
 
 /// Where a [`Basic::StepLayer`] key goes.

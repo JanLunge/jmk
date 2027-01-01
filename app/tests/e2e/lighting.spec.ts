@@ -205,6 +205,60 @@ test('a layer has lights of its own', async ({ page }) => {
   await expect(page.locator('[data-test=colour-underglow]')).toHaveValue('#ff0000')
 })
 
+test('keys change the lights, and a held layer shows which keys it changes', async ({ page }) => {
+  await openDemo(page, 'knobpad')
+  await runWizard(page, { knob: true })
+  // The strip has more lights than are set up.
+  const colors = () => page.locator('[data-test=strip] .bulb').evaluateAll((bulbs) => bulbs.slice(0, 4).map((bulb) => bulb.getAttribute('data-color')))
+  const press = async (key: number) => {
+    await virtualKeys(page).nth(key).dispatchEvent('pointerdown')
+    await page.waitForTimeout(60)
+    await page.dispatchEvent('body', 'pointerup')
+  }
+  await page.click('[data-test=nav-lighting]')
+  await page.click('[data-test=first-mode-keys]')
+  await page.selectOption('[data-test=light-pin]', { label: 'GP16' })
+  await page.fill('[data-test=light-count]', '4')
+  await page.click('[data-test=light-on]')
+  await page.click('[data-test=effect-keys-Solid]')
+  await page.locator('[data-test=colour-keys]').fill('#ff0000')
+
+  // The first key holds layer 1, the second switches the lights off and on, the third does something else there.
+  const put = async (pos: number, tab: string, choice: string) => {
+    await page.locator(`[data-test=keymap-board] [data-pos="${pos}"]`).dispatchEvent('pointerdown')
+    await page.dispatchEvent('body', 'pointerup')
+    await page.click(`[data-test=tab-${tab}]`)
+    await page.click(`[data-test=${choice}]`)
+  }
+  await page.click('[data-test=nav-keymap]')
+  await page.click('[data-test=add-layer]')
+  await put(2, 'lights', 'light-NextHue')
+  await page.click('[data-test=layer-0]')
+  await put(0, 'layers', 'layer-hold-1')
+  await put(1, 'lights', 'light-Toggle')
+  await expect(page.locator('[data-test=action-description]')).toHaveText('Lights on or off')
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/light-keys.png` })
+
+  await page.click('[data-test=nav-lighting]')
+  await page.click('[data-test=light-layer-1]')
+  await page.click('[data-test=layer-light-Keys]')
+  await saved(page)
+  await showBench(page)
+  await virtualKeys(page).first().dispatchEvent('pointerdown')
+  await expect.poll(async () => (await colors()).map((color) => color !== '#000000')).toEqual([false, false, true, false])
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/layer-keys.png` })
+  await page.dispatchEvent('body', 'pointerup')
+  await expect.poll(async () => new Set(await colors()).size).toBe(1)
+
+  // Switched off with the key; the app says so and can switch them on again.
+  await press(1)
+  await expect(page.locator('[data-test=lights-off]')).toBeVisible()
+  expect(new Set(await colors())).toEqual(new Set(['#000000']))
+  await page.click('[data-test=lights-back-on]')
+  await expect(page.locator('[data-test=lights-off]')).toHaveCount(0)
+  await expect.poll(async () => (await colors())[0]).not.toBe('#000000')
+})
+
 test('split keyboard: the lights of both halves are set up from one editor', async ({ page }) => {
   await openDemo(page, 'split')
   await runSplitWizard(page)

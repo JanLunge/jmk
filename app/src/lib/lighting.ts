@@ -2,7 +2,7 @@
 // firmware's colour numbers map to what a screen shows.
 
 import { bounds, hasKey } from './layout'
-import type { ColorOrder, HardwareConfig, KeyGeometry, LayerLight, Led, LightingConfig, LightZone, Mcu, Pin } from './protocol'
+import type { Action, ColorOrder, HardwareConfig, KeyGeometry, LayerLight, Led, LightingConfig, LightZone, Mcu, Pin } from './protocol'
 import { UNDERGLOW } from './protocol'
 
 const span = (layout: KeyGeometry[]) => {
@@ -132,10 +132,23 @@ export function shown(rgb: number[]): string {
 /** Bytes as sent down the chain, back to red, green, blue. */
 export const fromWire = (order: ColorOrder, bytes: number[]): number[] => (order === 'Grb' ? [bytes[1], bytes[0], bytes[2]] : bytes)
 
+/** What lights start with: 30% brightness and a slow rainbow, each of 255. */
+export const FIRST_BRIGHTNESS = 77
+export const FIRST_SPEED = 20
+
+/** Whether a key does something else on `layer` than on the base layer. One that does nothing there does not count. */
+export function keyChanged(layers: Action[][], layer: number, pos: number): boolean {
+  const there = layers[layer]?.[pos]
+  if (!there || there === 'Transparent' || ('Basic' in there && there.Basic === 'None')) return false
+  return JSON.stringify(there) !== JSON.stringify(layers[0][pos])
+}
+
 /** What the lights show on a layer, as the firmware works it out. `color` is the layer's, for a tint. */
 export function zonesOn(light: LayerLight, base: Pick<LightingConfig, 'keys' | 'underglow'>, color: string | undefined): { keys: LightZone; underglow: LightZone } {
   if (typeof light === 'object') return light.Own
   const { keys, underglow } = base
+  // Which keys those are is up to `keyChanged`.
+  if (light === 'Keys' && color) return { keys: { ...keys, ...hexToHueSat(color), effect: 'Solid', val: keys.val || FIRST_BRIGHTNESS }, underglow }
   if (light === 'Base' || !color) return { keys, underglow }
   // A rainbow has every colour: in one it is steady.
   const tinted = (zone: LightZone): LightZone => ({ ...zone, ...hexToHueSat(color), effect: zone.effect === 'Rainbow' ? 'Solid' : zone.effect })

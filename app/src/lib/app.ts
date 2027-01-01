@@ -247,6 +247,11 @@ export function relink(): void {
     const partner = partnerOf(session)
     const linked = partner && isReadyHalf(session) && isReadyHalf(partner)
     session.client.mirror = linked ? partner.client : undefined
+    // A light key does the same on both halves.
+    session.client.onLights = () => {
+      session.settingsManager.lightsChanged()
+      if (linked) partner.settingsManager.lightsChanged()
+    }
     session.client.onMirrored = () => {
       if (!partner) return
       partner.stale = true

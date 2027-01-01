@@ -46,7 +46,8 @@ What has actually run on hardware:
 - finds the wiring from key presses: one pin per key, a matrix with or
   without diodes, a duplex matrix, or a mix of them on one board
 - rotary knobs, split keyboards over a serial cable, RGB underglow and
-  per-key lights, which can look different on each layer
+  per-key lights, which can look different on each layer or light only the
+  keys a layer changes, with keys for effect, colour and brightness
 - layers (also one further with each click of a knob), hold-tap, tap dance (one thing on one tap, another on two or more, and when held), combos (keys together or one after the other, per layer), one-shot modifiers, macros you can record
 - keymap editor: click or drag keys, or just type on your normal keyboard to
   fill in key after key

@@ -22,6 +22,7 @@ pub use action::{
     HoldTapFlavor,
     HoldTapProfile,
     LayerStep,
+    LightKey,
     MacroStep,
     MouseKeys,
     PointingKey,

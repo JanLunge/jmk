@@ -27,6 +27,7 @@ use jmk_core::{
     HoldTapFlavor,
     HoldTapProfile,
     LayerStep,
+    LightKey,
     MacroStep,
     Wireless,
 };
@@ -191,6 +192,7 @@ fn types() -> Vec<(&'static str, Shape)> {
         Action,
         Basic,
         LayerStep,
+        LightKey,
         Wireless,
         HoldTapProfile,
         HoldTapFlavor,

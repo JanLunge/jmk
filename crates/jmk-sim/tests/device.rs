@@ -1850,6 +1850,113 @@ fn a_layer_can_tint_the_lights_in_its_colour() {
     assert_ne!(rig.kb.pins().lights()[0], tinted[0]);
 }
 
+/// Key 0 does this, key 1 holds layer 1. Both keys and the underglow are red.
+fn light_key(key: jmk_core::LightKey) -> Rig {
+    use jmk_core::Basic;
+    let mut rig = lit_layers();
+    let actions = [Action::Basic(Basic::Lighting(key)), Action::Basic(Basic::MomentaryLayer(1))];
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: actions.into_iter().collect() });
+    rig.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Solid)));
+    rig.ok(Request::Save);
+    rig.run(30);
+    rig
+}
+
+#[test]
+fn a_key_switches_the_lights_off_and_on_and_that_is_kept() {
+    let mut rig = light_key(jmk_core::LightKey::Toggle);
+    let lit = rig.kb.pins().lights();
+    tap(&mut rig, 0);
+    assert_eq!(rig.kb.pins().lights(), [[0; 3]; 3]);
+    assert_eq!(rig.kb.request(Request::GetLightsOff), Response::LightsOff(true));
+    // Saved by itself once nothing more is pressed.
+    rig.run(3100);
+    rig.kb.reboot();
+    rig.run(50);
+    assert_eq!(rig.kb.request(Request::GetLightsOff), Response::LightsOff(true));
+    tap(&mut rig, 0);
+    assert_eq!(rig.kb.pins().lights(), lit);
+}
+
+#[test]
+fn keys_step_the_effect_colour_and_brightness() {
+    use jmk_core::LightKey;
+    let zone = |key: LightKey, taps: usize| {
+        let mut rig = light_key(key);
+        for _ in 0..taps {
+            tap(&mut rig, 0);
+        }
+        let Response::Lighting(config) = rig.kb.request(Request::GetLighting) else { panic!() };
+        assert_eq!(config.keys, config.underglow);
+        config.keys
+    };
+    let red = lighting(Effect::Solid, Effect::Solid).keys;
+    assert_eq!(zone(LightKey::NextEffect, 1).effect, Effect::Breathing);
+    assert_eq!(zone(LightKey::PreviousEffect, 1).effect, Effect::Ripple);
+    // Around, never to dark.
+    assert_eq!(zone(LightKey::NextEffect, 5), red);
+    assert_eq!(zone(LightKey::NextHue, 2).hue, red.hue + 16);
+    assert_eq!(zone(LightKey::PreviousHue, 1).hue, red.hue.wrapping_sub(8));
+    assert_eq!(zone(LightKey::LessColor, 1).sat, red.sat - 17);
+    assert_eq!(zone(LightKey::Dimmer, 1).val, red.val - 17);
+    assert_eq!(zone(LightKey::Dimmer, 30).val, 17);
+    assert_eq!(zone(LightKey::Brighter, 1).val, 255);
+}
+
+#[test]
+fn a_layer_can_light_the_keys_it_changes() {
+    let mut rig = light_key(jmk_core::LightKey::Toggle);
+    let mut lights = LayerLights::default();
+    lights[1] = LayerLight::Keys;
+    rig.ok(Request::SetLayerLights(lights));
+    // On layer 1 key 0 is the letter A, and key 1, which holds it, see-through.
+    rig.ok(Request::SetActions {
+        layer: 1,
+        pos: 0,
+        actions: [Action::key(4), Action::Transparent].into_iter().collect(),
+    });
+    let base = rig.kb.pins().lights();
+    rig.kb.set_key(1, true);
+    rig.run(50);
+    let held = rig.kb.pins().lights();
+    assert!(held[0] != [0; 3] && held[0] != base[0], "{held:?}");
+    assert_eq!(held[1], [0; 3]);
+    assert_eq!(held[2], base[2]);
+    // The same as on the base, or nothing, is no reason to light up.
+    let toggle = Action::Basic(jmk_core::Basic::Lighting(jmk_core::LightKey::Toggle));
+    for same in [toggle, Action::NONE] {
+        rig.ok(Request::SetActions { layer: 1, pos: 0, actions: [same].into_iter().collect() });
+        rig.run(50);
+        assert_eq!(rig.kb.pins().lights()[0], [0; 3]);
+    }
+    rig.kb.set_key(1, false);
+    rig.run(50);
+    assert_eq!(rig.kb.pins().lights(), base);
+}
+
+#[test]
+fn a_light_key_on_a_layer_shows_what_it_does() {
+    use jmk_core::{
+        Basic,
+        LightKey,
+    };
+    let mut rig = light_key(LightKey::Toggle);
+    let mut lights = LayerLights::default();
+    lights[1] = LayerLight::Keys;
+    rig.ok(Request::SetLayerLights(lights));
+    let hue = Action::Basic(Basic::Lighting(LightKey::NextHue));
+    rig.ok(Request::SetActions { layer: 1, pos: 0, actions: [hue].into_iter().collect() });
+    rig.kb.set_key(1, true);
+    rig.run(50);
+    assert_eq!(rig.kb.pins().lights()[1], [0; 3]);
+    tap(&mut rig, 0);
+    let shown = rig.kb.pins().lights();
+    assert_eq!(shown[0], shown[1]);
+    assert_ne!(shown[1], [0; 3]);
+    rig.run(2000);
+    assert_eq!(rig.kb.pins().lights()[1], [0; 3]);
+}
+
 #[test]
 fn lights_that_are_given_up_go_dark() {
     // A chain keeps the colours it was last sent: issue #13, where the light
@@ -1979,6 +2086,39 @@ fn the_lights_of_each_layer_follow_to_the_other_half() {
     run_both(&mut left, &mut right, 1500);
     assert_eq!(right.kb.request(Request::GetLayerLights), Response::LayerLights(lights));
     assert_eq!((split_status(&mut left).sync, split_status(&mut right).sync), (SplitSync::Same, SplitSync::Same));
+}
+
+#[test]
+fn a_light_key_on_either_half_changes_both() {
+    use jmk_core::{
+        Basic,
+        LightKey,
+    };
+    // Key 1 of the right half is position 4.
+    for (on_left, key, pos) in [(true, 0, 0), (false, 1, 4)] {
+        let (mut left, mut right) = saved_pair();
+        let toggle = Action::Basic(Basic::Lighting(LightKey::Toggle));
+        for half in [&mut left, &mut right] {
+            half.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Solid)));
+            half.ok(Request::SetActions { layer: 0, pos, actions: [toggle].into_iter().collect() });
+            half.ok(Request::Save);
+        }
+        run_both(&mut left, &mut right, 1500);
+        for down in [true, false] {
+            if on_left { &mut left } else { &mut right }.kb.set_key(key, down);
+            run_both(&mut left, &mut right, 60);
+        }
+        for half in [&mut left, &mut right] {
+            assert_eq!(half.kb.request(Request::GetLightsOff), Response::LightsOff(true));
+        }
+        // Both save it and still agree.
+        run_both(&mut left, &mut right, 5000);
+        assert_eq!((split_status(&mut left).sync, split_status(&mut right).sync), (SplitSync::Same, SplitSync::Same));
+        for mut half in [left, right] {
+            half.kb.reboot();
+            assert_eq!(half.kb.request(Request::GetLightsOff), Response::LightsOff(true));
+        }
+    }
 }
 
 #[test]
