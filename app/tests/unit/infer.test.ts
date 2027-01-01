@@ -637,6 +637,19 @@ describe('keys that open when pressed', () => {
   })
 })
 
+it('keys handed over in the middle of a press leave nothing behind', () => {
+  let now = 0
+  const collector = new KeyCollector(() => now)
+  collector.update([])
+  now = 600
+  const [one, other]: Contact[] = [{ Link: { driven: 2, sensed: 5 } }, { Link: { driven: 5, sensed: 2 } }]
+  collector.update([one])
+  expect(collector.take()).toHaveLength(1)
+  now = 650
+  // The second way round of a key without a diode, seen a moment later.
+  expect(() => collector.update([one, other])).not.toThrow()
+})
+
 describe('a knob added after the setup', () => {
   const matrix = { matrix: { Matrix: { rows: [2, 3], cols: [4, 5], diodes: 'Col2Row' as const } }, reserved_pins: [], debounce_ms: 5, encoders: [], split: 'None' as const }
   const direct = { ...matrix, matrix: { Direct: { pins: [2, 3], active_high: false } } }

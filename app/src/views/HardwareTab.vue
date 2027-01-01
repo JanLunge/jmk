@@ -10,7 +10,7 @@ import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
 import DisplayCard from '../components/DisplayCard.vue'
 import { app, attempt, cabled, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
-import { planAddedKey, planAddedKnob } from '../lib/addkey'
+import { planAddedKey, planAddedKnob, withoutKnob } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { boardsFor, encoderLabel, findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { encoderContacts, encoderPins, KeyCollector, KnobFinder } from '../lib/collector'
@@ -20,7 +20,7 @@ import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../li
 import { ENCODERS_PROTOCOL, PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
 import { ANALOG_PINS, LIMITS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, addKnob, canDisplay, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, removeKnob, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { canDisplay, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, rewire, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -169,13 +169,11 @@ const addingWhat = ref<'key' | 'knob'>('key')
 let collector: KeyCollector | undefined
 let finder: KnobFinder | undefined
 let knobContacts: [Contact, Contact] | undefined
-/** What to do once the key just pressed is let go: still held, it would type on the changed wiring. */
-let onRelease: (() => Promise<void>) | undefined
 
 /** Why keys and knobs cannot be added here right now, in the user's words. */
 const cannotAdd = computed(() => {
   if (overCable) return 'This half is reached through the other one. Plug it in by USB to add to it.'
-  if (role(props.session) !== 'single' && !otherHalf.value) return 'Connect the other half too: the two halves number their keys together.'
+  if (missingPartner.value) return 'Connect the other half too: the two halves number their keys together.'
   return ''
 })
 
@@ -204,7 +202,6 @@ async function startAdding(what: 'key' | 'knob') {
 
 async function stopAdding() {
   props.session.client.onProbe = () => {}
-  collector = finder = knobContacts = onRelease = undefined
   if (adding.value === 'idle') return
   adding.value = 'idle'
   await props.session.client.stopProbe().catch(() => {})
@@ -214,7 +211,6 @@ async function stopAdding() {
 async function applyAdded(work: () => Promise<unknown>, message: string) {
   adding.value = 'applying'
   props.session.client.onProbe = () => {}
-  collector = finder = knobContacts = onRelease = undefined
   // Changing the wiring ends the detection by itself; otherwise end it here.
   const done = await attempt(async () => {
     await props.session.client.stopProbe()
@@ -239,25 +235,22 @@ async function onAddProbe(contacts: Contact[]) {
     }
     knobContacts = found
     collector.setKnobContacts([...hardware.value.encoders.flatMap(encoderContacts), ...found])
-    collector.keys.splice(0)
+    collector.take()
     adding.value = 'press'
     return
   }
   if ((adding.value !== 'key' && adding.value !== 'press') || !collector) return
   collector.update(contacts)
-  if (onRelease) return collector.active.size ? undefined : onRelease()
+  // Read once it is let go: still held, a key would type on the changed wiring.
+  if (collector.active.size) return
+  const [key] = collector.take()
   if (collector.confused) {
     collector.confused = false
     addProblem.value = adding.value === 'key' ? 'That did not look like one key. Press only the missing key.' : 'That did not look like one key. Press only the knob.'
     return
   }
-  const key = collector.keys[0]
   if (!key) return
-  collector.keys.splice(0)
-  if (adding.value === 'press') {
-    onRelease = () => finishKnob(key)
-    return
-  }
+  if (adding.value === 'press') return finishKnob(key)
   const plan = planAddedKey(hardware.value, key, moreWiringLimit(info.protocol))
   if (!plan.ok) {
     addProblem.value = plan.problem
@@ -268,11 +261,7 @@ async function onAddProbe(contacts: Contact[]) {
     addProblem.value = 'That key is already part of the keyboard. Press the one that is missing.'
     return
   }
-  onRelease = () =>
-    applyAdded(
-      () => addKey(props.session, plan, otherHalf.value),
-      'Key added. Under Keymap, give it something to do and move it into place with Edit layout.',
-    )
+  await applyAdded(() => rewire(props.session, plan, otherHalf.value), 'Key added. Under Keymap, give it something to do and move it into place with Edit layout.')
 }
 
 /** `press`: the key that pressing the knob is, if it is one. */
@@ -280,17 +269,16 @@ async function finishKnob(press?: KeySignature) {
   if (!knobContacts) return
   const plan = planAddedKnob(hardware.value, knobContacts, press, moreWiringLimit(info.protocol))
   if (!plan.ok) {
-    onRelease = undefined
     addProblem.value = plan.problem
     return
   }
-  await applyAdded(() => addKnob(props.session, plan, otherHalf.value), 'Knob added. It changes the volume; under Keymap, give it something else to do.')
+  await applyAdded(() => rewire(props.session, plan, otherHalf.value), 'Knob added. It changes the volume; under Keymap, give it something else to do.')
 }
 
 const removing = ref(false)
 async function takeOutKnob(index: number) {
   removing.value = true
-  await attempt(() => removeKnob(props.session, index, otherHalf.value))
+  await attempt(() => rewire(props.session, withoutKnob(hardware.value, index), otherHalf.value))
   removing.value = false
 }
 onBeforeUnmount(stopAdding)
@@ -304,8 +292,8 @@ const otherHalf = computed(() => {
   const partner = partnerOf(props.session)
   return partner && !partner.closed ? partner : undefined
 })
-/** A half whose other half is not here: erasing it alone leaves the other one waiting for it. */
-const erasesOneHalf = computed(() => role(props.session) !== 'single' && !otherHalf.value)
+/** A half whose other half is not here. */
+const missingPartner = computed(() => role(props.session) !== 'single' && !otherHalf.value)
 
 async function factoryReset() {
   const done = await attempt(async () => {
@@ -647,7 +635,7 @@ async function toBootloader(erase = false) {
             </select>
           </label>
           <button
-            v-if="role(session) === 'single' || otherHalf"
+            v-if="!missingPartner"
             class="btn small ghost"
             :disabled="removing || adding !== 'idle'"
             :data-test="'remove-knob-' + index"
@@ -743,7 +731,7 @@ async function toBootloader(erase = false) {
         <div v-if="!overCable" class="row wrap">
           <button v-if="!confirmReset" class="btn danger" data-test="factory-reset" @click="confirmReset = true">Erase everything</button>
           <template v-else>
-            <span v-if="erasesOneHalf" data-test="factory-reset-one-half">
+            <span v-if="missingPartner" data-test="factory-reset-one-half">
               Only this half is here, so only it is erased. The other half keeps waiting for it until it is erased too: plug it in
               first to erase both.
             </span>

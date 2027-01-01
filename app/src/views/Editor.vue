@@ -353,10 +353,7 @@ watch(conflict, async (now) => {
 
 onMounted(async () => {
   // The other half's editor changed the keymap they share.
-  if (props.session.stale) {
-    await attempt(() => refresh(props.session))
-    props.session.stale = false
-  }
+  if (props.session.stale) await attempt(() => refresh(props.session))
   props.session.settingsManager.startHistory()
   // A virtual keyboard types into nothing of this computer's: its keys are read from what it sends.
   if (virtualKeys) stopHearing = hearVirtual(tryout, () => [props.session.id, partner.value?.id])

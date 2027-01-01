@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { KeyCollector, KnobFinder } from '../../src/lib/collector'
-import { planAddedKey, planAddedKnob } from '../../src/lib/addkey'
-import { addSession, app, openFarHalf, partnerOf, reconcile } from '../../src/lib/app'
+import { planAddedKey, planAddedKnob, withoutKnob } from '../../src/lib/addkey'
+import { addSession, app, openFarHalf, pairUp, partnerOf, reconcile, saveAll } from '../../src/lib/app'
 import { chooseLink, findWires } from '../../src/lib/cable'
 import { inferWiring, signatureOf } from '../../src/lib/infer'
 import { DEMOS } from '../../src/lib/demos'
@@ -13,7 +13,7 @@ import { keymapPoster } from '../../src/lib/poster'
 import { layerHex, onWith } from '../../src/lib/layers'
 import { gridLayout } from '../../src/lib/layout'
 import { parseDefinition } from '../../src/lib/definition'
-import { addKey, addKnob, alignHalves, applyDefinition, canTuneCombos, knobPositions, setCombos, needsRestart, save, setIndicators, setLayerWith, setLighting, openSession, removeKnob, setAction, setLetterRows, setHardware, setLayerCount, starterLayout, setLayout, type Session } from '../../src/lib/session'
+import { alignHalves, applyDefinition, canTuneCombos, knobPositions, setCombos, needsRestart, save, setIndicators, setLayerWith, setLighting, openSession, rewire, setAction, setLetterRows, setHardware, setLayerCount, starterLayout, setLayout, type Session } from '../../src/lib/session'
 import { CHEAPINO } from './cheapino'
 import { starterAction } from './keys'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -114,7 +114,7 @@ describe('a key that was missed during setup', () => {
     const plan = planAddedKey(session.settings.hardware, key)
     if (!plan.ok) throw new Error(plan.problem)
     expect(plan.rewired).toBe(true)
-    expect(await during(addKey(session, plan))).toBe(2)
+    await during(rewire(session, plan))
     expect(session.settings.hardware.matrix).toEqual({ Matrix: { rows: [16, 17], cols: [18, 19, 20], diodes: 'Col2Row' } })
     // The second row moved from positions 2, 3 to 3, 4 and kept its letters.
     expect(session.settings.layers[0].slice(0, 5)).toEqual([starterAction(0), starterAction(1), 'Transparent', starterAction(2), starterAction(3)])
@@ -472,18 +472,23 @@ describe('lights', () => {
   })
 })
 
+/** Two halves of 20 keys each on one cable, set up as far as their wiring. */
+async function splitHalves(uid: number, encoders: [number, number][] = []) {
+  const demo = DEMOS.find((d) => d.id === 'split')!
+  const transports = demo.halves.map((half, i) => new VirtualTransport(half.label, { ...half.wiring, encoders }, uid + i))
+  VirtualTransport.connect(transports[0], transports[1])
+  const [left, right] = [await during(openSession(transports[0])), await during(openSession(transports[1]))]
+  const matrix = { Matrix: { rows: [2, 3, 4, 5], cols: [6, 7, 8, 9, 10], diodes: 'Col2Row' as const } }
+  const base = { matrix, reserved_pins: [], debounce_ms: 5, encoders: [] }
+  const link = { Uart: { tx: 0, rx: 1 } }
+  await during(setHardware(left, { ...base, split: { Half: { link, offset: 0 } } }))
+  await during(setHardware(right, { ...base, split: { Half: { link, offset: 20 } } }))
+  return { transports, left, right, link, half: starterLayout(left.settings.hardware) }
+}
+
 describe('virtual split keyboard', () => {
   it('lets either half type for both and keeps their keymaps the same', async () => {
-    const demo = DEMOS.find((d) => d.id === 'split')!
-    const transports = demo.halves.map((half, i) => new VirtualTransport(half.label, half.wiring, 200 + i))
-    VirtualTransport.connect(transports[0], transports[1])
-    const [left, right] = [await during(openSession(transports[0])), await during(openSession(transports[1]))]
-    const matrix = { Matrix: { rows: [2, 3, 4, 5], cols: [6, 7, 8, 9, 10], diodes: 'Col2Row' as const } }
-    const base = { matrix, reserved_pins: [], debounce_ms: 5, encoders: [] }
-    const link = { Uart: { tx: 0, rx: 1 } }
-    await during(setHardware(left, { ...base, split: { Half: { link, offset: 0 } } }))
-    await during(setHardware(right, { ...base, split: { Half: { link, offset: 20 } } }))
-    const half = starterLayout(left.settings.hardware)
+    const { transports, left, right, half } = await splitHalves(200)
     await during(setLayout(left, [...half, ...half]))
     await during(setAction(left, 0, 0, starterAction(0)))
     await during(setAction(left, 0, 20, starterAction(1)))
@@ -574,19 +579,11 @@ describe('virtual split keyboard', () => {
 
 describe('a knob added to the first half of a split', () => {
   it('moves the other half along, and back when it is taken out', { timeout: 20_000 }, async () => {
-    const demo = DEMOS.find((d) => d.id === 'split')!
-    const transports = demo.halves.map((half, i) => new VirtualTransport(half.label, { ...half.wiring, encoders: [[11, 12]] }, 240 + i))
-    VirtualTransport.connect(transports[0], transports[1])
-    const [left, right] = [await during(openSession(transports[0])), await during(openSession(transports[1]))]
-    const matrix = { Matrix: { rows: [2, 3, 4, 5], cols: [6, 7, 8, 9, 10], diodes: 'Col2Row' as const } }
-    const base = { matrix, reserved_pins: [], debounce_ms: 5, encoders: [] }
-    const link = { Uart: { tx: 0, rx: 1 } }
-    await during(setHardware(left, { ...base, split: { Half: { link, offset: 0 } } }))
-    await during(setHardware(right, { ...base, split: { Half: { link, offset: 20 } } }))
-    const half = starterLayout(left.settings.hardware)
-    left.client.mirror = right.client
-    left.client.onMirrored = () => void (right.stale = true)
-    await during(setLayout(left, [...half, ...half.map((key) => ({ ...key, x: key.x + 1000 }))]))
+    const { transports, left, right, link, half } = await splitHalves(240, [[11, 12]])
+    left.setup = right.setup = false
+    for (const each of [left, right]) await during(setLayout(each, [...half, ...half.map((key) => ({ ...key, x: key.x + 1000 }))]))
+    app.sessions = [left, right]
+    pairUp(left, right)
     await during(setAction(left, 0, 20, starterAction(1)))
     await during(setLetterRows(left, [[0, 1, 20, 21], [], []]))
     await during(setLighting(right, { ...right.settings.lighting, pin: 16, leds: [{ key: 20, x: 0, y: 0 }, { key: 255, x: 0, y: 0 }] }))
@@ -595,8 +592,8 @@ describe('a knob added to the first half of a split', () => {
 
     const plan = planAddedKnob(left.settings.hardware, [{ Ground: 11 }, { Ground: 12 }])
     if (!plan.ok) throw new Error(plan.problem)
-    await expect(addKnob(left, plan)).rejects.toThrow(/other half has to be connected/)
-    await during(addKnob(left, plan, right))
+    await expect(rewire(left, plan)).rejects.toThrow(/other half has to be connected/)
+    await during(rewire(left, plan, right))
     expect(knobPositions(left)).toEqual([20])
     expect(right.settings.hardware.split).toEqual({ Half: { link, offset: 22 } })
     expect(left.settings.layout).toHaveLength(42)
@@ -616,11 +613,23 @@ describe('a knob added to the first half of a split', () => {
     advanceVirtualTime(30)
     expect(JSON.stringify(left.typed)).toContain(String(0xe9))
 
-    await during(removeKnob(left, 0, right))
+    await during(rewire(left, withoutKnob(left.settings.hardware, 0), right))
     expect(right.settings.hardware.split).toEqual({ Half: { link, offset: 20 } })
     expect(left.settings.letterRows[0]).toEqual([0, 1, 20, 21])
     expect(left.settings.layers[0][20]).toEqual(starterAction(1))
     expect((await during(right.client.lighting())).leds.map((led) => led.key)).toEqual([20, 255])
+
+    // On the second half, while the first one's editor is the open one: what
+    // was just changed there stays, and saving there keeps the knob.
+    await during(setAction(left, 0, 1, starterAction(9)))
+    await during(rewire(right, plan, left))
+    await during(saveAll(left))
+    expect(knobPositions(right)).toEqual([40])
+    for (const half of [left, right]) {
+      expect(await during(half.client.layout())).toHaveLength(42)
+      const actions = await during(half.client.actions(0, 42))
+      expect([actions[1], actions[20], actions[41]]).toEqual([starterAction(9), starterAction(1), { Basic: { Consumer: 0xe9 } }])
+    }
   })
 })
 
