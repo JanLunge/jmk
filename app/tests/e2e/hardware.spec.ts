@@ -1,6 +1,6 @@
 // The hardware tab: wirings the setup finds, knobs, keys added later and access to the keyboard on Linux.
 import { expect, test } from '@playwright/test'
-import { assign, giveLetters, hold, pastTappingTerm, release, openDemo, probingSettled, runWizard, saved, scanned, skipArranging, tap, transitionsDone, typed } from './helpers'
+import { assign, giveLetters, hold, pastTappingTerm, release, openDemo, probingSettled, runWizard, saved, skipArranging, tap, transitionsDone, turnKnob, typed } from './helpers'
 
 test('knob pad: direct wiring and a rotary encoder', async ({ page }) => {
   await openDemo(page, 'knobpad')
@@ -143,10 +143,7 @@ test('a knob skipped during setup is added afterwards, and taken out again', asy
   await page.click('[data-test=add-knob]')
   await probingSettled(page)
   if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/knob-turn.png` })
-  for (let i = 0; i < 4; i++) {
-    await page.click('[data-test=knob-cw-0]')
-    await scanned(page, 140)
-  }
+  await turnKnob(page)
   await expect(page.locator('[data-test=add-knob-listening]')).toContainText('Now press the knob')
   if (process.env.SHOTS) await card.screenshot({ path: `${process.env.SHOTS}/knob-press.png` })
   // Pressing it is a key the keyboard has already.

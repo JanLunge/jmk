@@ -189,6 +189,12 @@ export class KeyCollector {
     this.last = to
   }
 
+  /** Hand over the keys found so far and start with none. */
+  take(): KeySignature[] {
+    this.last = undefined
+    return this.keys.splice(0)
+  }
+
   remove(index: number) {
     this.keys.splice(index, 1)
     this.last = undefined

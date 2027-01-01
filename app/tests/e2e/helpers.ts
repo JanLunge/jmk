@@ -13,7 +13,7 @@ export async function showBench(page: Page) {
 // Nothing in the page marks that moment, so these helpers keep the time.
 
 /** Time for the virtual keyboard to scan a key that went down or came up (scanning and debouncing). */
-export const scanned = (page: Page, ms: number) => page.waitForTimeout(ms)
+const scanned = (page: Page, ms: number) => page.waitForTimeout(ms)
 
 /** Hold a key of the virtual keyboard in front for a moment. */
 export async function tap(page: Page, key: number, holdMs = 110) {
@@ -141,6 +141,14 @@ export async function giveLetters(page: Page) {
   await saved(page)
 }
 
+/** Turn the knob of the virtual keyboard clockwise, far enough to be found. */
+export async function turnKnob(page: Page) {
+  for (let i = 0; i < 4; i++) {
+    await page.click('[data-test=knob-cw-0]')
+    await scanned(page, 140) // each step of the knob is read on its own
+  }
+}
+
 /** Click through the setup wizard for the keyboard in front, pressing every key. */
 export async function runWizard(page: Page, options: SetupOptions = {}) {
   await expect(page.locator('[data-test=found]')).toBeVisible()
@@ -150,10 +158,7 @@ export async function runWizard(page: Page, options: SetupOptions = {}) {
   await expect(page.locator('[data-test=count]')).toContainText(`${count} key`)
   if (options.knob) {
     await special(page, 'find-knob')
-    for (let i = 0; i < 4; i++) {
-      await page.click('[data-test=knob-cw-0]')
-      await scanned(page, 140) // each step of the knob is read on its own
-    }
+    await turnKnob(page)
     await expect(page.locator('.knobs .chip')).toContainText('knob 1')
   }
   await page.click('[data-test=next]')

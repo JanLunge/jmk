@@ -6,12 +6,12 @@ import { DEMOS } from '../../src/lib/demos'
 import { newDisplay } from '../../src/lib/display'
 import { i2cTrackpadWiring, newPointer } from '../../src/lib/pointers'
 import {
-  addKey,
   changePointer,
   openSession,
   readSettings,
   removePointer,
   save,
+  rewire,
   setAction,
   setCombos,
   setDisplay,
@@ -214,7 +214,7 @@ it('takes back an added key, with its wiring', async () => {
   const plan = planAddedKey(session.settings.hardware, { kind: 'link', driven: 16, sensed: 21, diode: true })
   if (!plan.ok) throw new Error(plan.problem)
   expect(plan.rewired).toBe(true)
-  await during(addKey(session, plan))
+  await during(rewire(session, plan))
   await rest()
   const after = await held(session)
   expect(after.hardware).not.toEqual(before.hardware)

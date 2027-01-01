@@ -3,7 +3,7 @@
 // to its flash when the user saves.
 
 import { markRaw, reactive, type Raw } from 'vue'
-import { withoutKnob, type AddPlan, type KnobPlan } from './addkey'
+import type { AddPlan, KnobPlan, withoutKnob } from './addkey'
 import { BOARDS, findBoard, type Board } from './boards'
 import { encoderPins } from './collector'
 import { pointerPins, POINTERS_PROTOCOL, withFoundTrackpads } from './pointers'
@@ -486,6 +486,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
 /** Read the whole configuration back from the keyboard. Undo starts afresh from it. */
 export async function refresh(session: Session): Promise<void> {
   await session.settingsManager.inTurn(() => readSettings(session))
+  session.stale = false
   session.settingsManager.forgetSteps()
 }
 
@@ -783,26 +784,20 @@ export function setMacroName(session: Session, index: number, name: string): Pro
   return session.settingsManager.set('macroNames', replaced(session.settings.macroNames, index, fitName(name)))
 }
 
-/** What changes when positions are added or taken out, in this half's own numbering. */
-interface Renumbering {
-  hardware: HardwareConfig
-  /** Where a position ends up; undefined for one that is gone. */
-  move: (old: number) => number | undefined
-  /** Change the picture and the base layer, both in the new numbering already. `at` turns a position of this half into one of the keyboard. */
-  fill?: (layout: KeyGeometry[], base: Action[], at: (own: number) => number) => void
-}
-
 /**
- * Give this board's positions new numbers, in everything that names a key by
- * its number. The halves of a split number their keys one after the other, so
- * there the other half's wiring (`partner`) follows.
+ * Add a key or knob found after the setup, or take a knob out (`withoutKnob`;
+ * the key that pressing it is stays). Everything that names a key by its
+ * number moves along. The halves of a split number their keys one after the
+ * other, so a split needs its other half (`partner`), whose wiring follows.
  */
-async function renumber(session: Session, { hardware, move, fill }: Renumbering, partner?: Session): Promise<void> {
+export async function rewire(session: Session, plan: Extract<AddPlan | KnobPlan, { ok: true }> | ReturnType<typeof withoutKnob>, partner?: Session): Promise<void> {
+  const { hardware, move } = plan
   const before = session.settings.hardware
   const offset = splitOffset(before)
   if (before.split !== 'None' && !partner) throw new Error('The other half has to be connected too: the two halves number their keys together.')
-  // What another half changed since is read first: its lights name keys by number too.
-  if (partner?.stale) await refresh(partner)
+  const halves = partner ? [session, partner] : [session]
+  // What was changed on the other half since is read first, or it would be overwritten.
+  for (const half of halves) if (half.stale) await refresh(half)
   const moved = (old: number): number | undefined => {
     if (old < offset) return old
     const to = move(old - offset)
@@ -826,7 +821,26 @@ async function renumber(session: Session, { hardware, move, fill }: Renumbering,
 
   const layout = renumbered(session.settings.layout, (): KeyGeometry => ({ ...NO_KEY }))
   const layers = session.settings.layers.map((layer) => renumbered(layer, (): Action => 'Transparent'))
-  fill?.(layout, layers[0], (own) => offset + own)
+  if ('pos' in plan) {
+    const pos = offset + plan.pos
+    if ('contacts' in plan) {
+      const press = plan.press === undefined ? undefined : offset + plan.press
+      // A key that the knob's contacts were taken for in the setup.
+      for (const contact of plan.contacts) {
+        layout[offset + contact] = { ...NO_KEY }
+        layers[0][offset + contact] = { Basic: 'None' }
+      }
+      if (press !== undefined && !hasKey(layout[press])) layout[press] = freeSpot(layout, hardware, press)
+      const own = layout.slice(offset, pos)
+      layout[pos] = press !== undefined ? { ...layout[press] } : knobSpot(own.some(hasKey) ? own : layout)
+      // It changes the volume, as after the setup.
+      layers[0][pos] = { Basic: { Consumer: 0xea } }
+      layers[0][pos + 1] = { Basic: { Consumer: 0xe9 } }
+    } else {
+      if (hasKey(layout[pos])) throw new Error('That key is already part of the keyboard.')
+      layout[pos] = freeSpot(layout, hardware, pos)
+    }
+  }
   const combos = session.settings.combos.filter((combo) => still(combo.keys).length === combo.keys.length).map((combo) => ({ ...combo, keys: still(combo.keys) }))
   const letterRows = session.settings.letterRows.map(still)
 
@@ -844,7 +858,9 @@ async function renumber(session: Session, { hardware, move, fill }: Renumbering,
     if (shifts) await partner.settingsManager.setKeys({ hardware: far, lighting: farLights! }).catch(() => {})
     throw error
   }
-  for (const half of partner ? [session, partner] : [session]) {
+  // The other half was sent the keymap too; its editor may be the one that saves.
+  if (partner?.stale) await refresh(partner)
+  for (const half of halves) {
     half.pressed.clear()
     half.usedLayer.clear()
     // Each half tells how many positions the other one has.
@@ -852,65 +868,11 @@ async function renumber(session: Session, { hardware, move, fill }: Renumbering,
   }
 }
 
-/**
- * Add a key found after the setup. The keymap, layout and combos move along
- * with the wiring; the new key starts empty, like every key of a new
- * keyboard. Returns its position. A split needs its other half (`partner`).
- */
-export async function addKey(session: Session, plan: Extract<AddPlan, { ok: true }>, partner?: Session): Promise<number> {
-  const pos = splitOffset(session.settings.hardware) + plan.pos
-  await renumber(
-    session,
-    {
-      ...plan,
-      fill: (layout) => {
-        if (hasKey(layout[pos])) throw new Error('That key is already part of the keyboard.')
-        layout[pos] = freeSpot(session, layout, plan)
-      },
-    },
-    partner,
-  )
-  return pos
-}
-
-/**
- * Add a knob found after the setup, on the key that pressing it is, if there
- * is one. It changes the volume, as after the setup, and the press starts
- * empty if it is a new key.
- */
-export async function addKnob(session: Session, plan: Extract<KnobPlan, { ok: true }>, partner?: Session): Promise<void> {
-  await renumber(
-    session,
-    {
-      ...plan,
-      fill: (layout, base, at) => {
-        // A key that the knob's contacts were taken for in the setup.
-        for (const contact of plan.contacts) {
-          layout[at(contact)] = { ...NO_KEY }
-          base[at(contact)] = { Basic: 'None' }
-        }
-        if (plan.press !== undefined && !hasKey(layout[at(plan.press)])) {
-          layout[at(plan.press)] = freeSpot(session, layout, { hardware: plan.hardware, pos: plan.press })
-        }
-        const own = layout.slice(at(0), at(plan.pos))
-        layout[at(plan.pos)] = plan.press !== undefined ? { ...layout[at(plan.press)] } : knobSpot(own.some(hasKey) ? own : layout)
-        base[at(plan.pos)] = { Basic: { Consumer: 0xea } }
-        base[at(plan.pos + 1)] = { Basic: { Consumer: 0xe9 } }
-      },
-    },
-    partner,
-  )
-}
-
-/** Take out the knob at `index` of this board's list. The key that pressing it is stays. */
-export const removeKnob = (session: Session, index: number, partner?: Session): Promise<void> =>
-  renumber(session, withoutKnob(session.settings.hardware, index), partner)
-
 /** A place to draw an added key: its spot in the grid if that is empty, else under this half's keys. */
-function freeSpot(session: Session, layout: KeyGeometry[], { hardware, pos }: { hardware: HardwareConfig; pos: number }): KeyGeometry {
+function freeSpot(layout: KeyGeometry[], hardware: HardwareConfig, pos: number): KeyGeometry {
   const matrix = hardware.matrix
   const drawn = layout.filter(hasKey)
-  const offset = splitOffset(session.settings.hardware)
+  const offset = splitOffset(hardware)
   if (offset === 0 && matrix !== 'None' && 'Matrix' in matrix) {
     const cols = matrix.Matrix.cols.length
     const spot = { x: (pos % cols) * UNIT, y: Math.floor(pos / cols) * UNIT, w: UNIT, h: UNIT, r: 0 }
@@ -1093,7 +1055,6 @@ export async function alignHalves(from: Session, to: Session): Promise<boolean> 
   from.client.mirror = to.client.mirror = undefined
   try {
     if (to.stale) await refresh(to)
-    to.stale = false
     let changed = false
     const [first, second] = splitOffset(from.settings.hardware) <= splitOffset(to.settings.hardware) ? [from, to] : [to, from]
     const offset = localPositions(first.settings.hardware)
