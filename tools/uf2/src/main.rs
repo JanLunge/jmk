@@ -41,7 +41,13 @@ fn main() -> ExitCode {
     };
     let result = fs::read(input)
         .map_err(|e| format!("{input}: {e}"))
-        .and_then(|elf| pages(&elf).ok_or_else(|| format!("{input}: not a 32-bit little-endian ELF file")))
+        .and_then(|elf| {
+            let pages = pages(&elf).ok_or_else(|| format!("{input}: not a 32-bit little-endian ELF file"))?;
+            if !has_entry(&elf) {
+                return Err(format!("{input}: no program in it; was it linked without its linker script (link.x)?"));
+            }
+            Ok(pages)
+        })
         .and_then(|pages| fs::write(output, uf2(&pages, family)).map_err(|e| format!("{output}: {e}")));
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -50,6 +56,13 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the ELF file says where its program starts. Linked without the
+/// linker script, which `.cargo/config.toml` of each firmware asks for, it
+/// does not, and holds next to nothing: a board ignores such a file.
+fn has_entry(elf: &[u8]) -> bool {
+    elf.get(24..28).is_some_and(|entry| entry != [0; 4])
 }
 
 /// Flash contents by page address, taken from the PT_LOAD segments.

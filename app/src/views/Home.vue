@@ -100,6 +100,11 @@ async function install() {
   for (let waited = 0; back().length < expected && !failed(waited) && waited < 15_000; waited += 100) {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
+  // Gone quiet: no error, and no keyboard either. Not when Linux keeps the
+  // app from one that did come back; the note about that says what to do.
+  if (!problem && !back().length && !access.value?.blocked) {
+    problem = `The firmware was copied, but the ${expected > 1 ? 'boards have' : 'board has'} not come back as a keyboard. Unplug the USB cable and plug it back in.`
+  }
   if (problem && (arrivals.value.length || !back().length)) {
     installing.value = 'idle'
     installError.value = problem
@@ -297,9 +302,10 @@ const previews = computed(() =>
               </template>
             </div>
           </Transition>
+          <!-- Above the picture: below it, a small window hides it. -->
+          <p v-if="installError" class="note warn" data-test="install-error">{{ installError }}</p>
           <SplitPicture :boards="arriving" :kind="kind" :prompt="prompt" :boot="helping" cable="idle" @choose="choose" />
           <div class="below col">
-            <p v-if="installError" class="note warn">{{ installError }}</p>
             <Transition name="words" mode="out-in">
               <span v-if="act === 'choose'" key="choose" class="muted small">Click the one that is yours. Or just plug it in.</span>
               <div v-else-if="act === 'join'" key="join" class="col join">
