@@ -1,7 +1,7 @@
 // A keyboard written down as a file: what "Save as file" produces. Applying one to a keyboard configures it completely.
 
 import { fromPointing } from './pointers'
-import type { Action, Combo, Encoder, EncoderConfig, HardwareConfig, HoldTapProfile, KeyGeometry, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, Pointer, PointingConfig, TapDance } from './protocol'
+import type { Action, Combo, Encoder, EncoderConfig, HardwareConfig, HoldTapProfile, KeyGeometry, LayerLight, LightingConfig, MacroStep, MatrixConfig, Mcu, Pin, Pointer, PointingConfig, TapDance } from './protocol'
 
 /**
  * 2: a knob names its two contacts (`{ Ground: pin }` or a crossing of the
@@ -21,6 +21,8 @@ export interface Keymap {
   layerColors?: number[]
   /** Per layer: the layers, one bit each, that turn it on while all of them are on. */
   layersWith?: number[]
+  /** What the lights show on each layer, where any differs from the base. */
+  layerLights?: LayerLight[]
   /** What keys with a tap dance do, by its number. */
   tapDances?: TapDance[]
 }

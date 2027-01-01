@@ -45,8 +45,8 @@ use crate::display::{
     Screen,
 };
 use crate::lights::{
-    IndicatorLooks,
     Lights,
+    Looks,
 };
 use crate::link::{
     HostState,
@@ -503,10 +503,11 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             (false, theirs) => theirs,
         };
         self.shown = shown;
-        let looks = IndicatorLooks {
+        let looks = Looks {
             indicators: &config.indicators,
             levels: &config.indicator_levels,
             layer_colors: &config.layer_colors,
+            layer_lights: &config.layer_lights,
         };
         lights.tick(&config.lighting, looks, config.light_power, shown, now, split.clock(now, *leading), pins);
         let prober = match &mut self.mode {
@@ -535,7 +536,14 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     let pos = pos as u16;
                     *active_at = now;
                     if pressed {
-                        lights.key_pressed(&config.lighting, &config.layout, &config.key_parts, pos, now);
+                        lights.key_pressed(
+                            &config.lighting,
+                            &config.layer_lights,
+                            &config.layout,
+                            &config.key_parts,
+                            pos,
+                            now,
+                        );
                     }
                     if leads {
                         engine.key_event(config, &mut EngineOut { out, cursor }, pos, pressed, now);

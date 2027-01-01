@@ -13,7 +13,7 @@ import { keymapPoster } from '../../src/lib/poster'
 import { layerHex, onWith } from '../../src/lib/layers'
 import { gridLayout } from '../../src/lib/layout'
 import { parseDefinition } from '../../src/lib/definition'
-import { alignHalves, applyDefinition, canTuneCombos, knobPositions, setCombos, needsRestart, save, setIndicators, setLayerWith, setLighting, openSession, rewire, setAction, setLetterRows, setHardware, setLayerCount, starterLayout, setLayout, type Session } from '../../src/lib/session'
+import { alignHalves, applyDefinition, applyKeymap, canTuneCombos, exportKeymap, knobPositions, needsRestart, openSession, rewire, save, setAction, setCombos, setHardware, setIndicators, setLayerCount, setLayerLight, setLayerWith, setLayout, setLetterRows, setLighting, starterLayout, type Session } from '../../src/lib/session'
 import { CHEAPINO } from './cheapino'
 import { starterAction } from './keys'
 import { advanceVirtualTime, VirtualTransport } from '../../src/lib/transport'
@@ -430,6 +430,24 @@ describe('lights', () => {
 
     // A pin in use for keys is refused.
     await expect(during(session.client.setLighting({ ...session.settings.lighting, pin: 3 }))).rejects.toThrow('used twice')
+
+    // A layer has lights of its own, which a file carries along.
+    await during(setLayerCount(session, 2))
+    expect(exportKeymap(session).layerLights).toBeUndefined()
+    const blue = { effect: 'Solid' as const, hue: 172, sat: 255, val: 255, speed: 0 }
+    await during(setLayerLight(session, 1, { Own: { keys: blue, underglow: blue } }))
+    await during(setAction(session, 0, 0, { Basic: { MomentaryLayer: 1 } }))
+    transport.setKey(0, true)
+    advanceVirtualTime(60)
+    expect(session.lights[0]).toEqual([0, 0, 255])
+    transport.setKey(0, false)
+    advanceVirtualTime(60)
+    expect(session.lights[0]).toEqual([0, 255, 0])
+    const kept = exportKeymap(session)
+    expect(kept.layerLights).toEqual(['Base', { Own: { keys: blue, underglow: blue } }])
+    await during(setLayerLight(session, 1, 'Tint'))
+    await during(applyKeymap(session, kept))
+    expect((await during(session.client.layerLights()))[1]).toEqual({ Own: { keys: blue, underglow: blue } })
 
     // Layer 3 is on while layers 1 and 2 are; the keyboard reports it as active.
     await during(setLayerCount(session, 4))

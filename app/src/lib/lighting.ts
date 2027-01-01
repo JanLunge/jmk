@@ -2,7 +2,7 @@
 // firmware's colour numbers map to what a screen shows.
 
 import { bounds, hasKey } from './layout'
-import type { ColorOrder, HardwareConfig, KeyGeometry, Led, LightZone, Mcu, Pin } from './protocol'
+import type { ColorOrder, HardwareConfig, KeyGeometry, LayerLight, Led, LightingConfig, LightZone, Mcu, Pin } from './protocol'
 import { UNDERGLOW } from './protocol'
 
 const span = (layout: KeyGeometry[]) => {
@@ -131,6 +131,16 @@ export function shown(rgb: number[]): string {
 
 /** Bytes as sent down the chain, back to red, green, blue. */
 export const fromWire = (order: ColorOrder, bytes: number[]): number[] => (order === 'Grb' ? [bytes[1], bytes[0], bytes[2]] : bytes)
+
+/** What the lights show on a layer, as the firmware works it out. `color` is the layer's, for a tint. */
+export function zonesOn(light: LayerLight, base: Pick<LightingConfig, 'keys' | 'underglow'>, color: string | undefined): { keys: LightZone; underglow: LightZone } {
+  if (typeof light === 'object') return light.Own
+  const { keys, underglow } = base
+  if (light === 'Base' || !color) return { keys, underglow }
+  // A rainbow has every colour: in one it is steady.
+  const tinted = (zone: LightZone): LightZone => ({ ...zone, ...hexToHueSat(color), effect: zone.effect === 'Rainbow' ? 'Solid' : zone.effect })
+  return { keys: tinted(keys), underglow: tinted(underglow) }
+}
 
 /** What a zone shows when the app cannot see the lights themselves. */
 export function zonePreview(zone: LightZone, limit: number): number[] {

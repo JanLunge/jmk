@@ -360,6 +360,7 @@ describe('a layer as it is drawn', () => {
         ['Transparent', NONE, key(0x1f), 'Transparent'] as Action[],
       ],
       layersWith: [0, 0, 0],
+      layerLights: [],
       macroNames: [],
     },
   }
