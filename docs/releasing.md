@@ -52,6 +52,7 @@ offers "Restart to update". Closing the app installs it as well.
 
 - The release is one commit, named by the tag.
 - `npm ci` and `cargo --locked` use the committed lockfiles.
+- Rust is the version in `rust-toolchain.toml`, the one `scripts/check.sh` uses.
 - The Linux and Windows tools are one container image, pinned by digest.
 - The firmware inside all three apps is the same file.
 

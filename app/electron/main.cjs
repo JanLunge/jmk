@@ -8,6 +8,7 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { serveScrolling } = require('./scroll.cjs')
 const { watchUpdates } = require('./updater.cjs')
+const { putFirmware, reachable } = require('./copy.cjs')
 const uf2 = require('./uf2.cjs')
 
 const DIST = path.join(__dirname, '..', 'dist')
@@ -45,9 +46,6 @@ function allowKeyboards() {
   ses.setPermissionCheckHandler((_contents, permission, origin) => permission === 'hid' && origin.startsWith(ORIGIN))
   ses.setDevicePermissionHandler((details) => details.deviceType === 'hid' && isKeyboard(details.device))
 }
-
-/** Whether a path can be reached, asked without holding up the window. */
-const reachable = (file) => fs.promises.access(file).then(() => true, () => false)
 
 // --- Linux: leave to talk to the keyboard ---------------------------------------
 // Linux gives a keyboard's settings channel (a hidraw device) to root alone
@@ -185,18 +183,8 @@ async function flash(_event, mcu, onto) {
     // `onto` names one drive when several boards are in update mode.
     const drive = (await mountedDrives()).find((candidate) => !onto || candidate === onto)
     if (drive) {
-      // The board restarts the moment the last block arrives, which can
-      // make the copy report an error although it succeeded.
-      // Plain bytes, not copyFile: that also copies the file's attributes,
-      // which the small file system of a bootloader drive refuses.
       const data = mcu === 'nrf52840' ? await nrfImage(drive) : await fs.promises.readFile(image)
-      await fs.promises.writeFile(path.join(drive, path.basename(image)), data).catch(async (error) => {
-        // The drive goes away as the board restarts, which can take a moment
-        // after the error ("interrupted", "input/output error").
-        for (let waited = 0; waited < 3000; waited += 200) {
-          if (!(await reachable(drive))) return
-          await new Promise((resolve) => setTimeout(resolve, 200))
-        }
+      await putFirmware(drive, path.basename(image), data).catch((error) => {
         // macOS asks once whether an app may use removable drives; a "no" (or
         // an app started from a program that has none) ends up here.
         if (process.platform === 'darwin' && (error.code === 'EPERM' || error.code === 'EACCES')) {

@@ -135,6 +135,23 @@ test('split keyboard: a copy that ends in an error although the halves restart s
   await expect(page.locator('[data-test=rail-keyboard]')).toHaveCount(1)
 })
 
+test('a board that does not come back after the install is not waited for forever', async ({ page }) => {
+  await page.goto('/')
+  await pickDemo(page, 'macropad')
+  await page.click('[data-test=usb-0]')
+  await page.click('[data-test=install-found]')
+  await expect(page.locator('[data-act=installed]')).toBeVisible()
+  await page.click('[data-test=usb-0]') // it never shows up as a keyboard
+  const error = page.locator('[data-test=install-error]')
+  await expect(error).toContainText('has not come back as a keyboard', { timeout: 20_000 })
+  await expect(error).toBeInViewport({ ratio: 1 })
+  if (process.env.SHOTS) {
+    await page.waitForTimeout(800)
+    await page.screenshot({ path: `${process.env.SHOTS}/install-not-back.png` })
+  }
+  await expect(page.locator('[data-act=installed]')).toHaveCount(0)
+})
+
 test('split setup waits for the second half', async ({ page }) => {
   // One board alone: the page says what to do to get the other half in.
   await openDemo(page, 'macropad')

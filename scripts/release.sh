@@ -16,7 +16,6 @@ MAC_HOST=${MAC_HOST:-mac-mini}
 LINUX_HOST=${LINUX_HOST:-wdesk-linux}
 # Linux and Windows are both built in this container; the digest pins it.
 IMAGE=${IMAGE:-electronuserland/builder:wine@sha256:f3a8d451994c881d0972e7b1846ee4d4fdc15eb41fc6b1f350b38cbf99ca90fe}
-RUST=${RUST:-$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin}
 
 publish=1
 checks=1
@@ -28,7 +27,11 @@ for arg in "$@"; do
   esac
 done
 
-export PATH="$RUST:$PATH"
+# The Rust that rust-toolchain.toml names, as in scripts/check.sh: another one
+# builds other firmware than the one that was checked.
+toolchain=$(rustup which cargo)
+PATH="$(dirname "$toolchain"):$PATH"
+export PATH
 version=$(node -p "require('./app/package.json').version")
 tag=v$version
 commit=$(git rev-parse HEAD)
