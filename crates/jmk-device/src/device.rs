@@ -3,12 +3,14 @@ use heapless::Vec;
 use jmk_core::{
     Engine,
     KeyboardReport,
+    LightKey,
     Millis,
     MouseKeys,
     MouseReport,
     Output,
     PointingKey,
     Wireless,
+    MAX_RESOLVED,
 };
 use jmk_proto::{
     Contact,
@@ -45,8 +47,9 @@ use crate::display::{
     Screen,
 };
 use crate::lights::{
+    press_light_key,
+    top_layer,
     Lights,
-    Looks,
 };
 use crate::link::{
     HostState,
@@ -95,6 +98,8 @@ const RETRY_MS: Millis = 60;
 /// been gone this long: nobody is listening any more. Longer than a restart
 /// of the link takes after a change to the setup.
 const PEER_WATCH_MS: Millis = 1000;
+/// What the light keys changed is saved once none was pressed for this long.
+const LIGHT_SAVE_MS: Millis = 3000;
 /// Time between two [`Event::Scroll`]s. Smooth enough for any screen, and
 /// leaves the settings channel room for replies.
 const SCROLL_EVENT_MS: Millis = 4;
@@ -203,6 +208,8 @@ pub struct Device<'a, P, F> {
     active_at: Millis,
     /// See [`Device::picture_revision`].
     picture_revision: u32,
+    /// When to save what the light keys changed.
+    light_save: Option<Millis>,
 }
 
 impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
@@ -285,6 +292,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             scroll_sent: 0,
             active_at: 0,
             picture_revision: 0,
+            light_save: None,
         }
     }
 
@@ -484,6 +492,7 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             scroll_sent,
             pointers_moved,
             pointer_buttons,
+            light_save,
             ..
         } = self;
         // This board's own; those of the other half join them below.
@@ -503,13 +512,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
             (false, theirs) => theirs,
         };
         self.shown = shown;
-        let looks = Looks {
-            indicators: &config.indicators,
-            levels: &config.indicator_levels,
-            layer_colors: &config.layer_colors,
-            layer_lights: &config.layer_lights,
-        };
-        lights.tick(&config.lighting, looks, config.light_power, shown, now, split.clock(now, *leading), pins);
+        lights.tick(config, shown, now, split.clock(now, *leading), pins);
+        // Light keys, each with the highest layer as it was pressed.
+        let mut light_keys: Vec<(LightKey, u8), MAX_RESOLVED> = Vec::new();
         let prober = match &mut self.mode {
             Mode::Probing(prober) => prober,
             Mode::Holding(_) => return,
@@ -596,6 +601,9 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                             key(theirs + pos as usize, true, false);
                             key(theirs + pos as usize, false, false);
                         }
+                        Remote::LightKey(key, layer) => {
+                            let _ = light_keys.push((key, layer));
+                        }
                         Remote::Motion(motion) => {
                             let _ = motions.push(motion);
                         }
@@ -663,6 +671,31 @@ impl<'a, P: Pins, F: NorFlash> Device<'a, P, F> {
                     if *reported_layers != Some(layers) {
                         *reported_layers = Some(layers);
                         event(Event::Layers(layers));
+                    }
+                }
+                let top = top_layer(shown.0) as u8;
+                for key in engine.take_light_keys() {
+                    if is_half {
+                        split.send_light_key(link, key, top);
+                    }
+                    let _ = light_keys.push((key, top));
+                }
+                if !light_keys.is_empty() {
+                    lights.light_key(now);
+                    *light_save = Some(now + LIGHT_SAVE_MS);
+                    *digest = None;
+                    if *watch_keys {
+                        event(Event::LightsChanged);
+                    }
+                }
+                for (key, layer) in light_keys {
+                    press_light_key(self.config, key, layer as usize);
+                }
+                // Writing to flash holds the keyboard up for a moment.
+                if self.light_save.is_some_and(|at| now >= at) && self.keys_released() {
+                    self.light_save = None;
+                    if self.config.shared_digest() != self.stored_digest {
+                        let _ = self.save();
                     }
                 }
                 if is_half {

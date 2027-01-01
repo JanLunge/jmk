@@ -111,6 +111,8 @@ export class KeyboardClient {
   onScroll: (x: number, y: number) => void = () => {}
   /** A line of the firmware's log, while it is watched (see `watchLog`). */
   onLog: (level: string, text: string) => void = () => {}
+  /** A light key changed what the lights show. */
+  onLights: () => void = () => {}
   private readonly channel = nextChannel++
   private queue: Promise<unknown> = Promise.resolve()
   private waiting: ((response: Response) => void) | undefined
@@ -137,7 +139,8 @@ export class KeyboardClient {
   }
 
   private dispatch(event: DeviceEvent) {
-    if ('Key' in event) this.onKey(event.Key.pos, event.Key.pressed)
+    if (event === 'LightsChanged') this.onLights()
+    else if ('Key' in event) this.onKey(event.Key.pos, event.Key.pressed)
     else if ('Probe' in event) this.onProbe(event.Probe)
     else if ('Resolved' in event) this.onResolved(event.Resolved.pos, event.Resolved.layer)
     else if ('Layers' in event) this.onLayers(event.Layers)
@@ -368,6 +371,9 @@ export class KeyboardClient {
   /** One for each layer it could hold, here too. */
   setLayerLights = (lights: LayerLight[]) => this.shared({ SetLayerLights: [...Array(8).keys()].map((layer) => lights[layer] ?? 'Base') })
   layerColors = (): Promise<number[]> => this.expect('GetLayerColors', 'LayerColors')
+  /** Whether the lights were switched off with a key. */
+  lightsOff = (): Promise<boolean> => this.expect('GetLightsOff', 'LightsOff')
+  setLightsOff = (off: boolean) => this.shared({ SetLightsOff: off })
   setLayerColors = (colors: number[]) => this.shared({ SetLayerColors: colors })
   macroName = (index: number): Promise<string> => this.expect({ GetMacroName: { index } }, 'MacroName')
   setMacroName = (index: number, name: string) => this.shared({ SetMacroName: { index, name } })

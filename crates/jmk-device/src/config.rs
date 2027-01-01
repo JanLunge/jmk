@@ -74,6 +74,8 @@ pub struct Config {
     pub layer_colors: [u8; MAX_LAYERS],
     /// What the lights show on each layer.
     pub layer_lights: LayerLights,
+    /// A key switched the lights off.
+    pub lights_off: bool,
     /// What the user calls each macro, kept for the configurator.
     pub macro_names: [MacroName; MAX_MACROS],
     /// Where the letters sit, kept for the configurator.
@@ -141,7 +143,8 @@ impl serde::Serialize for Shared<'_> {
         // Only when there are any, so that a keymap without named macros reads
         // the same as on firmware from before macros had names.
         let lights = (config.lighting.keys, config.lighting.underglow);
-        let layer_lights = config.layer_lights != [LayerLight::Base; MAX_LAYERS];
+        let off = config.lights_off;
+        let layer_lights = off || config.layer_lights != [LayerLight::Base; MAX_LAYERS];
         let dances = layer_lights || config.tap_dances.iter().any(|dance| *dance != TapDance::EMPTY);
         let parts = dances || !config.key_parts.is_empty();
         let with = parts || config.layers_with != [0; MAX_LAYERS];
@@ -178,6 +181,10 @@ impl serde::Serialize for Shared<'_> {
         // And what the lights show on each layer, which came after those.
         if layer_lights {
             out.serialize_element(&config.layer_lights)?;
+        }
+        // And whether they are off, which came after that.
+        if off {
+            out.serialize_element(&off)?;
         }
         out.end()
     }
@@ -238,6 +245,7 @@ impl Config {
             lighting: LightingConfig::NONE,
             layer_colors: [0; MAX_LAYERS],
             layer_lights: [LayerLight::Base; MAX_LAYERS],
+            lights_off: false,
             macro_names: [Self::NO_NAME; MAX_MACROS],
             letter_rows: Self::NO_ROWS,
             more_wiring: Vec::new(),
@@ -276,6 +284,7 @@ impl Config {
             lighting,
             layer_colors,
             layer_lights,
+            lights_off,
             macro_names,
             letter_rows,
             more_wiring,
@@ -312,6 +321,7 @@ impl Config {
         *lighting = LightingConfig::NONE;
         *layer_colors = [0; MAX_LAYERS];
         *layer_lights = [LayerLight::Base; MAX_LAYERS];
+        *lights_off = false;
         macro_names.iter_mut().for_each(|name| name.clear());
         *letter_rows = Self::NO_ROWS;
         more_wiring.clear();
@@ -392,6 +402,7 @@ impl Config {
         self.key_parts = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
         self.tap_dances = if bytes.is_empty() { [TapDance::EMPTY; MAX_TAP_DANCES] } else { take(&mut bytes)? };
         self.layer_lights = if bytes.is_empty() { Default::default() } else { take(&mut bytes)? };
+        self.lights_off = if bytes.is_empty() { false } else { take(&mut bytes)? };
         (bytes.is_empty() && parts_fit(&self.key_parts, self.layout.len())).then_some(())
     }
 

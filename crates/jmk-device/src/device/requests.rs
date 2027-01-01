@@ -211,6 +211,11 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
                 self.config.layer_lights = lights;
                 Ok(Response::Ok)
             }
+            Request::GetLightsOff => Ok(Response::LightsOff(self.config.lights_off)),
+            Request::SetLightsOff(off) => {
+                self.config.lights_off = off;
+                Ok(Response::Ok)
+            }
             Request::GetMacroName { index } => self.get_macro_name(index),
             Request::GetLetterRows => Ok(Response::LetterRows(self.config.letter_rows.clone())),
             Request::SetLetterRows(rows) => {

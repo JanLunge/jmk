@@ -17,7 +17,10 @@
 //!
 //! Frame: 0x4A, length, type, payload, CRC-8 over length, type and payload.
 
-use jmk_core::Millis;
+use jmk_core::{
+    LightKey,
+    Millis,
+};
 use jmk_proto::{
     BatteryLevel,
     MAX_KEYS,
@@ -85,6 +88,9 @@ const MOTION_MS_ONE_WIRE: Millis = 8;
 /// it skips the message.
 const TYPE_BATTERY: u8 = 11;
 const FLAG_USB_POWER: u8 = 1;
+/// A light key was pressed: its number and the highest layer then. Firmware
+/// from before it skips the message.
+const TYPE_LIGHT_KEY: u8 = 12;
 const _: () = assert!(MAX_BODY >= 4 + PART);
 
 const FLAG_CLEAN: u8 = 1;
@@ -142,6 +148,7 @@ pub(crate) enum Message {
     Part(Part),
     Motion(Motion),
     Battery(BatteryLevel),
+    LightKey(LightKey, u8),
 }
 
 /// How far a trackball moved, with the axes as the user sees them, and
@@ -235,6 +242,9 @@ impl Parser {
                 Some(Message::State { host, buttons, positions: *positions, pressed })
             }
             (TYPE_TAP, [pos]) => Some(Message::Tap(*pos)),
+            (TYPE_LIGHT_KEY, [key, layer]) => {
+                LightKey::ALL.get(*key as usize).map(|key| Message::LightKey(*key, *layer))
+            }
             (TYPE_ABOUT, about) if about.len() == 21 => {
                 let word = |at: usize| u32::from_le_bytes([about[at], about[at + 1], about[at + 2], about[at + 3]]);
                 let mut uid = [0; 8];
@@ -299,9 +309,14 @@ impl Parser {
 
 /// What the other half caused, in its own position numbers.
 pub(crate) enum Remote {
-    Key { pos: u8, pressed: bool },
+    Key {
+        pos: u8,
+        pressed: bool,
+    },
     Tap(u8),
     Motion(Motion),
+    /// And the highest layer then.
+    LightKey(LightKey, u8),
 }
 
 /// What this half tells the other about itself.
@@ -524,6 +539,13 @@ impl Split {
         send(link, TYPE_TAP, &[pos as u8]);
     }
 
+    /// Have the other half change its lights as this one does: a light key
+    /// was pressed on this layer. One that gets lost is made up for when the
+    /// lights are saved.
+    pub fn send_light_key(&mut self, link: &mut impl Link, key: LightKey, layer: u8) {
+        send(link, TYPE_LIGHT_KEY, &[key as u8, layer]);
+    }
+
     /// Forget which of this half's keys are down, for when the scanner starts
     /// afresh. Those still held come back with its next scan.
     pub fn forget_local_keys(&mut self) {
@@ -549,6 +571,7 @@ impl Split {
         let mut battery = None;
         let mut post = Post::default();
         let mut moved: heapless::Vec<Motion, 8> = heapless::Vec::new();
+        let mut light_keys: heapless::Vec<(LightKey, u8), 4> = heapless::Vec::new();
         self.listen(now, link, |message| match message {
             Message::State { host, buttons, positions, pressed } => state = Some((host, buttons, positions, pressed)),
             Message::Tap(pos) => {
@@ -565,6 +588,9 @@ impl Split {
                 let _ = moved.push(motion);
             }
             Message::Battery(level) => battery = Some(level),
+            Message::LightKey(key, layer) => {
+                let _ = light_keys.push((key, layer));
+            }
         });
         if battery.is_some() {
             self.peer_battery = battery;
@@ -601,6 +627,9 @@ impl Split {
             }
             for motion in moved {
                 on_remote(Remote::Motion(motion));
+            }
+            for (key, layer) in light_keys {
+                on_remote(Remote::LightKey(key, layer));
             }
         }
         let every = if own.two_wires { 1 } else { MOTION_MS_ONE_WIRE };

@@ -14,12 +14,14 @@ import { localPositions } from './definition'
 import type { Action, HardwareConfig } from './protocol'
 import {
   canColorLayers,
+  canLightKeys,
   canLightLayers,
   canKeepLetterRows,
   canNameMacros,
   guessFound,
   positionCount,
   readFound,
+  readLights,
   readSettings,
   touch,
   type Session,
@@ -57,6 +59,9 @@ const setters: { [Name in SettingName]: Setter<Name> } = {
   layersWith: (session, masks) => session.client.setLayersWith(masks),
   layerLights: async (session, lights) => {
     if (canLightLayers(session)) await session.client.setLayerLights(lights)
+  },
+  lightsOff: async (session, off) => {
+    if (canLightKeys(session)) await session.client.setLightsOff(off)
   },
   profiles: (session, profiles, before) => sendEach(profiles, before, session.client.setProfile),
   combos: (session, combos) => session.client.setCombos(combos),
@@ -127,6 +132,8 @@ function affectsOtherHalf(before: HardwareConfig, after: HardwareConfig): boolea
 const SET_UP_MS = 400
 /** Changes closer together than this are one step to undo: a slider being dragged, a row of keys assigned at once. */
 const SETTLE_MS = 400
+/** A light key on a knob changes the lights many times in a row; they are read once it rests this long. */
+const LIGHTS_REST_MS = 100
 const MAX_STEPS = 100
 
 export class SettingsManager {
@@ -145,6 +152,7 @@ export class SettingsManager {
   private at = 0
   private maxSteps = MAX_STEPS
   private settling?: ReturnType<typeof setTimeout>
+  private readingLights?: ReturnType<typeof setTimeout>
 
   constructor(private readonly session: Session) {
     this.onKeyboard = copyOf(session.settings)
@@ -251,6 +259,22 @@ export class SettingsManager {
   /** All settings were just read from the keyboard. */
   wereRead(settings: Settings): void {
     this.onKeyboard = copyOf(settings)
+  }
+
+  /** A light key changed the lights on the keyboard: show that here, as a step like one made in the app. */
+  lightsChanged(): void {
+    const { session } = this
+    const read = async () => {
+      if (session.closed) return
+      const lights = await readLights(session)
+      Object.assign(this.onKeyboard, copyOf(lights))
+      Object.assign(session.settings, lights, this.waiting)
+      touch(session)
+      if (!session.setup) this.settleSoon()
+    }
+    clearTimeout(this.readingLights)
+    // One that fails is made up for by the next key, or when the keyboard is opened again.
+    this.readingLights = setTimeout(() => void this.inTurn(read).catch(() => {}), LIGHTS_REST_MS)
   }
 
   /** Change these settings; the others stay as they are. */

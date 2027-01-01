@@ -555,6 +555,7 @@ impl Keyboard {
 
 fn print_event(event: &Event) {
     match event {
+        Event::LightsChanged => println!("a key changed the lights"),
         Event::Log { level, text, .. } => println!("log {level:?}: {text}"),
         Event::Key { pos, pressed } => println!("key {pos} {}", if *pressed { "down" } else { "up" }),
         Event::Probe(contacts) => println!("contacts: {contacts:?}"),

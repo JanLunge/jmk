@@ -1,7 +1,7 @@
 // What can be put on a key, with the names people know them by.
 
 import { ALTGR_BIT, charsOf, heldName, keyFor, language, US } from './language'
-import type { Action, Basic, LayerStep, MacroStep, TapDance, Wireless } from './protocol'
+import type { Action, Basic, LayerStep, LightKey, MacroStep, TapDance, Wireless } from './protocol'
 
 export interface KeyInfo {
   usage: number
@@ -347,6 +347,22 @@ export const LAYER_STEPS: { step: LayerStep; label: string; name: string; legend
 ]
 const layerStep = (step: LayerStep) => LAYER_STEPS.find((each) => each.step === step)!
 
+/** The keys that change the lights, as the picker offers them. */
+export const LIGHT_KEYS: { light: LightKey; label: string; name: string; legend: { main: string; sub: string } }[] = [
+  { light: 'Toggle', label: 'On / off', name: 'Lights on or off', legend: { main: '☀', sub: 'on/off' } },
+  { light: 'NextEffect', label: 'Next effect', name: 'Lights: next effect', legend: { main: '☀▸', sub: 'effect' } },
+  { light: 'PreviousEffect', label: 'Previous effect', name: 'Lights: previous effect', legend: { main: '◂☀', sub: 'effect' } },
+  { light: 'Brighter', label: 'Brighter', name: 'Lights: brighter', legend: { main: '☀+', sub: 'brighter' } },
+  { light: 'Dimmer', label: 'Dimmer', name: 'Lights: dimmer', legend: { main: '☀−', sub: 'dimmer' } },
+  { light: 'NextHue', label: 'Next colour', name: 'Lights: next colour around the colour wheel', legend: { main: '☀▸', sub: 'colour' } },
+  { light: 'PreviousHue', label: 'Previous colour', name: 'Lights: previous colour around the colour wheel', legend: { main: '◂☀', sub: 'colour' } },
+  { light: 'MoreColor', label: 'Stronger colour', name: 'Lights: stronger colour', legend: { main: '☀+', sub: 'colour' } },
+  { light: 'LessColor', label: 'Paler colour', name: 'Lights: paler colour, towards white', legend: { main: '☀−', sub: 'colour' } },
+  { light: 'Faster', label: 'Faster', name: 'Lights: faster effect', legend: { main: '☀+', sub: 'speed' } },
+  { light: 'Slower', label: 'Slower', name: 'Lights: slower effect', legend: { main: '☀−', sub: 'speed' } },
+]
+const lightKey = (light: LightKey) => LIGHT_KEYS.find((each) => each.light === light)!
+
 export function basicLegend(basic: Basic): Legend {
   if (basic === 'None') return { main: '', kind: 'empty' }
   if ('Key' in basic) {
@@ -375,6 +391,7 @@ export function basicLegend(basic: Basic): Legend {
   if ('MouseButtons' in basic || 'MouseMove' in basic || 'MouseWheel' in basic) return { main: mouseAction(basic)?.label ?? 'Mouse', kind: 'media' }
   if ('Pointing' in basic) return { main: mouseAction(basic)?.label ?? 'Ball', sub: 'trackball', kind: 'media' }
   if ('Wireless' in basic) return { ...wirelessLegend(basic.Wireless), kind: 'special' }
+  if ('Lighting' in basic) return { ...lightKey(basic.Lighting).legend, kind: 'special' }
   return { main: `#${basic.Custom}`, sub: 'custom', kind: 'special' }
 }
 
@@ -425,6 +442,7 @@ export function describeBasic(basic: Basic): string {
   if ('MouseWheel' in basic) return mouseAction(basic)?.name ?? 'Wheel'
   if ('Pointing' in basic) return mouseAction(basic)?.name ?? 'Trackball key'
   if ('Wireless' in basic) return describeWireless(basic.Wireless)
+  if ('Lighting' in basic) return lightKey(basic.Lighting).name
   return `Custom action ${basic.Custom}`
 }
 

@@ -11,11 +11,11 @@ import { legend } from '../lib/keycodes'
 import { percent } from '../lib/indicators'
 import { layerColor } from '../lib/layers'
 import { bounds } from '../lib/layout'
-import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, lightTemplates, placedLights, ring, shown, underKeys, zoneHex, zonePreview, zonesOn, type LightMode } from '../lib/lighting'
+import { drawnAt, FIRST_BRIGHTNESS, FIRST_SPEED, fromWire, hexToHueSat, keyChanged, knownLights, lightMode, lightTemplates, placedLights, ring, shown, underKeys, zoneHex, zonePreview, zonesOn, type LightMode } from '../lib/lighting'
 import { modelOf } from '../lib/model'
 import type { Effect, LayerLight, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
 import { LIMITS, PLAIN_LIGHT, UNDERGLOW } from '../lib/protocol'
-import { pinsInUse, canIndicate, canLight, canLightLayers, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLayerLight, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
+import { pinsInUse, canIndicate, canLight, canLightKeys, canLightLayers, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLayerLight, setLighting, setLightPower, setLightsOff, sharesLights, type Session } from '../lib/session'
 
 // `session` is the half whose lights are shown. For a split with both halves
 // open, `halves` offers the choice and `main` is the half this editor is for.
@@ -95,10 +95,6 @@ const knownMisplaced = computed(() => {
   const power = canPowerLights(props.session) && props.session.settings.lightPower !== lights.power
   return power || lights.keys.length !== lighting.value.leds.length || lights.keys.some((key, index) => lighting.value.leds[index]?.key !== key)
 })
-
-/** What the lights start with: 30% brightness and a slow rainbow, each of 255. */
-const FIRST_BRIGHTNESS = 77
-const FIRST_SPEED = 20
 
 /** First setup: every light on, so a working chain is seen at once. */
 async function turnOn() {
@@ -187,14 +183,18 @@ const layerLight = computed((): LayerLight => (layer.value && home.value.setting
 const layerKind = computed(() => (typeof layerLight.value === 'object' ? 'Own' : layerLight.value))
 /** What the lights show on that layer. */
 const showing = computed(() => zonesOn(layerLight.value, lighting.value, layerColor(home.value, layer.value)))
-const LAYER_KINDS: { id: 'Base' | 'Tint' | 'Own'; name: string; hint: string }[] = [
+type LayerKind = 'Base' | 'Tint' | 'Keys' | 'Own'
+const LAYER_KINDS: { id: LayerKind; name: string; hint: string }[] = [
   { id: 'Base', name: 'Like the base', hint: 'The lights stay as they are on the base layer.' },
   { id: 'Tint', name: 'Its colour', hint: "The base's effects in this layer's colour. The colour is set under Keymap." },
+  { id: 'Keys', name: 'Its keys', hint: "Only the keys that do something else here than on the base layer light up, in this layer's colour. The others go dark; the underglow stays." },
   { id: 'Own', name: 'Its own', hint: 'Effects, colours and brightness of its own.' },
 ]
+/** The choices this keyboard's firmware has; lighting its keys takes lights under them. */
+const layerKinds = computed(() => LAYER_KINDS.filter((kind) => kind.id !== 'Keys' || (canLightKeys(home.value) && (keyLights.value > 0 || layerKind.value === 'Keys'))))
 const putLayerLight = (light: LayerLight) => attempt(() => setLayerLight(home.value, layer.value, light))
 /** Its own lights start as what the layer shows now. */
-const setLayerKind = (kind: 'Base' | 'Tint' | 'Own') => kind !== layerKind.value && putLayerLight(kind === 'Own' ? { Own: { ...showing.value } } : kind)
+const setLayerKind = (kind: LayerKind) => kind !== layerKind.value && putLayerLight(kind === 'Own' ? { Own: { ...showing.value } } : kind)
 
 // --- The picture -----------------------------------------------------------------
 const underLights = computed(() => lighting.value.leds.length - keyLights.value)
@@ -207,9 +207,11 @@ const drawn = computed(() => {
   // A layer that is being set but not on is imagined too.
   const seen = layer.value === 0 || 31 - Math.clz32(props.session.activeLayers) === layer.value
   const live = seen && props.session.lights.length === leds.length ? props.session.lights : undefined
+  const off = home.value.settings.lightsOff
   return leds.map((led, index) => {
     const under = led.key === UNDERGLOW
-    const rgb = live ? fromWire(order, live[index]) : finding.value !== undefined ? (finding.value === index ? [90, 90, 90] : [0, 0, 0]) : zonePreview(under ? underglow : keys, limit)
+    const dark = off || (layerKind.value === 'Keys' && !under && !keyChanged(home.value.settings.layers, layer.value, led.key))
+    const rgb = live ? fromWire(order, live[index]) : finding.value !== undefined ? (finding.value === index ? [90, 90, 90] : [0, 0, 0]) : dark ? [0, 0, 0] : zonePreview(under ? underglow : keys, limit)
     const at = drawnAt(props.session.settings.layout, led)
     if (under) {
       // A light on the keyboard's edge is drawn just outside it, where its glow is seen.
@@ -398,6 +400,11 @@ const chainSummary = computed(() => {
           <button class="btn small primary" data-test="place-known" @click="placeKnown">Set them up from that template</button>
         </p>
 
+        <p v-if="home.settings.lightsOff" class="note" data-test="lights-off">
+          The lights were switched off with a key.
+          <button class="btn small primary" data-test="lights-back-on" @click="attempt(() => setLightsOff(home, false))">Switch them on</button>
+        </p>
+
         <!-- What they show: the part that is used day to day -->
         <div v-if="canLightLayers(home) && layerCount > 1" class="col layer-lights" data-test="layer-lights">
           <div class="modes row">
@@ -415,7 +422,7 @@ const chainSummary = computed(() => {
           </div>
           <template v-if="layer">
             <div class="modes row">
-              <button v-for="kind in LAYER_KINDS" :key="kind.id" class="mode" :class="{ on: layerKind === kind.id }" :title="kind.hint" :data-test="'layer-light-' + kind.id" @click="setLayerKind(kind.id)">
+              <button v-for="kind in layerKinds" :key="kind.id" class="mode" :class="{ on: layerKind === kind.id }" :title="kind.hint" :data-test="'layer-light-' + kind.id" @click="setLayerKind(kind.id)">
                 {{ kind.name }}
               </button>
             </div>

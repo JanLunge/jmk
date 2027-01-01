@@ -52,8 +52,9 @@ use serde::{
 /// picture for it, [`Request::SetDisplayPicture`]; 34 tap dances,
 /// [`jmk_core::Action::TapDance`] and [`Request::SetTapDance`]; 35 encoders in
 /// the matrix, [`Request::SetEncoders`]; 36 [`jmk_core::Basic::StepLayer`];
-/// 37 lights that differ by layer, [`Request::SetLayerLights`].
-pub const PROTOCOL_VERSION: u16 = 37;
+/// 37 lights that differ by layer, [`Request::SetLayerLights`]; 38 keys for the
+/// lights, [`jmk_core::Basic::Lighting`], and [`LayerLight::Keys`].
+pub const PROTOCOL_VERSION: u16 = 38;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -62,7 +63,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 19, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 20, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -986,6 +987,9 @@ pub enum LayerLight {
     Tint,
     /// Something of its own, in place of the two zones of [`LightingConfig`].
     Own { keys: LightZone, underglow: LightZone },
+    /// The keys that do something else than on the base layer light up in the
+    /// layer's colour and the others are dark. The underglow is as on the base.
+    Keys,
 }
 
 /// By the number of the layer. The base layer's is not used: it shows what
@@ -1529,6 +1533,10 @@ pub enum Request {
     /// Set what the lights show on each layer. The same on both halves of a
     /// split. Protocol 37.
     SetLayerLights(LayerLights),
+    /// Whether a [`jmk_core::LightKey::Toggle`] key switched the lights off:
+    /// [`Response::LightsOff`]. Protocol 38.
+    GetLightsOff,
+    SetLightsOff(bool),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1608,6 +1616,7 @@ pub enum Response {
     TapDance(TapDance),
     Encoders(Encoders),
     LayerLights(LayerLights),
+    LightsOff(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1675,6 +1684,10 @@ pub enum Event {
         level: LogLevel,
         text: String<MAX_LOG_TEXT>,
     },
+    /// A key changed what the lights show: [`Request::GetLighting`],
+    /// [`Request::GetLayerLights`] and [`Request::GetLightsOff`] say what it
+    /// is now. Only while keys are watched.
+    LightsChanged,
 }
 
 /// How much a log message matters, most important first.

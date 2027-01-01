@@ -55,6 +55,8 @@ export interface Settings {
   layersWith: number[]
   /** What the lights show on each layer; empty on firmware from before that. */
   layerLights: LayerLight[]
+  /** The lights were switched off with a key; never on firmware from before light keys. */
+  lightsOff: boolean
   profiles: HoldTapProfile[]
   combos: Combo[]
   macros: MacroStep[][]
@@ -198,6 +200,22 @@ export function setLayerLight(session: Session, layer: number, light: LayerLight
   const layerLights = session.settings.layers.map((_, index) => (index === layer ? light : (session.settings.layerLights[index] ?? 'Base')))
   return session.settingsManager.set('layerLights', layerLights)
 }
+
+/** Protocol version from which keys can change the lights, and a layer can light only the keys it changes. */
+export const LIGHT_KEYS_PROTOCOL = 38
+export const canLightKeys = (session: Session) => session.info.protocol >= LIGHT_KEYS_PROTOCOL
+
+/** Switch the lights off or on, as the light key does. */
+export function setLightsOff(session: Session, off: boolean): Promise<void> {
+  return session.settingsManager.set('lightsOff', off)
+}
+
+/** What light keys can change, as the keyboard has it now. */
+export const readLights = async ({ client }: Session): Promise<Pick<Settings, 'lighting' | 'layerLights' | 'lightsOff'>> => ({
+  lighting: await client.lighting(),
+  layerLights: await client.layerLights(),
+  lightsOff: await client.lightsOff(),
+})
 
 /** Protocol version from which a light can show caps lock or a layer. */
 export const INDICATOR_PROTOCOL = 13
@@ -427,6 +445,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
       layerColors: [],
       layersWith: [],
       layerLights: [],
+      lightsOff: false,
       profiles: [],
       combos: [],
       macros: [],
@@ -476,6 +495,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
     session.layerAware = true
     session.activeLayers = layers
   }
+  client.onLights = () => session.settingsManager.lightsChanged()
   transport.onClose = () => (session.closed = true)
   if (transport instanceof VirtualTransport) {
     transport.onLights = (colors) => (session.lights = colors)
@@ -538,6 +558,7 @@ export async function readSettings(session: Session): Promise<void> {
   if (canColorLayers(session)) session.settings.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.settings.layersWith = await client.layersWith()
   if (canLightLayers(session)) session.settings.layerLights = await client.layerLights()
+  if (canLightKeys(session)) session.settings.lightsOff = await client.lightsOff()
   if (canSetPointers(session)) await readPointers(session)
   if (canDisplay(session)) await readDisplay(session)
   if (canStyleDisplay(session)) {
@@ -1055,7 +1076,7 @@ function sharedPart(session: Session, lights: boolean): string {
   const part = [
     session.settings.layout,
     { ...keymap, layerColors: keymap.layers.map((_, layer) => keymap.layerColors?.[layer] ?? 0) },
-    lights ? [session.settings.lighting.keys, session.settings.lighting.underglow] : [],
+    lights ? [session.settings.lighting.keys, session.settings.lighting.underglow, session.settings.lightsOff] : [],
   ]
   // What was read from a keyboard and what was made here list their fields in different orders.
   const sorted = (_: string, value: unknown) =>
@@ -1090,6 +1111,7 @@ export async function alignHalves(from: Session, to: Session): Promise<boolean> 
       await applyKeymap(to, exportKeymap(from))
       await refresh(to)
       if (lights) await setLighting(to, { ...to.settings.lighting, keys: from.settings.lighting.keys, underglow: from.settings.lighting.underglow })
+      if (canLightKeys(from) && canLightKeys(to)) await setLightsOff(to, from.settings.lightsOff)
       touch(to)
       to.settingsManager.forgetSteps()
       changed = true
