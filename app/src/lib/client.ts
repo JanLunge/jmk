@@ -21,6 +21,7 @@ import type {
   KeyGeometry,
   KeyPart,
   Indicators,
+  LayerLight,
   LightingConfig,
   MacroStep,
   PowerConfig,
@@ -363,6 +364,9 @@ export class KeyboardClient {
   layersWith = (): Promise<number[]> => this.expect('GetLayersWith', 'LayersWith')
   /** The keyboard wants one number for each layer it could hold. */
   setLayersWith = (masks: number[]) => this.shared({ SetLayersWith: [...Array(8).keys()].map((layer) => masks[layer] ?? 0) })
+  layerLights = (): Promise<LayerLight[]> => this.expect('GetLayerLights', 'LayerLights')
+  /** One for each layer it could hold, here too. */
+  setLayerLights = (lights: LayerLight[]) => this.shared({ SetLayerLights: [...Array(8).keys()].map((layer) => lights[layer] ?? 'Base') })
   layerColors = (): Promise<number[]> => this.expect('GetLayerColors', 'LayerColors')
   setLayerColors = (colors: number[]) => this.shared({ SetLayerColors: colors })
   macroName = (index: number): Promise<string> => this.expect({ GetMacroName: { index } }, 'MacroName')

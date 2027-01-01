@@ -8,6 +8,8 @@ use jmk_proto::{
     Indicators,
     KeyGeometry,
     KeyParts,
+    LayerLight,
+    LayerLights,
     Led,
     LightZone,
     LightingConfig,
@@ -49,14 +51,15 @@ struct Ripple {
     started: Millis,
 }
 
-/// What the indicator lights show and how: the indicators, how bright each
-/// one is by its place in the list, and the layers' colours for
-/// [`Shows::TopLayer`].
+/// What the lights show besides the base layer's effects: the indicators, how
+/// bright each one is by its place in the list, the layers' colours, and what
+/// the lights show on each layer.
 #[derive(Clone, Copy)]
-pub(crate) struct IndicatorLooks<'a> {
+pub(crate) struct Looks<'a> {
     pub indicators: &'a Indicators,
     pub levels: &'a [u8],
     pub layer_colors: &'a [u8],
+    pub layer_lights: &'a LayerLights,
 }
 
 pub(crate) struct Lights {
@@ -113,6 +116,7 @@ impl Lights {
     pub fn key_pressed(
         &mut self,
         config: &LightingConfig,
+        layer_lights: &LayerLights,
         layout: &[KeyGeometry],
         parts: &KeyParts,
         pos: u16,
@@ -123,7 +127,15 @@ impl Lights {
                 *heat = 255;
             }
         }
-        if Effect::Ripple != config.keys.effect && Effect::Ripple != config.underglow.effect {
+        let ripples = |keys: &LightZone, underglow: &LightZone| {
+            keys.effect == Effect::Ripple || underglow.effect == Effect::Ripple
+        };
+        // On any layer: the ring may still run when that layer comes on.
+        let on_a_layer = |light: &LayerLight| match light {
+            LayerLight::Own { keys, underglow } => ripples(keys, underglow),
+            LayerLight::Base | LayerLight::Tint => false,
+        };
+        if !ripples(&config.keys, &config.underglow) && !layer_lights.iter().any(on_a_layer) {
             return;
         }
         let Some((x, y)) = key_place(layout, parts, pos as usize) else { return };
@@ -142,7 +154,7 @@ impl Lights {
     pub fn tick(
         &mut self,
         config: &LightingConfig,
-        looks: IndicatorLooks,
+        looks: Looks,
         power: Option<Pin>,
         state: (u8, u8),
         now: Millis,
@@ -154,8 +166,10 @@ impl Lights {
             return;
         }
         self.next_frame = now + FRAME_MS;
+        let (keys, underglow) = zones(config, looks, state.0);
+        let ripple_speed = keys.speed.max(underglow.speed);
         for ripple in &mut self.ripples {
-            if ripple.is_some_and(|r| ripple_radius(config, now - r.started) > 362 + RING) {
+            if ripple.is_some_and(|r| ripple_radius(ripple_speed, now - r.started) > 362 + RING) {
                 *ripple = None;
             }
         }
@@ -193,14 +207,16 @@ impl Lights {
         let count = config.leds.len();
         let mut different = false;
         for (index, led) in config.leds.iter().enumerate() {
-            let zone = if led.key == Led::UNDERGLOW { &config.underglow } else { &config.keys };
+            let zone = if led.key == Led::UNDERGLOW { &underglow } else { &keys };
             let rgb = match self.identify {
                 Some(shown) if shown as usize == index => [IDENTIFY; 3],
                 Some(_) => [0; 3],
                 None => {
                     let rgb = match shown(index) {
                         Some(rgb) => rgb,
-                        None if zone.effect == Effect::Ripple => ripple_color(zone, led, &self.ripples, config, now),
+                        None if zone.effect == Effect::Ripple => {
+                            ripple_color(zone, led, &self.ripples, ripple_speed, now)
+                        }
                         None => color(zone, led, self.heat[index], clock),
                     };
                     scale(rgb, config.limit)
@@ -282,11 +298,38 @@ fn is_on(shows: Shows, (layers, locks): (u8, u8), layer_colors: &[u8]) -> bool {
     }
 }
 
+/// What the lights under the keys and the underglow show on the highest layer
+/// that is on.
+fn zones(config: &LightingConfig, looks: Looks, layers: u8) -> (LightZone, LightZone) {
+    let base = (config.keys, config.underglow);
+    let top = top_layer(layers);
+    if top == 0 {
+        return base;
+    }
+    match looks.layer_lights[top] {
+        LayerLight::Base => base,
+        LayerLight::Own { keys, underglow } => (keys, underglow),
+        LayerLight::Tint => {
+            let Some((hue, sat)) = top_layer_color(layers, looks.layer_colors) else { return base };
+            let tinted = |zone: LightZone| {
+                let effect = if zone.effect == Effect::Rainbow { Effect::Solid } else { zone.effect };
+                LightZone { effect, hue, sat, ..zone }
+            };
+            (tinted(base.0), tinted(base.1))
+        }
+    }
+}
+
+/// The highest of these layers, 0 for the base.
+fn top_layer(layers: u8) -> usize {
+    7usize.saturating_sub(layers.leading_zeros() as usize)
+}
+
 /// The colour of the highest layer that is on, the way the app shows layer
 /// colours: a layer's own, or one by its place; the base has none unless it
 /// was given one.
 fn top_layer_color(layers: u8, layer_colors: &[u8]) -> Option<(u8, u8)> {
-    let top = 7usize.saturating_sub(layers.leading_zeros() as usize);
+    let top = top_layer(layers);
     let chosen = layer_colors.get(top).copied().unwrap_or(0) as usize;
     let number = match chosen {
         1..=10 => chosen,
@@ -316,23 +359,16 @@ fn color(zone: &LightZone, led: &Led, heat: u8, now: Millis) -> [u8; 3] {
 }
 
 /// How far a ripple has run after `age` ms, in the lights' coordinates.
-fn ripple_radius(config: &LightingConfig, age: Millis) -> u32 {
+fn ripple_radius(speed: u8, age: Millis) -> u32 {
     // From about 100 units a second at speed 0 to 610 at 255.
-    let speed = config.keys.speed.max(config.underglow.speed) as Millis;
-    (age * (100 + speed * 2) / 1000) as u32
+    (age * (100 + speed as Millis * 2) / 1000) as u32
 }
 
-fn ripple_color(
-    zone: &LightZone,
-    led: &Led,
-    ripples: &[Option<Ripple>],
-    config: &LightingConfig,
-    now: Millis,
-) -> [u8; 3] {
+fn ripple_color(zone: &LightZone, led: &Led, ripples: &[Option<Ripple>], speed: u8, now: Millis) -> [u8; 3] {
     let mut level = 0u32;
     for ripple in ripples.iter().flatten() {
         let age = now.saturating_sub(ripple.started);
-        let radius = ripple_radius(config, age);
+        let radius = ripple_radius(speed, age);
         let dx = led.x as i32 - ripple.x as i32;
         let dy = led.y as i32 - ripple.y as i32;
         let distance = isqrt((dx * dx + dy * dy) as u32);

@@ -14,6 +14,7 @@ import { localPositions } from './definition'
 import type { Action, HardwareConfig } from './protocol'
 import {
   canColorLayers,
+  canLightLayers,
   canKeepLetterRows,
   canNameMacros,
   guessFound,
@@ -54,6 +55,9 @@ const setters: { [Name in SettingName]: Setter<Name> } = {
     if (canColorLayers(session)) await session.client.setLayerColors(colors)
   },
   layersWith: (session, masks) => session.client.setLayersWith(masks),
+  layerLights: async (session, lights) => {
+    if (canLightLayers(session)) await session.client.setLayerLights(lights)
+  },
   profiles: (session, profiles, before) => sendEach(profiles, before, session.client.setProfile),
   combos: (session, combos) => session.client.setCombos(combos),
   macros: (session, macros, before) => sendEach(macros, before, (index, steps) => session.client.setMacro(index, steps)),

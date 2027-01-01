@@ -29,6 +29,7 @@ use jmk_proto::{
     HardwareConfig,
     Indicators,
     KeyParts,
+    LayerLights,
     LayersWith,
     LightingConfig,
     Pin,
@@ -207,8 +208,10 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     // defaults after going back to it.
     // The display's look and picture likewise, each after the one before
     // (or its absence). A picture still being sent is not kept.
-    // The tap dances come after all three, and the encoders last.
-    let encoders = !config.encoders.is_empty();
+    // The tap dances come after all three, then the encoders, and the lights
+    // of each layer last.
+    let layer_lights = config.layer_lights != LayerLights::default();
+    let encoders = layer_lights || !config.encoders.is_empty();
     let dances = encoders || config.tap_dances.iter().any(|dance| *dance != TapDance::EMPTY);
     let picture = !config.display_picture.is_empty() && config.display_picture.fits();
     let look = dances || picture || config.display_look != DisplayLook::DEFAULT;
@@ -228,6 +231,9 @@ fn encode(config: &Config, buf: &mut [u8]) -> Option<usize> {
     }
     if encoders {
         put(buf, &mut used, &config.encoders)?;
+    }
+    if layer_lights {
+        put(buf, &mut used, &config.layer_lights)?;
     }
     Some(used)
 }
@@ -283,6 +289,8 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     let tap_dances = if bytes.is_empty() { [TapDance::EMPTY; MAX_TAP_DANCES] } else { take(&mut bytes)? };
     // And those from before the list of encoders (protocol 34) here.
     let encoders = if bytes.is_empty() { Vec::new() } else { take(&mut bytes)? };
+    // And those from before the lights of each layer (protocol 36) here.
+    let layer_lights: LayerLights = if bytes.is_empty() { LayerLights::default() } else { take(&mut bytes)? };
     let fits = combo_options.len() <= combos.len()
         && parts_fit(&key_parts, config.layout.len())
         && scan_fits(&scan)
@@ -314,6 +322,7 @@ fn decode(mut bytes: &[u8], config: &mut Config, jmk2: bool) -> Option<()> {
     config.display_picture = display_picture;
     config.tap_dances = tap_dances;
     config.encoders = encoders;
+    config.layer_lights = layer_lights;
     Some(())
 }
 
@@ -660,6 +669,19 @@ mod tests {
     }
 
     #[test]
+    fn lights_of_a_layer_are_kept_and_only_saved_when_there_are_any() {
+        let mut buf = vec![0u8; SLOT_SIZE as usize];
+        let mut config = sample();
+        let without = encode(&config, &mut buf).unwrap();
+        config.layer_lights[2] = jmk_proto::LayerLight::Tint;
+        let len = encode(&config, &mut buf).unwrap();
+        assert!(len > without);
+        let mut loaded = Box::new(Config::new());
+        assert!(decode(&buf[..len], &mut loaded, false).is_some());
+        assert_eq!(loaded.layer_lights, config.layer_lights);
+    }
+
+    #[test]
     fn encoders_from_a_save_before_their_list_move_into_it() {
         use jmk_proto::{
             Contact,
@@ -759,6 +781,8 @@ mod tests {
         let crossing = jmk_proto::Contact::Link { driven: u8::MAX, sensed: u8::MAX };
         let encoder = jmk_proto::Encoder { a: crossing, b: crossing, steps_per_detent: u8::MAX };
         config.encoders = [encoder; jmk_proto::MAX_ENCODERS].into_iter().collect();
+        let zone = jmk_proto::LightZone { effect: jmk_proto::Effect::Ripple, hue: 255, sat: 255, val: 255, speed: 255 };
+        config.layer_lights = [jmk_proto::LayerLight::Own { keys: zone, underglow: zone }; MAX_LAYERS];
         let mut buf = vec![0u8; SLOT_SIZE as usize];
         let len = encode(&config, &mut buf).expect("fits");
         assert!(len < SLOT_SIZE as usize - 1024, "{len} bytes leave too little room");

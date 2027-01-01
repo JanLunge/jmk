@@ -36,6 +36,8 @@ use jmk_proto::{
     Indicators,
     KeyGeometry,
     KeyPart,
+    LayerLight,
+    LayerLights,
     Led,
     LightZone,
     LightingConfig,
@@ -1785,6 +1787,69 @@ fn lights_show_each_zones_colour_in_the_chains_order() {
     assert_eq!(rig.kb.pins().lights(), [[51, 0, 0], [51, 0, 0], [51, 51, 51]]);
 }
 
+/// Key 0 switches layer 1 on and off, key 1 layer 2. Key lights red, underglow a rainbow.
+fn lit_layers() -> Rig {
+    use jmk_core::Basic;
+    let mut rig = Rig::wires(&[Wire::Ground(2), Wire::Ground(3)]);
+    rig.ok(Request::SetHardware(direct(&[2, 3])));
+    rig.ok(Request::SetLayerCount(3));
+    let toggles = [1, 2].map(|layer| Action::Basic(Basic::ToggleLayer(layer)));
+    rig.ok(Request::SetActions { layer: 0, pos: 0, actions: toggles.into_iter().collect() });
+    rig.ok(Request::SetLighting(lighting(Effect::Solid, Effect::Rainbow)));
+    rig
+}
+
+fn tap(rig: &mut Rig, key: usize) {
+    rig.kb.set_key(key, true);
+    rig.run(20);
+    rig.kb.set_key(key, false);
+    rig.run(50);
+}
+
+#[test]
+fn a_layer_can_have_lights_of_its_own() {
+    let mut rig = lit_layers();
+    let blue = LightZone { effect: Effect::Solid, hue: 172, sat: 255, val: 255, speed: 0 };
+    let mut lights = LayerLights::default();
+    lights[1] = LayerLight::Own { keys: blue, underglow: LightZone::default() };
+    rig.ok(Request::SetLayerLights(lights));
+    rig.ok(Request::Save);
+    rig.kb.reboot();
+    assert_eq!(rig.kb.request(Request::GetLayerLights), Response::LayerLights(lights));
+    rig.run(30);
+    let red = [0, 255, 0];
+    assert_eq!(rig.kb.pins().lights()[0], red);
+    tap(&mut rig, 0);
+    assert_eq!(rig.kb.pins().lights(), [[0, 0, 255], [0, 0, 255], [0; 3]]);
+    // Layer 2 on top of it shows what the base shows.
+    tap(&mut rig, 1);
+    assert_eq!(rig.kb.pins().lights()[0], red);
+    tap(&mut rig, 1);
+    tap(&mut rig, 0);
+    assert_eq!(rig.kb.pins().lights()[0], red);
+}
+
+#[test]
+fn a_layer_can_tint_the_lights_in_its_colour() {
+    let mut rig = lit_layers();
+    let mut lights = LayerLights::default();
+    lights[1] = LayerLight::Tint;
+    rig.ok(Request::SetLayerLights(lights));
+    rig.run(30);
+    let base = rig.kb.pins().lights()[0];
+    tap(&mut rig, 0);
+    let tinted = rig.kb.pins().lights();
+    assert_ne!(tinted[0], base);
+    // The rainbow is steady in the same colour.
+    assert_eq!(tinted[0], tinted[2]);
+    rig.run(500);
+    assert_eq!(rig.kb.pins().lights(), tinted);
+    // Another colour for the layer shows at once.
+    rig.ok(Request::SetLayerColors([0, 3].into_iter().collect()));
+    rig.run(30);
+    assert_ne!(rig.kb.pins().lights()[0], tinted[0]);
+}
+
 #[test]
 fn lights_that_are_given_up_go_dark() {
     // A chain keeps the colours it was last sent: issue #13, where the light
@@ -1901,6 +1966,18 @@ fn what_the_lights_show_follows_to_the_other_half() {
     let Response::Lighting(got) = right.kb.request(Request::GetLighting) else { panic!() };
     assert_eq!((got.keys, got.underglow), (wanted.keys, wanted.underglow));
     assert_eq!(got.leds.len(), 3);
+    assert_eq!((split_status(&mut left).sync, split_status(&mut right).sync), (SplitSync::Same, SplitSync::Same));
+}
+
+#[test]
+fn the_lights_of_each_layer_follow_to_the_other_half() {
+    let (mut left, mut right) = saved_pair();
+    let mut lights = LayerLights::default();
+    lights[1] = LayerLight::Tint;
+    left.ok(Request::SetLayerLights(lights));
+    left.ok(Request::Save);
+    run_both(&mut left, &mut right, 1500);
+    assert_eq!(right.kb.request(Request::GetLayerLights), Response::LayerLights(lights));
     assert_eq!((split_status(&mut left).sync, split_status(&mut right).sync), (SplitSync::Same, SplitSync::Same));
 }
 

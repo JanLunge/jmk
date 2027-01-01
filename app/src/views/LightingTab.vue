@@ -9,12 +9,13 @@ import { attempt, toast, type HalfChoice } from '../lib/app'
 import { findBoard, pinLabel, wirablePins } from '../lib/boards'
 import { legend } from '../lib/keycodes'
 import { percent } from '../lib/indicators'
+import { layerColor } from '../lib/layers'
 import { bounds } from '../lib/layout'
-import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, lightTemplates, placedLights, ring, shown, underKeys, zoneHex, zonePreview, type LightMode } from '../lib/lighting'
+import { drawnAt, fromWire, hexToHueSat, knownLights, lightMode, lightTemplates, placedLights, ring, shown, underKeys, zoneHex, zonePreview, zonesOn, type LightMode } from '../lib/lighting'
 import { modelOf } from '../lib/model'
-import type { Effect, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
+import type { Effect, LayerLight, Led, LightingConfig, LightZone, Pin } from '../lib/protocol'
 import { LIMITS, PLAIN_LIGHT, UNDERGLOW } from '../lib/protocol'
-import { pinsInUse, canIndicate, canLight, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
+import { pinsInUse, canIndicate, canLight, canLightLayers, canPowerLights, followsPins, knobPositions, needsRestart, restart, role, save, setLayerLight, setLighting, setLightPower, sharesLights, type Session } from '../lib/session'
 
 // `session` is the half whose lights are shown. For a split with both halves
 // open, `halves` offers the choice and `main` is the half this editor is for.
@@ -175,14 +176,37 @@ const removeLights = () => {
   return change({ pin: null, leds: [] })
 }
 
+// --- A layer's own lights ------------------------------------------------------
+/** The half this editor is for: what a layer shows is set there and goes to the other half by itself. */
+const home = computed(() => props.main ?? props.session)
+const layerCount = computed(() => home.value.settings.layers.length)
+const pickedLayer = ref(0)
+/** The layer whose lights are being set, 0 for what shows everywhere else. */
+const layer = computed(() => (canLightLayers(home.value) && pickedLayer.value < layerCount.value ? pickedLayer.value : 0))
+const layerLight = computed((): LayerLight => (layer.value && home.value.settings.layerLights[layer.value]) || 'Base')
+const layerKind = computed(() => (typeof layerLight.value === 'object' ? 'Own' : layerLight.value))
+/** What the lights show on that layer. */
+const showing = computed(() => zonesOn(layerLight.value, lighting.value, layerColor(home.value, layer.value)))
+const LAYER_KINDS: { id: 'Base' | 'Tint' | 'Own'; name: string; hint: string }[] = [
+  { id: 'Base', name: 'Like the base', hint: 'The lights stay as they are on the base layer.' },
+  { id: 'Tint', name: 'Its colour', hint: "The base's effects in this layer's colour. The colour is set under Keymap." },
+  { id: 'Own', name: 'Its own', hint: 'Effects, colours and brightness of its own.' },
+]
+const putLayerLight = (light: LayerLight) => attempt(() => setLayerLight(home.value, layer.value, light))
+/** Its own lights start as what the layer shows now. */
+const setLayerKind = (kind: 'Base' | 'Tint' | 'Own') => kind !== layerKind.value && putLayerLight(kind === 'Own' ? { Own: { ...showing.value } } : kind)
+
 // --- The picture -----------------------------------------------------------------
 const underLights = computed(() => lighting.value.leds.length - keyLights.value)
 
 const EDGE = 28
 const drawn = computed(() => {
-  const { leds, order, limit, keys, underglow } = lighting.value
+  const { leds, order, limit } = lighting.value
+  const { keys, underglow } = showing.value
   // A virtual keyboard's lights can be watched; a real one's are imagined.
-  const live = props.session.lights.length === leds.length ? props.session.lights : undefined
+  // A layer that is being set but not on is imagined too.
+  const seen = layer.value === 0 || 31 - Math.clz32(props.session.activeLayers) === layer.value
+  const live = seen && props.session.lights.length === leds.length ? props.session.lights : undefined
   return leds.map((led, index) => {
     const under = led.key === UNDERGLOW
     const rgb = live ? fromWire(order, live[index]) : finding.value !== undefined ? (finding.value === index ? [90, 90, 90] : [0, 0, 0]) : zonePreview(under ? underglow : keys, limit)
@@ -230,7 +254,10 @@ const MODES: { id: LightMode; name: string; hint: string }[] = [
   { id: 'keys', name: 'Per key', hint: 'One light under each key. JMK lights them one at a time and you press or click the key each sits under.' },
   { id: 'both', name: 'Both', hint: 'Some under keys, some under the case. You say which is which while placing them.' },
 ]
-const patchZone = (id: 'keys' | 'underglow', patch: Partial<LightZone>) => show({ [id]: { ...lighting.value[id], ...patch } })
+const patchZone = (id: 'keys' | 'underglow', patch: Partial<LightZone>) => {
+  const zone = { ...showing.value[id], ...patch }
+  return layer.value ? putLayerLight({ Own: { ...showing.value, [id]: zone } }) : show({ [id]: zone })
+}
 const number = (event: Event) => Number((event.target as HTMLInputElement).value)
 
 // --- Lights that show a state ---------------------------------------------------------
@@ -372,9 +399,32 @@ const chainSummary = computed(() => {
         </p>
 
         <!-- What they show: the part that is used day to day -->
-        <section v-for="zone in zones" :key="zone.id" class="zone col" :data-test="'zone-' + zone.id">
+        <div v-if="canLightLayers(home) && layerCount > 1" class="col layer-lights" data-test="layer-lights">
+          <div class="modes row">
+            <button
+              v-for="(_, index) in layerCount"
+              :key="index"
+              class="mode"
+              :class="{ on: layer === index }"
+              :title="index ? `What the lights show on layer ${index}` : 'What the lights show on the base layer, and on every layer without lights of its own'"
+              :data-test="'light-layer-' + index"
+              @click="pickedLayer = index"
+            >
+              <span v-if="index && (home.settings.layerLights[index] ?? 'Base') !== 'Base'" class="dot" :style="{ background: layerColor(home, index) }" />{{ index ? (layerCount > 4 ? index : `Layer ${index}`) : 'Base' }}
+            </button>
+          </div>
+          <template v-if="layer">
+            <div class="modes row">
+              <button v-for="kind in LAYER_KINDS" :key="kind.id" class="mode" :class="{ on: layerKind === kind.id }" :title="kind.hint" :data-test="'layer-light-' + kind.id" @click="setLayerKind(kind.id)">
+                {{ kind.name }}
+              </button>
+            </div>
+            <p class="muted small" data-test="layer-light-hint">{{ LAYER_KINDS.find((kind) => kind.id === layerKind)?.hint }}</p>
+          </template>
+        </div>
+        <section v-for="zone in layer && layerKind !== 'Own' ? [] : zones" :key="zone.id" class="zone col" :data-test="'zone-' + zone.id">
           <header class="row">
-            <span class="swatch" :style="{ background: lighting[zone.id].effect === 'Off' ? 'transparent' : lighting[zone.id].effect === 'Rainbow' ? 'conic-gradient(#f55, #fd5, #5d7, #5cf, #a6f, #f55)' : zoneHex(lighting[zone.id]) }" />
+            <span class="swatch" :style="{ background: showing[zone.id].effect === 'Off' ? 'transparent' : showing[zone.id].effect === 'Rainbow' ? 'conic-gradient(#f55, #fd5, #5d7, #5cf, #a6f, #f55)' : zoneHex(showing[zone.id]) }" />
             <h3 class="grow">{{ zone.name }}</h3>
             <span class="muted small">{{ zone.count }}</span>
           </header>
@@ -383,7 +433,7 @@ const chainSummary = computed(() => {
               v-for="effect in effects"
               :key="effect.id"
               class="effect"
-              :class="{ on: lighting[zone.id].effect === effect.id }"
+              :class="{ on: showing[zone.id].effect === effect.id }"
               :title="effect.hint"
               :data-test="'effect-' + zone.id + '-' + effect.id"
               @click="patchZone(zone.id, { effect: effect.id })"
@@ -391,16 +441,16 @@ const chainSummary = computed(() => {
               {{ effect.name }}
             </button>
           </div>
-          <div v-if="lighting[zone.id].effect !== 'Off'" class="dials">
-            <template v-if="lighting[zone.id].effect !== 'Rainbow'">
+          <div v-if="showing[zone.id].effect !== 'Off'" class="dials">
+            <template v-if="showing[zone.id].effect !== 'Rainbow'">
               <span class="label">Colour</span>
-              <input type="color" :value="zoneHex(lighting[zone.id])" :data-test="'colour-' + zone.id" @input="patchZone(zone.id, hexToHueSat(($event.target as HTMLInputElement).value))" />
+              <input type="color" :value="zoneHex(showing[zone.id])" :data-test="'colour-' + zone.id" @input="patchZone(zone.id, hexToHueSat(($event.target as HTMLInputElement).value))" />
             </template>
             <span class="label">Brightness</span>
-            <input type="range" min="0" max="255" :value="lighting[zone.id].val" :data-test="'brightness-' + zone.id" @input="patchZone(zone.id, { val: number($event) })" />
-            <template v-if="lighting[zone.id].effect === 'Breathing' || lighting[zone.id].effect === 'Rainbow' || lighting[zone.id].effect === 'Ripple'">
+            <input type="range" min="0" max="255" :value="showing[zone.id].val" :data-test="'brightness-' + zone.id" @input="patchZone(zone.id, { val: number($event) })" />
+            <template v-if="showing[zone.id].effect === 'Breathing' || showing[zone.id].effect === 'Rainbow' || showing[zone.id].effect === 'Ripple'">
               <span class="label">Speed</span>
-              <input type="range" min="0" max="255" :value="lighting[zone.id].speed" @input="patchZone(zone.id, { speed: number($event) })" />
+              <input type="range" min="0" max="255" :value="showing[zone.id].speed" @input="patchZone(zone.id, { speed: number($event) })" />
             </template>
           </div>
         </section>
@@ -648,6 +698,23 @@ const chainSummary = computed(() => {
   width: 40px;
   text-align: right;
   white-space: nowrap;
+}
+
+.layer-lights {
+  gap: 8px;
+}
+
+.layer-lights p {
+  margin: 0;
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--panel);
 }
 
 .layer-swatch {

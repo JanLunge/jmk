@@ -206,6 +206,11 @@ impl<P: Pins, F: NorFlash> Device<'_, P, F> {
             Request::SetIndicatorLevels(levels) => self.set_indicator_levels(levels),
             Request::GetLayerColors => Ok(Response::LayerColors(self.config.layer_colors.iter().copied().collect())),
             Request::SetLayerColors(colors) => self.set_layer_colors(colors),
+            Request::GetLayerLights => Ok(Response::LayerLights(self.config.layer_lights)),
+            Request::SetLayerLights(lights) => {
+                self.config.layer_lights = lights;
+                Ok(Response::Ok)
+            }
             Request::GetMacroName { index } => self.get_macro_name(index),
             Request::GetLetterRows => Ok(Response::LetterRows(self.config.letter_rows.clone())),
             Request::SetLetterRows(rows) => {

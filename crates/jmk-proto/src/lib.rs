@@ -51,8 +51,9 @@ use serde::{
 /// and when it dims and goes dark, [`Request::SetDisplayLook`], and a
 /// picture for it, [`Request::SetDisplayPicture`]; 34 tap dances,
 /// [`jmk_core::Action::TapDance`] and [`Request::SetTapDance`]; 35 encoders in
-/// the matrix, [`Request::SetEncoders`]; 36 [`jmk_core::Basic::StepLayer`].
-pub const PROTOCOL_VERSION: u16 = 36;
+/// the matrix, [`Request::SetEncoders`]; 36 [`jmk_core::Basic::StepLayer`];
+/// 37 lights that differ by layer, [`Request::SetLayerLights`].
+pub const PROTOCOL_VERSION: u16 = 37;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -61,7 +62,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 18, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 19, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;
@@ -974,6 +975,23 @@ impl Default for LightingConfig {
     }
 }
 
+/// What the lights show while a layer is the highest one on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayerLight {
+    /// The same as on the base layer.
+    #[default]
+    Base,
+    /// The base layer's effects in the layer's colour, see [`LAYER_HUES`].
+    /// The rainbow, which has every colour, becomes one steady colour.
+    Tint,
+    /// Something of its own, in place of the two zones of [`LightingConfig`].
+    Own { keys: LightZone, underglow: LightZone },
+}
+
+/// By the number of the layer. The base layer's is not used: it shows what
+/// [`LightingConfig`] says.
+pub type LayerLights = [LayerLight; MAX_LAYERS];
+
 /// A state of the keyboard that a light can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shows {
@@ -1505,6 +1523,12 @@ pub enum Request {
     /// matrix, or is used twice. [`Request::SetHardware`] replaces the list
     /// too, so this comes after the wiring. Protocol 35.
     SetEncoders(Encoders),
+    /// What the lights show on each layer, answered with
+    /// [`Response::LayerLights`]. Protocol 37.
+    GetLayerLights,
+    /// Set what the lights show on each layer. The same on both halves of a
+    /// split. Protocol 37.
+    SetLayerLights(LayerLights),
 }
 
 /// Bluetooth as a keyboard with a radio has it right now.
@@ -1583,6 +1607,7 @@ pub enum Response {
     },
     TapDance(TapDance),
     Encoders(Encoders),
+    LayerLights(LayerLights),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

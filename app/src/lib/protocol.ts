@@ -249,6 +249,9 @@ export interface LightZone {
   speed: number
 }
 
+/** What the lights show on a layer: as on the base, the base's effects in the layer's colour, or effects of its own. */
+export type LayerLight = 'Base' | 'Tint' | { Own: { keys: LightZone; underglow: LightZone } }
+
 export interface LightingConfig {
   pin: Pin | null
   order: ColorOrder
@@ -578,6 +581,9 @@ export type Request =
   /** Every knob, also those in the matrix (protocol 35). */
   | 'GetEncoders'
   | { SetEncoders: Encoder[] }
+  /** What the lights show on each layer (protocol 37). */
+  | 'GetLayerLights'
+  | { SetLayerLights: LayerLight[] }
 
 export type DeviceError =
   | 'Malformed'
@@ -627,6 +633,7 @@ export type Response =
   | { DisplayPicture: { width: number; height: number; start: number; bytes: number[] } }
   | { TapDance: TapDance }
   | { Encoders: Encoder[] }
+  | { LayerLights: LayerLight[] }
 
 export type DeviceEvent =
   | { Key: { pos: number; pressed: boolean } }

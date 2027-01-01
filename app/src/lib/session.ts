@@ -24,6 +24,7 @@ import type {
   Pin,
   KeyGeometry,
   Indicators,
+  LayerLight,
   LightingConfig,
   MacroStep,
   Meta,
@@ -52,6 +53,8 @@ export interface Settings {
   layerColors: number[]
   /** Per layer: the layers, one bit each, that turn it on while all of them are on; 0 for none. */
   layersWith: number[]
+  /** What the lights show on each layer; empty on firmware from before that. */
+  layerLights: LayerLight[]
   profiles: HoldTapProfile[]
   combos: Combo[]
   macros: MacroStep[][]
@@ -184,6 +187,16 @@ export const canJoinLayers = (session: Session) => session.info.protocol >= LAYE
 export function setLayerWith(session: Session, layer: number, mask: number): Promise<void> {
   const layersWith = session.settings.layers.map((_, index) => (index === layer ? mask : (session.settings.layersWith[index] ?? 0)))
   return session.settingsManager.set('layersWith', layersWith)
+}
+
+/** Protocol version from which the lights can show something else on each layer. */
+export const LAYER_LIGHTS_PROTOCOL = 37
+export const canLightLayers = (session: Session) => session.info.protocol >= LAYER_LIGHTS_PROTOCOL
+
+/** Say what the lights show while `layer` is the highest one on. */
+export function setLayerLight(session: Session, layer: number, light: LayerLight): Promise<void> {
+  const layerLights = session.settings.layers.map((_, index) => (index === layer ? light : (session.settings.layerLights[index] ?? 'Base')))
+  return session.settingsManager.set('layerLights', layerLights)
 }
 
 /** Protocol version from which a light can show caps lock or a layer. */
@@ -413,6 +426,7 @@ export async function openSession(transport: Transport, demo?: DemoHalf): Promis
       layers: [],
       layerColors: [],
       layersWith: [],
+      layerLights: [],
       profiles: [],
       combos: [],
       macros: [],
@@ -523,6 +537,7 @@ export async function readSettings(session: Session): Promise<void> {
   if (canPowerLights(session)) session.settings.lightPower = await client.lightPower()
   if (canColorLayers(session)) session.settings.layerColors = await client.layerColors()
   if (canJoinLayers(session)) session.settings.layersWith = await client.layersWith()
+  if (canLightLayers(session)) session.settings.layerLights = await client.layerLights()
   if (canSetPointers(session)) await readPointers(session)
   if (canDisplay(session)) await readDisplay(session)
   if (canStyleDisplay(session)) {
@@ -920,6 +935,7 @@ export async function restart(session: Session): Promise<void> {
 }
 
 export function exportKeymap(session: Session): Keymap {
+  const layerLights = session.settings.layers.map((_, layer) => session.settings.layerLights[layer] ?? 'Base')
   return JSON.parse(
     JSON.stringify({
       layers: session.settings.layers,
@@ -928,6 +944,7 @@ export function exportKeymap(session: Session): Keymap {
       macros: session.settings.macros,
       layerColors: session.settings.layerColors.slice(0, session.settings.layers.length),
       layersWith: session.settings.layers.map((_, layer) => session.settings.layersWith[layer] ?? 0),
+      layerLights: layerLights.some((light) => light !== 'Base') ? layerLights : undefined,
       macroNames: [...Array(LIMITS.macros).keys()].map((index) => session.settings.macroNames[index] ?? ''),
       // Only when there are any, so a keymap without them reads as before.
       tapDances: session.settings.tapDances.some((dance) => !isNoDance(dance)) ? session.settings.tapDances : undefined,
@@ -949,6 +966,7 @@ export async function applyKeymap(session: Session, keymap: Keymap): Promise<voi
   for (let index = 0; index < LIMITS.macros; index++) await client.setMacro(index, keymap.macros[index] ?? [])
   if (canColorLayers(session)) await client.setLayerColors((keymap.layerColors ?? []).slice(0, session.info.max_layers))
   if (canJoinLayers(session)) await client.setLayersWith(keymap.layersWith ?? [])
+  if (canLightLayers(session)) await client.setLayerLights(keymap.layerLights ?? [])
   if (canNameMacros(session)) for (let index = 0; index < LIMITS.macros; index++) await client.setMacroName(index, fitName(keymap.macroNames?.[index] ?? ''))
   touch(session)
 }
