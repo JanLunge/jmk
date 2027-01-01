@@ -1,9 +1,9 @@
-// Fits one more key into wiring that is already set up, for a switch that
+// Fits one more key or knob into wiring that is already set up, for one that
 // was missed during setup or soldered in later.
 
 import { sharedPinProblem, type KeySignature } from './infer'
-import { keyCount, wiringParts } from './definition'
-import { LIMITS, NO_SCAN, type HardwareConfig, type MatrixConfig, type Pin } from './protocol'
+import { keyCount, localPositions, switchCount, wiringParts } from './definition'
+import { LIMITS, NO_SCAN, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from './protocol'
 
 export type AddPlan =
   | {
@@ -19,7 +19,6 @@ export type AddPlan =
   | { ok: false; problem: string }
 
 /**
-/**
  * Work out how the key that made `key` joins the wiring in `hardware`, on a
  * keyboard that can have `maxMore` groups of switches besides its first. Keys
  * read the other way round keep that, wherever the new numbering puts them.
@@ -33,6 +32,65 @@ export function planAddedKey(hardware: HardwareConfig, key: KeySignature, maxMor
   const inverted = [...new Set([...before.map(plan.move), ...(key.inverted ? [plan.pos] : [])])].sort((a, b) => a - b)
   if (inverted.length === before.length && inverted.every((pos, i) => pos === before[i])) return plan
   return { ...plan, hardware: { ...plan.hardware, scan: { ...(hardware.scan ?? NO_SCAN), inverted } } }
+}
+
+export type KnobPlan =
+  | {
+      ok: true
+      hardware: HardwareConfig
+      /** The first of the knob's two positions, in the new numbering. */
+      pos: number
+      /** The key that pressing the knob is, in the new numbering. */
+      press?: number
+      /** Crossings of the matrix that are the knob's contacts now and no keys. */
+      contacts: number[]
+      move: (old: number) => number
+    }
+  | { ok: false; problem: string }
+
+/**
+ * Work out how a knob with the contacts `a` and `b`, as `KnobFinder` gives
+ * them, joins the wiring. One that is part of a matrix may need new rows or
+ * columns, like a key. `press` is the key that pressing the knob makes.
+ */
+export function planAddedKnob(hardware: HardwareConfig, [a, b]: [Contact, Contact], press?: KeySignature, maxMore: number = LIMITS.moreWiring): KnobPlan {
+  if (hardware.encoders.length >= LIMITS.encoders) return { ok: false, problem: `A keyboard can have at most ${LIMITS.encoders} knobs.` }
+  const keyPins = wiringParts(hardware).flatMap((part) => (part !== 'None' && 'Direct' in part ? part.Direct.pins : []))
+  if ([a, b].some((contact) => 'Ground' in contact && keyPins.includes(contact.Ground))) {
+    return { ok: false, problem: 'One of the pins of this knob is set up as a key. Find the keys again to set it up anew.' }
+  }
+  const links = [a, b].flatMap((contact): KeySignature[] => ('Link' in contact ? [{ kind: 'link', ...contact.Link, diode: true }] : []))
+  const moves: ((old: number) => number)[] = []
+  let places: number[] = []
+  for (const key of press ? [...links, press] : links) {
+    const plan = planAddedKey(hardware, key, maxMore)
+    if (!plan.ok) return plan
+    hardware = plan.hardware
+    moves.push(plan.move)
+    places = [...places.map(plan.move), plan.pos]
+  }
+  const pos = localPositions(hardware)
+  return {
+    ok: true,
+    hardware: { ...hardware, encoders: [...hardware.encoders, { a, b, steps_per_detent: 4 }] },
+    pos,
+    press: press && places.at(-1),
+    contacts: places.slice(0, links.length),
+    move: (old) => {
+      const moved = moves.reduce((at, move) => move(at), old)
+      // The other half's keys come after this half's knobs.
+      return moved < pos ? moved : moved + 2
+    },
+  }
+}
+
+/** The wiring without the knob at `index`, and where each position goes: nowhere for the knob's own two. */
+export function withoutKnob(hardware: HardwareConfig, index: number): { hardware: HardwareConfig; move: (old: number) => number | undefined } {
+  const first = switchCount(hardware) + 2 * index
+  return {
+    hardware: { ...hardware, encoders: hardware.encoders.filter((_, at) => at !== index) },
+    move: (old) => (old < first ? old : old < first + 2 ? undefined : old - 2),
+  }
 }
 
 function planDoubles(hardware: HardwareConfig, key: KeySignature, maxMore: number): AddPlan {

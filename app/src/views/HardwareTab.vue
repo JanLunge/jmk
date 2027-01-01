@@ -10,16 +10,17 @@ import TrackballCard from '../components/TrackballCard.vue'
 import TouchpadCard from '../components/TouchpadCard.vue'
 import DisplayCard from '../components/DisplayCard.vue'
 import { app, attempt, cabled, closeSession, halvesOf, partnerOf, toast, type HalfChoice } from '../lib/app'
-import { planAddedKey } from '../lib/addkey'
+import { planAddedKey, planAddedKnob } from '../lib/addkey'
 import { moreWiringLimit } from '../lib/client'
 import { boardsFor, encoderLabel, findBoard, pinLabel, wirablePins } from '../lib/boards'
-import { encoderContacts, encoderPins, KeyCollector } from '../lib/collector'
+import { encoderContacts, encoderPins, KeyCollector, KnobFinder } from '../lib/collector'
 import { desktop } from '../lib/desktop'
+import type { KeySignature } from '../lib/infer'
 import { carriedVersion, isOlder, updateFirmware as updateByItself } from '../lib/firmware'
-import { PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
+import { ENCODERS_PROTOCOL, PAIRING_PROTOCOL, RADIO_LIGHTS_PROTOCOL, SCAN_PROTOCOL } from '../lib/client'
 import { partPins, switchCount, wiringParts } from '../lib/definition'
-import { ANALOG_PINS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
-import { addKey, canDisplay, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
+import { ANALOG_PINS, LIMITS, MAX_SETTLE_US, NO_SCAN, type Battery, type Contact, type HardwareConfig, type MatrixConfig, type Pin } from '../lib/protocol'
+import { addKey, addKnob, canDisplay, canSetPointers, hasRadio, hasWirelessKeys, linkPins, pinsInUse, radioLink, refresh, removeKnob, role, setController, setHardware, setPower, splitOffset, swapMainHalf, type Session } from '../lib/session'
 import { canSmoothScroll, hasTrackball } from '../lib/smoothscroll'
 import { VirtualTransport } from '../lib/transport'
 
@@ -159,10 +160,24 @@ function patchEncoder(index: number, reverse: boolean, steps?: number) {
   return change({ encoders })
 }
 
-// --- A key that was missed -----------------------------------------------------
-const adding = ref<'idle' | 'listening' | 'applying'>('idle')
+// --- A key or knob that was missed -----------------------------------------------
+/** `key`: wait for the missing key. `turn`, then `press`: wait for the knob to be turned, then pressed. */
+const adding = ref<'idle' | 'key' | 'turn' | 'press' | 'applying'>('idle')
 const addProblem = ref('')
+/** What the problem is about, to show it where the user looks. */
+const addingWhat = ref<'key' | 'knob'>('key')
 let collector: KeyCollector | undefined
+let finder: KnobFinder | undefined
+let knobContacts: [Contact, Contact] | undefined
+/** What to do once the key just pressed is let go: still held, it would type on the changed wiring. */
+let onRelease: (() => Promise<void>) | undefined
+
+/** Why keys and knobs cannot be added here right now, in the user's words. */
+const cannotAdd = computed(() => {
+  if (overCable) return 'This half is reached through the other one. Plug it in by USB to add to it.'
+  if (role(props.session) !== 'single' && !otherHalf.value) return 'Connect the other half too: the two halves number their keys together.'
+  return ''
+})
 
 /** Pins a key could be wired to: everything free for wiring, including the pins already in use for keys. */
 const probePins = computed(() => {
@@ -170,58 +185,113 @@ const probePins = computed(() => {
   return wirablePins(board.value, info.usable_pins).filter((pin) => !others.has(pin))
 })
 
-async function startAdding() {
+async function startAdding(what: 'key' | 'knob') {
   addProblem.value = ''
+  addingWhat.value = what
+  const known = hardware.value.encoders.flatMap(encoderContacts)
   collector = new KeyCollector()
-  collector.setKnobContacts(hardware.value.encoders.flatMap(encoderContacts))
+  collector.setKnobContacts(known)
+  // A pin of the matrix cannot also connect a knob to ground.
+  const matrixPins = wiringParts(hardware.value).flatMap((part) => (part !== 'None' && 'Matrix' in part ? partPins(part) : []))
+  finder = new KnobFinder([...matrixPins.map((pin): Contact => ({ Ground: pin })), ...known])
   props.session.client.onProbe = onAddProbe
   const started = await attempt(async () => {
     await props.session.client.startProbe(probePins.value)
     return true
   })
-  adding.value = started ? 'listening' : 'idle'
+  adding.value = !started ? 'idle' : what === 'key' ? 'key' : 'turn'
 }
 
 async function stopAdding() {
   props.session.client.onProbe = () => {}
-  collector = undefined
+  collector = finder = knobContacts = onRelease = undefined
   if (adding.value === 'idle') return
   adding.value = 'idle'
   await props.session.client.stopProbe().catch(() => {})
 }
 
+/** Stop listening and change the keyboard. */
+async function applyAdded(work: () => Promise<unknown>, message: string) {
+  adding.value = 'applying'
+  props.session.client.onProbe = () => {}
+  collector = finder = knobContacts = onRelease = undefined
+  // Changing the wiring ends the detection by itself; otherwise end it here.
+  const done = await attempt(async () => {
+    await props.session.client.stopProbe()
+    await work()
+    return true
+  })
+  adding.value = 'idle'
+  if (done) toast(message)
+}
+
 async function onAddProbe(contacts: Contact[]) {
-  if (adding.value !== 'listening' || !collector) return
+  if (adding.value === 'turn' && finder && collector) {
+    // It learns what is closed at rest, for the press that comes after.
+    collector.update(contacts)
+    // Older firmware can only be told of knobs that connect pins to ground.
+    const found = finder.update(contacts.filter((contact) => info.protocol >= ENCODERS_PROTOCOL || 'Ground' in contact))
+    if (!found) return
+    const plan = planAddedKnob(hardware.value, found, undefined, moreWiringLimit(info.protocol))
+    if (!plan.ok) {
+      addProblem.value = plan.problem
+      return stopAdding()
+    }
+    knobContacts = found
+    collector.setKnobContacts([...hardware.value.encoders.flatMap(encoderContacts), ...found])
+    collector.keys.splice(0)
+    adding.value = 'press'
+    return
+  }
+  if ((adding.value !== 'key' && adding.value !== 'press') || !collector) return
   collector.update(contacts)
+  if (onRelease) return collector.active.size ? undefined : onRelease()
   if (collector.confused) {
     collector.confused = false
-    addProblem.value = 'That did not look like one key. Press only the missing key.'
+    addProblem.value = adding.value === 'key' ? 'That did not look like one key. Press only the missing key.' : 'That did not look like one key. Press only the knob.'
     return
   }
   const key = collector.keys[0]
   if (!key) return
   collector.keys.splice(0)
+  if (adding.value === 'press') {
+    onRelease = () => finishKnob(key)
+    return
+  }
   const plan = planAddedKey(hardware.value, key, moreWiringLimit(info.protocol))
   if (!plan.ok) {
     addProblem.value = plan.problem
     return
   }
-  const layout = props.session.settings.layout
-  if (!plan.rewired && layout[plan.pos] && layout[plan.pos].w > 0) {
+  const drawn = props.session.settings.layout[splitOffset(hardware.value) + plan.pos]
+  if (!plan.rewired && drawn && drawn.w > 0) {
     addProblem.value = 'That key is already part of the keyboard. Press the one that is missing.'
     return
   }
-  adding.value = 'applying'
-  props.session.client.onProbe = () => {}
-  // Changing the wiring ends the detection by itself; otherwise end it here.
-  const pos = await attempt(async () => {
-    await props.session.client.stopProbe()
-    return addKey(props.session, plan)
-  })
-  adding.value = 'idle'
-  collector = undefined
-  if (pos === undefined) return
-  toast('Key added. Under Keymap, give it something to do and move it into place with Edit layout.')
+  onRelease = () =>
+    applyAdded(
+      () => addKey(props.session, plan, otherHalf.value),
+      'Key added. Under Keymap, give it something to do and move it into place with Edit layout.',
+    )
+}
+
+/** `press`: the key that pressing the knob is, if it is one. */
+async function finishKnob(press?: KeySignature) {
+  if (!knobContacts) return
+  const plan = planAddedKnob(hardware.value, knobContacts, press, moreWiringLimit(info.protocol))
+  if (!plan.ok) {
+    onRelease = undefined
+    addProblem.value = plan.problem
+    return
+  }
+  await applyAdded(() => addKnob(props.session, plan, otherHalf.value), 'Knob added. It changes the volume; under Keymap, give it something else to do.')
+}
+
+const removing = ref(false)
+async function takeOutKnob(index: number) {
+  removing.value = true
+  await attempt(() => removeKnob(props.session, index, otherHalf.value))
+  removing.value = false
 }
 onBeforeUnmount(stopAdding)
 
@@ -547,30 +617,25 @@ async function toBootloader(erase = false) {
 
       <div v-if="hardware.matrix !== 'None'" class="card col">
         <h2>A key is missing</h2>
-        <p v-if="role(session) !== 'single'" class="muted" data-test="add-key-split">
-          On a split keyboard, set the keys up again instead (below), with both halves plugged in: the two halves
-          number their keys together, and adding one here would mix them up.
+        <p class="muted">
+          For a key that was skipped during setup or soldered in later. The keymap and layout you have stay as
+          they are.
         </p>
-        <template v-else>
-          <p class="muted">
-            For a key that was skipped during setup or soldered in later. The keymap and layout you have stay as
-            they are.
-          </p>
-          <div v-if="adding === 'idle'" class="row wrap">
-            <button class="btn" data-test="add-key" @click="startAdding">Add a missed key</button>
-          </div>
-          <div v-else class="note col" data-test="add-key-listening">
-            <strong>{{ adding === 'applying' ? 'Adding the key…' : 'Press the missing key once.' }}</strong>
-            <span class="muted small">The keyboard does not type while it listens for the new key.</span>
-            <div class="row"><button class="btn small ghost" data-test="add-key-cancel" :disabled="adding === 'applying'" @click="stopAdding">Cancel</button></div>
-          </div>
-          <p v-if="addProblem" class="note" data-test="add-key-problem">{{ addProblem }}</p>
-        </template>
+        <p v-if="cannotAdd" class="muted" data-test="add-key-needs">{{ cannotAdd }}</p>
+        <div v-else-if="addingWhat === 'knob' || adding === 'idle'" class="row wrap">
+          <button class="btn" :disabled="adding !== 'idle'" data-test="add-key" @click="startAdding('key')">Add a missed key</button>
+        </div>
+        <div v-else class="note col" data-test="add-key-listening">
+          <strong>{{ adding === 'applying' ? 'Adding the key…' : 'Press the missing key once.' }}</strong>
+          <span class="muted small">The keyboard does not type while it listens for the new key.</span>
+          <div class="row"><button class="btn small ghost" data-test="add-key-cancel" :disabled="adding === 'applying'" @click="stopAdding">Cancel</button></div>
+        </div>
+        <p v-if="addProblem && addingWhat === 'key'" class="note" data-test="add-key-problem">{{ addProblem }}</p>
       </div>
 
-      <div v-if="hardware.encoders.length" class="card col">
+      <div v-if="hardware.matrix !== 'None'" class="card col" data-test="knobs">
         <h2>Knobs</h2>
-        <div v-for="(encoder, index) in hardware.encoders" :key="index" class="row">
+        <div v-for="(encoder, index) in hardware.encoders" :key="index" class="row wrap">
           <span class="chip">knob {{ index + 1 }}</span>
           <span class="mono">{{ encoderLabel(board, encoder) }}</span>
           <button class="btn small" :data-test="'reverse-' + index" @click="patchEncoder(index, true)">Reverse direction</button>
@@ -581,8 +646,36 @@ async function toBootloader(erase = false) {
               <option :value="1">every signal change</option>
             </select>
           </label>
+          <button
+            v-if="role(session) === 'single' || otherHalf"
+            class="btn small ghost"
+            :disabled="removing || adding !== 'idle'"
+            :data-test="'remove-knob-' + index"
+            @click="takeOutKnob(index)"
+          >
+            Remove
+          </button>
         </div>
-        <p class="muted small">If one click registers twice or only every second click, try another knob type.</p>
+        <p v-if="hardware.encoders.length" class="muted small">If one click registers twice or only every second click, try another knob type.</p>
+        <p v-else class="muted">For a rotary knob that was skipped during setup or soldered in later. Your keymap and layout stay as they are.</p>
+
+        <template v-if="hardware.encoders.length < LIMITS.encoders">
+          <p v-if="cannotAdd" class="muted" data-test="add-knob-needs">{{ cannotAdd }}</p>
+          <div v-else-if="addingWhat === 'key' || adding === 'idle'" class="row wrap">
+            <button class="btn" :disabled="adding !== 'idle' || removing" data-test="add-knob" @click="startAdding('knob')">Add a knob</button>
+          </div>
+          <div v-else class="note col" data-test="add-knob-listening">
+            <strong v-if="adding === 'turn'">Slowly turn the knob clockwise a few clicks…</strong>
+            <strong v-else-if="adding === 'press'">Found it. Now press the knob.</strong>
+            <strong v-else>Adding the knob…</strong>
+            <span class="muted small">The keyboard does not type while it listens for the knob.</span>
+            <div class="row">
+              <button v-if="adding === 'press'" class="btn small" data-test="add-knob-no-press" @click="finishKnob()">It cannot be pressed</button>
+              <button class="btn small ghost" data-test="add-knob-cancel" :disabled="adding === 'applying'" @click="stopAdding">Cancel</button>
+            </div>
+          </div>
+        </template>
+        <p v-if="addProblem && addingWhat === 'knob'" class="note" data-test="add-knob-problem">{{ addProblem }}</p>
       </div>
 
       <BluetoothCard v-if="radioHalf" :key="radioHalf.id" :session="radioHalf" />

@@ -1,4 +1,4 @@
-import { planAddedKey } from '../../src/lib/addkey'
+import { planAddedKey, planAddedKnob, withoutKnob } from '../../src/lib/addkey'
 import { describe, expect, it } from 'vitest'
 import { inferWiring, sameKey, signatureOf, type KeySignature } from '../../src/lib/infer'
 import type { Contact } from '../../src/lib/protocol'
@@ -634,5 +634,43 @@ describe('keys that open when pressed', () => {
     }
     const plan = planAddedKey(hardware, { ...link(7, 12), inverted: true })
     expect(plan).toMatchObject({ ok: true, pos: 2, hardware: { scan: { inverted: [0, 2], settle_us: 90, drive_idle_high: true } } })
+  })
+})
+
+describe('a knob added after the setup', () => {
+  const matrix = { matrix: { Matrix: { rows: [2, 3], cols: [4, 5], diodes: 'Col2Row' as const } }, reserved_pins: [], debounce_ms: 5, encoders: [], split: 'None' as const }
+  const direct = { ...matrix, matrix: { Direct: { pins: [2, 3], active_high: false } } }
+
+  it('on pins of its own comes after the keys, and the other half after it', () => {
+    const plan = planAddedKnob(direct, [{ Ground: 10 }, { Ground: 11 }])
+    if (!plan.ok) throw new Error(plan.problem)
+    expect(plan).toMatchObject({ pos: 2, press: undefined, contacts: [], hardware: { encoders: [{ a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }] } })
+    expect([0, 1, 2].map(plan.move)).toEqual([0, 1, 4])
+
+    // Taken out again, everything is where it was.
+    const without = withoutKnob(plan.hardware, 0)
+    expect(without.hardware).toEqual(direct)
+    expect([0, 1, 2, 3, 4].map(without.move)).toEqual([0, 1, undefined, undefined, 2])
+  })
+
+  it('brings the key that pressing it is, known or new', () => {
+    const known = planAddedKnob(direct, [{ Ground: 10 }, { Ground: 11 }], { kind: 'ground', pin: 3 })
+    expect(known).toMatchObject({ ok: true, pos: 2, press: 1 })
+    const fresh = planAddedKnob(direct, [{ Ground: 10 }, { Ground: 11 }], { kind: 'ground', pin: 12 })
+    expect(fresh).toMatchObject({ ok: true, pos: 3, press: 2, hardware: { matrix: { Direct: { pins: [2, 3, 12] } } } })
+  })
+
+  it('in the matrix gets the columns it needs', () => {
+    const plan = planAddedKnob(matrix, [{ Link: { driven: 2, sensed: 6 } }, { Link: { driven: 3, sensed: 6 } }])
+    if (!plan.ok) throw new Error(plan.problem)
+    expect(plan.hardware.matrix).toMatchObject({ Matrix: { rows: [2, 3], cols: [4, 5, 6] } })
+    expect([plan.contacts, plan.pos]).toEqual([[2, 5], 6])
+    expect([0, 1, 2, 3, 4].map(plan.move)).toEqual([0, 1, 3, 4, 8])
+  })
+
+  it('is refused on the pin of a key, and as a fifth', () => {
+    expect(planAddedKnob(direct, [{ Ground: 3 }, { Ground: 11 }])).toMatchObject({ ok: false, problem: expect.stringMatching(/set up as a key/) })
+    const knob = { a: { Ground: 10 }, b: { Ground: 11 }, steps_per_detent: 4 }
+    expect(planAddedKnob({ ...direct, encoders: [knob, knob, knob, knob] }, [{ Ground: 12 }, { Ground: 13 }])).toMatchObject({ ok: false })
   })
 })
