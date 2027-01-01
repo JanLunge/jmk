@@ -51,8 +51,8 @@ use serde::{
 /// and when it dims and goes dark, [`Request::SetDisplayLook`], and a
 /// picture for it, [`Request::SetDisplayPicture`]; 34 tap dances,
 /// [`jmk_core::Action::TapDance`] and [`Request::SetTapDance`]; 35 encoders in
-/// the matrix, [`Request::SetEncoders`].
-pub const PROTOCOL_VERSION: u16 = 35;
+/// the matrix, [`Request::SetEncoders`]; 36 [`jmk_core::Basic::StepLayer`].
+pub const PROTOCOL_VERSION: u16 = 36;
 
 /// Hosts a keyboard with a radio stays paired with, one per profile; see
 /// [`jmk_core::Wireless`].
@@ -61,7 +61,7 @@ pub const BLUETOOTH_PROFILES: u8 = 4;
 /// What runs on the keyboard, as the app compares it with the firmware it
 /// carries to offer an update. Count it up with every change to the firmware
 /// that a keyboard should get, also one that leaves the protocol alone.
-pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 17, 0);
+pub const FIRMWARE_VERSION: (u8, u8, u8) = (0, 18, 0);
 
 pub const MAX_KEYS: usize = 128;
 pub const MAX_LAYERS: usize = 8;

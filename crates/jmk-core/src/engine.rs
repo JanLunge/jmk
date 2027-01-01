@@ -340,7 +340,7 @@ impl Engine {
                 }
                 let _ = self.resolved.push(Resolved { pos, layer });
             }
-            self.press(out, head, action);
+            self.press(keymap, out, head, action);
         }
     }
 
@@ -449,7 +449,7 @@ impl Engine {
             .unwrap_or((Action::NONE, 0))
     }
 
-    fn press(&mut self, out: &mut impl Output, ev: Event, action: Basic) {
+    fn press(&mut self, keymap: &impl Keymap, out: &mut impl Output, ev: Event, action: Basic) {
         // If the table is full the key is dropped; its release is then a no-op.
         if self.held.push(Held { src: ev.src, action }).is_err() {
             return;
@@ -489,6 +489,11 @@ impl Engine {
             Basic::Consumer(usage) => out.consumer(usage),
             Basic::ToggleLayer(layer) => self.toggled_layers ^= layer_bit(layer),
             Basic::ToLayer(layer) => self.toggled_layers = layer_bit(layer),
+            Basic::StepLayer(step) => {
+                // From the layer switched to, not one that is only held.
+                let layer = self.toggled_layers.checked_ilog2().unwrap_or(0) as u8;
+                self.toggled_layers = layer_bit(step.from(layer, keymap.layer_count()));
+            }
             Basic::Custom(id) => out.custom(id, true),
             Basic::Wireless(command) => out.wireless(command),
             Basic::Macro(index) => {

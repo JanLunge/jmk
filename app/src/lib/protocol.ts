@@ -30,6 +30,11 @@ export type Basic =
   | { OneShotKey: number }
   /** A layer that is on for the next key only. */
   | { OneShotLayer: number }
+  /** Go to the layer above or below, for a knob that turns through the layers. */
+  | { StepLayer: LayerStep }
+
+/** One layer up or down: stopping at the ends, or around from one end to the other. */
+export type LayerStep = 'Next' | 'Previous' | 'NextAround' | 'PreviousAround'
 
 export type Direction = 'Up' | 'Down' | 'Left' | 'Right'
 /**

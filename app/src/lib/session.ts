@@ -365,6 +365,9 @@ export const canMouse = (session: Session) => session.info.protocol >= MOUSE_PRO
 /** From this protocol on, any key and any layer can be one-shot: for the next key only. */
 export const ONE_SHOT_PROTOCOL = 32
 export const canOneShot = (session: Session) => session.info.protocol >= ONE_SHOT_PROTOCOL
+/** From this protocol on, a key or a knob's turn can go one layer up or down. */
+export const STEP_LAYER_PROTOCOL = 36
+export const canStepLayers = (session: Session) => session.info.protocol >= STEP_LAYER_PROTOCOL
 /** From this protocol on, a key can do different things when tapped once, twice or more, and held. */
 export const canTapDance = (session: Session) => session.info.protocol >= TAP_DANCE_PROTOCOL
 /** Firmware that drives trackballs and has keys for them. */

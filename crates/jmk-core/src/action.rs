@@ -54,6 +54,38 @@ pub enum Basic {
     /// held, as [`Basic::MomentaryLayer`]. Pressed again before another key,
     /// it is off again.
     OneShotLayer(u8),
+    /// Switch to the layer above or below the one switched to, for a knob
+    /// that goes through the layers. All other toggled layers go off, as
+    /// with [`Basic::ToLayer`].
+    StepLayer(LayerStep),
+}
+
+/// Where a [`Basic::StepLayer`] key goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayerStep {
+    /// One up; on the highest layer nothing happens.
+    Next,
+    /// One down; on the base layer nothing happens.
+    Previous,
+    /// One up, and from the highest layer to the base.
+    NextAround,
+    /// One down, and from the base to the highest layer.
+    PreviousAround,
+}
+
+impl LayerStep {
+    /// The layer one step from `layer`, on a keyboard with `count` layers.
+    pub fn from(self, layer: u8, count: u8) -> u8 {
+        let top = count.saturating_sub(1);
+        match self {
+            LayerStep::Next => layer.saturating_add(1).min(top),
+            LayerStep::Previous => layer.min(top).saturating_sub(1),
+            LayerStep::NextAround if layer >= top => 0,
+            LayerStep::NextAround => layer + 1,
+            LayerStep::PreviousAround if layer == 0 => top,
+            LayerStep::PreviousAround => layer.min(top).saturating_sub(1),
+        }
+    }
 }
 
 /// Keys for the trackballs (or other motion sensors) of a keyboard.
