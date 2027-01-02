@@ -27,7 +27,7 @@ out how it is wired, and start typing. built for keyboard builders and designers
 # Status
 
 Early alpha. The protocol and the saved
-format can still change. I use it on macOS and Ubuntu. I dont test on windows myself unless absolutely needed. though we have community menbers usign it succesfully on windows
+format can still change. I use it on macOS and Ubuntu. I dont test on windows myself unless absolutely needed. though we have community menbers usign it successfully on windows
 
 What has actually run on hardware:
 
